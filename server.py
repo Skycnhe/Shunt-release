@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.8"
+PANEL_VERSION = "9.2.9"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -26,6 +26,7 @@ MODULES = [
     "links",
     "ruleutil",
     "hotswitch",
+    "ruledup",
     "groups",
     "mihomo",
     "validate",
@@ -378,7 +379,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.8"
+PANEL_VERSION = "9.2.9"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -1729,6 +1730,249 @@ def hs_api_post(b):
     return 200, {"mode": "restart" if sb and "无变化" not in m else "reload",
                  "message": f"「{name}」已切到{label}：{how}" + ("；打开「切换不断连」后切换不再重启" if not hs_enabled(load()) else "")}
 '''
+_SRC['shunt.ruledup'] = '''"""v9.2.9 规则去重 / 冲突提示 / 规则集预设
+
+- 去重（dedup）：生成配置时，匹配部分完全相同（同类型同值、同 no-resolve / src 参数）的规则只保留第一条。
+  规则从上往下匹配、先命中先生效，后面那条相同的规则永远轮不到，去掉它不改变任何连接的命中结果。
+  例外：策略为 PASS 的规则命中后继续往下匹配，不算「先命中」，它后面的同样规则照常保留。
+- 同一地址的规则集（地址、类型、格式都相同）只保留第一个：后面那个的内容完全相同、又排在后面，永远不会命中；
+  自定义规则里引用它的 RULE-SET 改指第一个（内容相同，结果不变）；被 DNS 策略引用的不合并（照旧下载）。
+- 冲突提示（conflicts）：只做能静态判断的——DOMAIN / DOMAIN-SUFFIX / IP-CIDR / GEOSITE / GEOIP 同类型同值，
+  以及规则集（预设 / MetaCubeX geosite 地址 / sing-box 转换时记下的 GEOSITE）与内置 GEOSITE 同名分类。
+  不下载、不展开远程规则集内容做全量交叉比对；只提示，不改用户选的目标。
+"""
+import ipaddress
+import json
+import os
+import re
+
+from .base import G_AI, G_GG, G_SEL, G_YT
+from .ruleutil import LOGICAL_RX, split_rule
+
+PR_BASE = "https://cdn.jsdelivr.net/gh/n0de-sudo/Perfect-Rules@main/Clash/rules/"
+_SPLIT_NOTE = "规则集排在内置分流之前；它命中的流量不再经过内置的 QUIC 屏蔽、国内 App 直连名单等后续规则"
+# 预设：每个文件 2026-11-29 实际下载核对过（payload 列表，behavior classical）。atoms 是文件里能静态比对的条目
+PRESETS = [
+    {"id": "ads", "name": "ads", "target": "REJECT", "atoms": [("GEOSITE", "category-ads-all")],
+     "note": "内容是 GEOSITE,category-ads-all（v2fly 全部广告域名），默认拒绝。范围较广、排在内置分流之前，个别网站 / App 可能被误拦；"
+             "「广告拦截」页的白名单管不到规则集，误拦时删掉它或改用「广告拦截」页（带白名单）"},
+    {"id": "ai", "name": "ai", "target": G_AI, "atoms": [("GEOSITE", "category-ai-!cn")],
+     "note": "内容是 GEOSITE,category-ai-!cn：只含境外 AI，DeepSeek / 豆包 / Kimi 等国内 AI 不在内（照常直连）。"
+             "与内置「AI 服务」分流同一分类、同一目标，结果一致；打开「Gemini 跟随 Google」时 Gemini 仍走 🔍 Google"},
+    {"id": "youtube", "name": "youtube", "target": G_YT, "atoms": [("GEOSITE", "youtube")],
+     "note": "内容是 GEOSITE,youtube，与内置 YouTube 分流同一分类、同一目标，结果一致（YouTube 的 QUIC 不再被内置 QUIC 屏蔽拦截）"},
+    {"id": "google", "name": "google", "target": G_GG, "atoms": [("GEOSITE", "google")],
+     "note": "内容是 GEOSITE,google，与内置 Google 分流同一分类、同一目标，结果一致；打开「Gemini 跟随 Google」时 Gemini 照样走 🔍 Google"},
+    {"id": "crypto", "name": "crypto", "target": G_SEL,
+     "atoms": [("GEOSITE", "category-cryptocurrency"), ("DOMAIN-SUFFIX", "long.xyz"), ("DOMAIN-SUFFIX", "aicoin.com"),
+               ("DOMAIN-SUFFIX", "aicoinstorge.com")],
+     "note": "GEOSITE,category-cryptocurrency + aicoin.com 等 3 个域名；交易所国内直连多半不通，默认走节点选择"},
+    {"id": "disney", "name": "disney", "target": G_SEL, "atoms": [("GEOSITE", "disney")],
+     "note": "GEOSITE,disney；Disney+ 国内不提供服务，默认走节点选择（可改成能解锁的地区组）"},
+    {"id": "apple", "name": "apple", "target": "DIRECT", "atoms": [("GEOSITE", "apple")],
+     "note": "GEOSITE,apple，默认直连：App Store、iCloud、系统更新在国内有 CDN，直连更快更稳，内置分流里 Apple 国内域名本来也直连。"
+             "Apple TV+ / Apple News 等境外服务直连可能用不了，需要时改成 🚀 节点选择"},
+    {"id": "software", "name": "software", "target": G_SEL, "atoms": [],
+     "note": "按进程名匹配（PROCESS-NAME-WILDCARD：Discord / Steam / EpicGames / WhatsApp），只对运行在面板这台设备上的程序生效；"
+             "旁路由下局域网电脑 / 手机上的程序看不到进程名，一般匹配不到"},
+]
+for _p in PRESETS:
+    _p.update(url=PR_BASE + _p["id"] + ".yaml", behavior="classical", format="yaml", split_note=_SPLIT_NOTE)
+PRESET_BY_URL = {p["url"]: p for p in PRESETS}
+
+# 内置分流里 GEOSITE 分类的叫法（冲突提示用）
+BUILTIN_NAMES = {"private": "局域网直连", "category-ai-!cn": "AI 服务", "netflix": "Netflix", "youtube": "YouTube", "google": "Google",
+                 "telegram": "Telegram", "geolocation-!cn": "国外网站", "cn": "国内直连"}
+# 覆盖 Gemini 域名的分类：规则集里有它们、且打开了 Gemini 跟随 Google 时，Gemini 规则提到规则集前面（见 gemini_first）
+GEMINI_CATS = {"category-ai-!cn", "google"}
+_GEO_URL_RX = re.compile(r"/geo/geosite/([\\w!@.\\-]+?)\\.(?:mrs|srs|yaml|yml|list|txt)(?:\\?|$)", re.I)
+_ATOM_TYPES = {"DOMAIN", "DOMAIN-SUFFIX", "IP-CIDR", "IP-CIDR6", "GEOSITE", "GEOIP"}
+_LOWER_TYPES = {"DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD", "DOMAIN-WILDCARD", "GEOSITE"}
+USER_SRCS = ("custom", "ruleset")  # 用户自己加的规则来源：冲突提示至少涉及其中一条才列出
+_CIDR_TYPES = {"IP-CIDR": "IP-CIDR", "IP-CIDR6": "IP-CIDR", "SRC-IP-CIDR": "SRC-IP-CIDR"}
+
+
+def _norm_val(typ, val):
+    val = val.strip()
+    if typ in _LOWER_TYPES:
+        val = val.lower()
+        if typ == "DOMAIN-SUFFIX":
+            val = re.sub(r"^(?:\\+\\.|\\*\\.|\\.)+", "", val)
+    elif typ in _CIDR_TYPES:
+        try:
+            val = str(ipaddress.ip_network(val.strip("[]"), strict=False))
+        except ValueError:
+            pass
+    return val
+
+
+def rule_key(line):
+    """规则匹配部分的规范形式：(类型, 值, 参数)。两条规则 key 相同 ⇔ 匹配同一批连接。逻辑规则按原文（去空白）比较"""
+    body, pol, flags = split_rule(str(line))
+    fl = tuple(sorted({f.lower() for f in flags}))
+    if LOGICAL_RX.match(body):
+        return ("LOGIC", re.sub(r"\\s+", "", body), fl), pol
+    typ, _, val = body.partition(",")
+    typ = typ.strip().upper()
+    typ = _CIDR_TYPES.get(typ, typ)
+    return (typ, _norm_val(typ, val), fl), pol
+
+
+def dedup(rules):
+    """匹配部分相同的规则只留第一条 → (保留的规则, 去掉的规则)。PASS 命中后继续匹配，不遮挡后面的规则"""
+    seen, out, dropped = set(), [], []
+    for r in rules:
+        k, pol = rule_key(r)
+        if k in seen:
+            dropped.append(r)
+            continue
+        if pol.strip().upper() != "PASS":
+            seen.add(k)
+        out.append(r)
+    return out, dropped
+
+
+def _rs_sig(r):
+    return (str(r.get("url") or "").strip(), r.get("behavior", "domain"), r.get("format", "yaml"))
+
+
+def dns_rs_refs(dc):
+    """DNS 策略（nameserver-policy）里 rule-set:a,b 引用的规则集名"""
+    out = set()
+    for pe in (dc or {}).get("policies") or []:
+        m = str(pe.get("match") or "")
+        if m.lower().startswith("rule-set:"):
+            out |= {x.strip() for x in m[9:].split(",") if x.strip()}
+    return out
+
+
+def rs_alias(d, dc=None):
+    """{重复的规则集名: 第一个同地址规则集名}；被 DNS 策略引用的不合并"""
+    keep = dns_rs_refs(dc)
+    first, alias = {}, {}
+    for r in (d or {}).get("rulesets") or []:
+        if not isinstance(r, dict) or not isinstance(r.get("name"), str):
+            continue
+        sig = _rs_sig(r)
+        if sig in first and r["name"] not in keep and r["name"] != first[sig]:
+            alias[r["name"]] = first[sig]
+        else:
+            first.setdefault(sig, r["name"])
+    return alias
+
+
+def alias_refs(rule, alias):
+    """规则里的 RULE-SET,重复名 → RULE-SET,第一个（内容相同，命中结果不变）"""
+    if not alias or "RULE-SET" not in rule.upper():
+        return rule
+
+    def sub(m):
+        n = m.group(2).strip()
+        return m.group(1) + alias.get(n, m.group(2)) + m.group(3)
+    return re.sub(r"((?:^|\\()\\s*RULE-SET\\s*,\\s*)([^,()]+?)(\\s*(?:,|\\)|$))", sub, rule, flags=re.I)
+
+
+def _sb_geo_note(r):
+    """sing-box 转换 classical 规则集时记下的 GEOSITE 分类（<文件>.geo）；没有返回 []"""
+    try:
+        from .sb_common import SB_RULE_DIR
+        from .data import rs_file
+        with open(os.path.join(SB_RULE_DIR, f"rs-{rs_file(r['name'])}.json.geo")) as f:
+            j = json.load(f)
+        return [str(x) for x in j if isinstance(x, str)] if isinstance(j, list) else []
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
+def rs_atoms(r):
+    """规则集里能静态比对的条目 [(类型, 值)]：预设按实际文件内容，MetaCubeX geosite 地址按文件名，再加 sing-box 转换时记下的 GEOSITE"""
+    url = str(r.get("url") or "").strip()
+    out = list((PRESET_BY_URL.get(url) or {}).get("atoms") or [])
+    m = _GEO_URL_RX.search(url)
+    if m and r.get("behavior", "domain") != "ipcidr":
+        out.append(("GEOSITE", m.group(1).lower()))
+    out += [("GEOSITE", g.lower()) for g in _sb_geo_note(r)]
+    return list(dict.fromkeys((t, _norm_val(t, v)) for t, v in out))
+
+
+def gemini_first(d, policies):
+    """打开 Gemini 跟随 Google 且有规则集覆盖 Gemini 域名（AI / Google 分类）、目标又不是 🔍 Google 时为真。
+    这时 Gemini 规则提到规则集前面，Gemini 照旧走 🔍 Google（否则同一会话被拆到两个出口，正是 Gemini 跟随 Google 要避免的）"""
+    for r in (d or {}).get("rulesets") or []:
+        if not isinstance(r, dict):
+            continue
+        tgt = r.get("target", G_SEL) if r.get("target", G_SEL) in policies else G_SEL
+        if tgt != G_GG and any(t == "GEOSITE" and v in GEMINI_CATS for t, v in rs_atoms(r)):
+            return True
+    return False
+
+
+def _atom(line):
+    k, pol = rule_key(line)
+    if k[0] in _ATOM_TYPES and "src" not in k[2]:
+        return (k[0], k[1]), pol.strip()
+    return None, pol.strip()
+
+
+def builtin_label(line):
+    k, _ = rule_key(line)
+    if k[0] == "GEOSITE" and k[1] in BUILTIN_NAMES:
+        return f"内置「{BUILTIN_NAMES[k[1]]}」分流"
+    return "内置分流"
+
+
+def conflicts(sections, d, policies, dc=None):
+    """sections：[(来源, 标签, 规则)]（按生效顺序，rule_sections 产出）→ 冲突 / 重复列表与每个规则集的提示。
+    同一 (类型, 值) 第一次出现的那条生效；后面同值的：目标不同 = 冲突，目标相同 = 重复"""
+    first = {}
+    items = {}
+    rs_tgt = {}
+    for r in (d or {}).get("rulesets") or []:
+        if isinstance(r, dict) and isinstance(r.get("name"), str):
+            rs_tgt[r["name"]] = r.get("target", G_SEL) if r.get("target", G_SEL) in policies else G_SEL
+    entries, rs_done = [], set()
+    for src, label, line in sections:
+        if src == "ruleset":
+            name = label
+            if name in rs_done:  # 打开「切换不断连」时一个规则集有 3 条规则：条目只算一次
+                continue
+            rs_done.add(name)
+            r = next((x for x in d.get("rulesets") or [] if isinstance(x, dict) and x.get("name") == name), None)
+            for a in rs_atoms(r or {}):
+                entries.append((src, f"规则集「{name}」", a, rs_tgt.get(name, G_SEL), name))
+            continue
+        a, pol = _atom(line)
+        if a:
+            entries.append((src, label, a, pol, None))
+    for src, label, a, tgt, rs in entries:
+        f = first.get(a)
+        if f is None:
+            first[a] = (src, label, tgt, rs)
+            continue
+        key = a + (f[1],)
+        it = items.setdefault(key, {"type": a[0], "value": a[1], "winner": {"label": f[1], "target": f[2], "src": f[0]}, "shadowed": []})
+        if not any(s["label"] == label for s in it["shadowed"]):
+            it["shadowed"].append({"label": label, "target": tgt, "src": src})
+    out, rs_hints = [], {}
+    for it in items.values():
+        if it["winner"]["src"] not in USER_SRCS and not any(x["src"] in USER_SRCS for x in it["shadowed"]):
+            continue  # 只涉及面板内置规则的（如 Gemini 规则提前后内置那份）：不是用户的规则，不提示
+        it["kind"] = "conflict" if any(s["target"] != it["winner"]["target"] for s in it["shadowed"]) else "dup"
+        out.append(it)
+        w = it["winner"]
+        for s in it["shadowed"]:
+            if w["src"] == "ruleset" and s["src"] == "builtin":
+                name = w["label"][4:-1]
+                same = s["target"] == w["target"]
+                rs_hints.setdefault(name, []).append(
+                    f"与{s['label']}重叠（{it['type']},{it['value']}），规则集优先" + ("，目标相同、结果一致" if same else f"：命中的走 {w['target']}，不走 {s['target']}"))
+            elif s["src"] == "ruleset":
+                name = s["label"][4:-1]
+                rs_hints.setdefault(name, []).append(f"{it['type']},{it['value']} 已被前面的{w['label']}命中（{w['target']}），这一部分不生效")
+    for dup, orig in rs_alias(d, dc).items():
+        rs_hints.setdefault(dup, []).append(f"与规则集「{orig}」地址、类型、格式都相同，生成配置时只保留「{orig}」")
+    return out, rs_hints
+'''
 _SRC['shunt.groups'] = '''"""策略组"""
 import json, os, re, time
 
@@ -2251,7 +2495,7 @@ from .base import (
     LAN_DNS_SUFFIX, LAN_PTR_ZONES, TUN_DEFAULT, TUN_STACKS
 )
 from .data import LB_KINDS, auto_name, lb_name, region_label, rs_file, safe
-from . import gguard, hotswitch, landing
+from . import gguard, hotswitch, landing, ruledup
 from .groups import LB_TOL, bw_resolve, clean_custom_group, gcfg, group_opts, lb_delays, lb_members, names_rx, pick_plan, region_plan, rx, rx_or, sub_orig_nodes, sub_removed
 from .ruleutil import AB_RULE_ONLY, DOMAIN_RX, LOGICAL_RX, adblock_providers, adblock_scopes, complete_rule, dns_policy_of, norm_rule, \\
     rule_policy_index, split_rule
@@ -2309,7 +2553,7 @@ def drop_removed_rulesets(prev, d):
 
 
 RS_MH_EXTS = ("yaml", "mrs", "list")  # mihomo 规则集缓存 ./rules/<名>.<扩展名>
-RS_SB_EXTS = ("srs", "json", "json.skip")  # sing-box 规则集文件 rs-<名>.<扩展名>（.skip 是转换时跳过条目的记录）
+RS_SB_EXTS = ("srs", "json", "json.skip", "json.geo")  # sing-box 规则集文件 rs-<名>.<扩展名>（.skip 是转换时跳过条目的记录，.geo 是规则集里的 GEOSITE 分类）
 
 
 _RS_MIGRATE_LOCK = threading.Lock()  # 迁移不能与自己并发（保存、热重载、sing-box 下载、启动时都会调用）
@@ -2660,7 +2904,10 @@ def build_rule_providers(d, dc):
     """rule-providers 段：规则集 + 广告拦截 + DNS 防绕过 → (rule-providers, 广告拦截 providers, 广告拦截 rules)。
     mihomo_rules 与 sing-box 轻量路径（sb_rule_need）共用，后者不再为取规则集需求表而跑完整 build_config。"""
     rule_providers = {}
+    alias = ruledup.rs_alias(d, dc)  # v9.2.9：同一地址的规则集只保留第一个
     for r in d.get("rulesets", []):
+        if r["name"] in alias:
+            continue
         ext = {"mrs": "mrs", "text": "list"}.get(r.get("format"), "yaml")
         rule_providers[r["name"]] = {"type": "http", "behavior": r.get("behavior", "domain"), "format": r.get("format", "yaml"),
                                      "url": r["url"], "path": f"./rules/{rs_file(r['name'])}.{ext}", "interval": 86400}
@@ -2692,14 +2939,26 @@ QUIC_RULE = "AND,((NETWORK,UDP),(DST-PORT,443),(NOT,((OR,((GEOSITE,cn),(GEOIP,CN
 
 
 def mihomo_rules(d, policies, dc):
-    """规则集、TUN 绕过、广告拦截、防绕过 DNS、自定义规则与内置分流规则 → (rule-providers, rules, 广告拦截 providers)"""
+    """规则集、TUN 绕过、广告拦截、防绕过 DNS、自定义规则与内置分流规则 → (rule-providers, rules, 广告拦截 providers)。
+    v9.2.9：匹配部分完全相同的规则只保留第一条（后面的本来就不会命中，见 ruledup.dedup）"""
+    rule_providers, secs, ab_prov = rule_sections(d, policies, dc)
+    return rule_providers, ruledup.dedup([x for _, _, x in secs])[0], ab_prov
+
+
+def rule_sections(d, policies, dc):
+    """按生效顺序列出全部规则 → (rule-providers, [(来源, 标签, 规则)], 广告拦截 providers)。
+    mihomo_rules 拼成规则列表（去重），ruledup.conflicts 用来源 / 标签给出冲突提示"""
     rule_providers, ab_prov, ab_rules = build_rule_providers(d, dc)
-    rs_rules = []
+    alias = ruledup.rs_alias(d, dc)
+    rs_secs = []
     for r in d.get("rulesets", []):
+        if r["name"] in alias:  # 同地址的重复规则集：内容相同又排在后面，永远不会命中
+            continue
         tgt = r.get("target", G_SEL) if r.get("target", G_SEL) in policies else G_SEL
         # v9.2.0 切换不断连：没打开、也没切换过时与以前逐字相同（RULE-SET,名,目标）
-        rs_rules += hotswitch.rules_for(d, r["name"], tgt, r.get("behavior") == "ipcidr")
-    custom = [fix_rule_policy(x, policies) for x in d["rules"]]
+        rs_secs += [("ruleset", r["name"], x) for x in hotswitch.rules_for(d, r["name"], tgt, r.get("behavior") == "ipcidr")]
+    custom = [("custom", f"自定义规则第 {i + 1} 条", ruledup.alias_refs(x, alias))
+              for i, x in enumerate(fix_rule_policy(x, policies) for x in d["rules"]) if x]
     pre = []
     if d.get("proxy_mode") == "tun":  # TUN 模式下无法在 nftables 里按来源绕过，改用规则让这些设备直连
         for x in d.get("bypass", []):
@@ -2715,15 +2974,19 @@ def mihomo_rules(d, policies, dc):
         guard = [f"AND,(({LAN_IN}),(DST-PORT,853)),REJECT",
                  f"AND,(({LAN_IN}),(DST-PORT,443),(RULE-SET,dns-bypass-ip,no-resolve)),REJECT",
                  f"AND,(({LAN_IN}),(RULE-SET,dns-bypass-domain)),REJECT"]
+    gem = [f"DOMAIN-SUFFIX,{x},{G_GG}" for x in gguard.GEMINI] if gguard.enabled(d) else []
+    # v9.2.9：规则集覆盖 Gemini 域名（AI / Google 分类）且目标不是 🔍 Google 时，Gemini 规则提到规则集前面，
+    # 否则 Gemini 跟着规则集走、同一会话被拆到两个出口。没有这样的规则集时位置与以前相同（内置那份去重后不重复）
+    gem_first = gem if gem and ruledup.gemini_first(d, policies) else []
     # NTP（UDP 123）始终直连：time.android.com 等是 Google 的 IP，以前会分到 Google 组走节点，
     # 节点不支持 UDP 时电视 / 盒子永远对不上时间，证书校验和 Google Play 安装前验证跟着失败（下载到 99% 卡住）
-    rules = pre + guard + [NTP_RULE] + ab_rules + [x for x in custom if x] + rs_rules + [
+    builtin = [
         "GEOSITE,private,DIRECT", "GEOIP,private,DIRECT,no-resolve", "RULE-SET,cn-apps,DIRECT",
         # QUIC 屏蔽（默认开）：走代理的 QUIC（UDP 443）常因节点 UDP 转发差而卡，拦掉后浏览器自动退回 TCP。
         # 放这里：直连规则（private / cn-apps）已在前面命中；NOT 保护让 CN 域名 / IP 不受影响；
         # 后面的 YouTube / Google 等分流规则只对 TCP 生效，UDP 443 已先被拦。以前放 MATCH 之前，域名规则已先命中，YouTube 的 QUIC 根本拦不到
         *([QUIC_RULE] if (d.get("tun") or {}).get("quic_block", True) else []),
-        *([f"DOMAIN-SUFFIX,{x},{G_GG}" for x in gguard.GEMINI] if gguard.enabled(d) else []), f"GEOSITE,category-ai-!cn,{G_AI}", f"GEOSITE,netflix,{G_NF}", f"GEOIP,netflix,{G_NF},no-resolve",
+        *gem, f"GEOSITE,category-ai-!cn,{G_AI}", f"GEOSITE,netflix,{G_NF}", f"GEOIP,netflix,{G_NF},no-resolve",
         # 国行机的 Play 下载走 services.googleapis.cn，直连时被指到 Google 国内 CDN（*.xn--ngstr-lra8j.com），下载卡在 99%：两者走 Google 组
         f"DOMAIN-SUFFIX,googleapis.cn,{G_GG}", f"DOMAIN-SUFFIX,xn--ngstr-lra8j.com,{G_GG}",
         f"GEOSITE,youtube,{G_YT}", f"GEOSITE,google,{G_GG}", f"GEOIP,google,{G_GG},no-resolve",
@@ -2734,7 +2997,20 @@ def mihomo_rules(d, policies, dc):
         "GEOSITE,cn,DIRECT", "GEOIP,CN,DIRECT",
         f"MATCH,{G_FINAL}",
     ]
-    return rule_providers, rules, ab_prov
+    secs = ([("pre", "TUN 绕过设备", x) for x in pre] + [("guard", "DNS 防绕过", x) for x in guard] + [("ntp", "NTP 直连", NTP_RULE)]
+            + [("adblock", "广告拦截", x) for x in ab_rules] + custom + [("gemini", "Gemini 跟随 Google", x) for x in gem_first]
+            + rs_secs + [("builtin", ruledup.builtin_label(x), x) for x in builtin])
+    return rule_providers, secs, ab_prov
+
+
+def rules_check(d):
+    """v9.2.9 规则页提示：预设列表、静态冲突 / 重复（ruledup.conflicts）、每个规则集的重叠提示、生成配置时去掉的重复规则"""
+    pol = rule_policy_names(d)
+    dc = dns_cfg(d)
+    _, secs, _ = rule_sections(d, pol, dc)
+    items, hints = ruledup.conflicts(secs, d, pol, dc)
+    presets = [{k: p[k] for k in ("id", "name", "url", "behavior", "format", "target", "note", "split_note")} for p in ruledup.PRESETS]
+    return {"presets": presets, "conflicts": items, "rs_hints": hints, "dedup": ruledup.dedup([x for _, _, x in secs])[1]}
 
 
 def mihomo_dns(d, dc, policies, ab_prov, groups=()):
@@ -5384,11 +5660,16 @@ class SBRules:
         if typ == "RULE-SET":
             if val not in self.rule_sets:
                 return None
-            return {"rule_set": [val], "rule_set_ip_cidr_match_source": True} if src else {"rule_set": [val]}
+            # v9.2.9：classical 规则集里的 GEOSITE 分类（sing-box 规则集文件里放不下）在这里一并引用，规则内多个 rule_set 是「或」
+            tags = [val] + [self.use_geo("geosite", g) for g in self.rule_sets[val].get("geo") or ()]
+            return {"rule_set": tags, "rule_set_ip_cidr_match_source": True} if src else {"rule_set": tags}
         if typ == "IN-TYPE":
             want = {"TPROXY": "tproxy-in", "TUN": "tun-in", "MIXED": "mixed-in", "HTTP": "mixed-in", "SOCKS5": "mixed-in"}
             tags = sorted({want[x] for x in val.upper().split("/") if want.get(x) in self.inbounds})
             return {"inbound": tags} if tags else False
+        if typ == "PROCESS-NAME-WILDCARD":  # v9.2.9：sing-box 没有进程名通配，按路径最后一段转成正则（* 任意串、? 单个字符，不跨目录）
+            return {"process_path_regex": ["(?:^|[/\\\\\\\\])" + "".join(
+                "[^/\\\\\\\\]*" if c == "*" else "[^/\\\\\\\\]" if c == "?" else re.escape(c) for c in val) + "$"]}
         if typ in ("PROCESS-NAME", "PROCESS-PATH"):
             return {"process_name" if typ == "PROCESS-NAME" else "process_path": [val]}
         if typ == "PROCESS-PATH-REGEX":
@@ -5655,7 +5936,9 @@ def sb_dns(d, cfg, policies, rs, alias, v6):
             return {"rule_set": [rs.use_geo("geosite", n) for n in names]}
         if kind == "rule-set":
             have = [n for n in names if n in rs.rule_sets]
-            return {"rule_set": have} if have else None
+            # v9.2.9：classical 规则集里的 GEOSITE 分类一并引用（与路由规则一致）
+            have += [rs.use_geo("geosite", g) for n in list(have) for g in rs.rule_sets[n].get("geo") or ()]
+            return {"rule_set": list(dict.fromkeys(have))} if have else None
         c = {}
         for n in names:
             k, v = _mh_domain(n)
@@ -6197,6 +6480,10 @@ def sb_rule_need(d):
     dc = dns_cfg(d)
     need = sb_rule_sets({"rule-providers": build_rule_providers(d, dc)[0]}, [])
     need.update(sb_geo_rule_sets(d, dc))
+    for rsd in list(need.values()):  # v9.2.9：classical 规则集里的 GEOSITE 分类（与 SBRules 引用规则集时加入的一致）
+        for g in rsd.get("geo") or ():
+            tag, entry = geo_srs_entry("geosite", g)
+            need.setdefault(tag, entry)
     return {tag: rsd for tag, rsd in need.items() if rsd["kind"] not in ("inline", "switch")}
 
 
@@ -6230,6 +6517,9 @@ def sb_rule_sets(cfg, warn):
             else:
                 rule_sets[name] = {"kind": "convert", "url": url, "behavior": prov.get("behavior", "domain"),
                                    "format": prov.get("format", "yaml"), "path": f"rs-{rs_file(name)}.json"}
+                geo = _geo_note(os.path.join(SB_RULE_DIR, rule_sets[name]["path"])) if prov.get("behavior") == "classical" else []
+                if geo:  # v9.2.9：规则集里的 GEOSITE 分类，引用它时一并引用 geosite-*.srs
+                    rule_sets[name]["geo"] = geo
     return rule_sets
 
 
@@ -6351,11 +6641,24 @@ def _re2_ok(rx):
 
 
 _CTRL_RX = re.compile(r"[\\x00-\\x1f\\x7f]")
+_GEOSITE_LINE_RX = re.compile(r"^\\s*GEOSITE\\s*,\\s*([\\w!@.\\-]+)\\s*$", re.I)  # classical 里单独一条的 GEOSITE,分类（不带策略 / 参数）
 
 
-def _rule_lines_to_source(text, behavior, fmt, skipped=None):
+def _geo_note(path):
+    """转换 classical 规则集时记下的 GEOSITE 分类（<规则集文件>.geo，JSON 列表）；没有返回 []"""
+    try:
+        with open(path + ".geo") as f:
+            j = json.load(f)
+        return [x for x in j if isinstance(x, str) and _GEOSITE_LINE_RX.match("GEOSITE," + x)] if isinstance(j, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _rule_lines_to_source(text, behavior, fmt, skipped=None, geos=None):
     """mihomo 规则集文本（yaml payload / text）→ sing-box source 规则集。
-    skipped：传入列表时收集转换不了、被跳过的 classical 条目（以前 GEOSITE / GEOIP / 逻辑规则静默丢掉）"""
+    skipped：传入列表时收集转换不了、被跳过的 classical 条目（以前 GEOSITE / GEOIP / 逻辑规则静默丢掉）。
+    geos：传入列表时收集 classical 里单独一条的 GEOSITE,分类（v9.2.9）——sing-box 规则集文件里不能引用别的规则集，
+    改由引用这个规则集的路由 / DNS 规则同时引用 geosite-分类.srs（同一条规则里多个 rule_set 是「或」，命中范围与 mihomo 相同）"""
     raw = text_lines(text)  # \\r\\n / \\n / 单独 \\r 换行一视同仁，去掉 BOM
     lines = [trim_line(l) for l in raw]  # 首尾空白和控制字符（YAML 交给 yaml_lite，保留缩进）
     items = []
@@ -6384,6 +6687,11 @@ def _rule_lines_to_source(text, behavior, fmt, skipped=None):
             k, v = _mh_domain(x)
             r.setdefault(k, []).append(v)
         else:
+            gm = _GEOSITE_LINE_RX.match(x)
+            if gm and geos is not None:
+                if gm.group(1).lower() not in geos:
+                    geos.append(gm.group(1).lower())
+                continue
             body = split_rule(x)[0] if LOGICAL_RX.match(x) else x  # 规则集里的逻辑规则没有策略
             c = _headless(tr.match(body))
             # 规则集文件里不能再引用规则集（GEOSITE / GEOIP / RULE-SET），sing-box 加载会报错：跳过并记下来提示
@@ -6506,11 +6814,15 @@ def sb_sync_assets(d, force=False, need=None, wait=None):
                 # 唯一临时文件 + 改名：以前固定用 path + ".tmp"，两个线程同时下载同一个规则集（保存时补下载与定时更新）会互相截断
                 _atomic_write(path, data, 0o644)
             else:
-                skipped = []
-                src = _rule_lines_to_source(data.decode("utf-8", "ignore"), rsd["behavior"], rsd["format"], skipped)
-                if not src["rules"]:
+                skipped, geos = [], []
+                src = _rule_lines_to_source(data.decode("utf-8", "ignore"), rsd["behavior"], rsd["format"], skipped, geos)
+                if not src["rules"] and not geos:
                     raise ValueError("没有解析出任何规则")
                 write_json(path, src)
+                if geos:  # 只有 GEOSITE 的规则集（如 GEOSITE,category-ads-all）：规则集文件为空，靠引用它的规则同时引用 geosite-*.srs
+                    write_json(path + ".geo", geos)
+                elif os.path.exists(path + ".geo"):
+                    os.remove(path + ".geo")
                 if skipped:  # 跳过的条目记下来，生成配置时在兼容提示里列出
                     write_json(path + ".skip", {"n": len(skipped), "sample": [x[:60] for x in skipped[:3]]})
                 elif os.path.exists(path + ".skip"):
@@ -6528,7 +6840,19 @@ def sb_sync_assets(d, force=False, need=None, wait=None):
         t.join(max(0.1, end - time.time()))
     late.set()
     with bad_lock:  # 返回快照：超时线程之后的结果不影响这里
-        return list(bad) + [f"{tag}：下载超时" for (tag, _), t in zip(items, ths) if t.is_alive()]
+        out = list(bad) + [f"{tag}：下载超时" for (tag, _), t in zip(items, ths) if t.is_alive()]
+    # v9.2.9：这一轮刚转换出的规则集里有 GEOSITE 分类的，对应的 geosite-*.srs 还没有就接着下载（否则要等下一次保存 / 更新）
+    extra = {}
+    for tag, rsd in items:
+        if rsd.get("kind") == "convert":
+            for g in _geo_note(os.path.join(SB_RULE_DIR, rsd["path"])):
+                gt, ge = geo_srs_entry("geosite", g)
+                gp = os.path.join(SB_RULE_DIR, ge["path"])
+                if gt not in need and not (os.path.isfile(gp) and os.path.getsize(gp) > 0):
+                    extra[gt] = ge
+    if extra:
+        out += sb_sync_assets(d, need=extra, wait=wait)
+    return out
 
 
 def rs_changed(prev, d):
@@ -6553,7 +6877,7 @@ def sb_drop_ruleset_files(d, names):
     want = set(names)
     for tag, rsd in sb_rule_need(d).items():
         if tag in want and rsd.get("kind") != "adblock":
-            for p in (rsd["path"], rsd["path"] + ".skip"):
+            for p in (rsd["path"], rsd["path"] + ".skip", rsd["path"] + ".geo"):
                 try:
                     os.remove(os.path.join(SB_RULE_DIR, p))
                 except OSError:
@@ -18439,7 +18763,7 @@ from . import adblock
 from .base import AB_DIR, AB_PRESETS, DNS_DEFAULT, DNS_LISTS, G_SEL, LOCK
 from .data import HISTORY_FILE, HISTORY_SKIP, load, migrate_names, read_json, save, update
 from .ruleutil import AB_SCOPES, complete_rule, norm_rule
-from .mihomo import bad_rule_policies, dns_cfg, rule_policy_names, validate_dns
+from .mihomo import bad_rule_policies, dns_cfg, rule_policy_names, rules_check, validate_dns
 from .core import reload_core
 from .corehttp import core, core_json
 from .sb_common import active_core
@@ -18573,6 +18897,11 @@ class RulesAPI:
             return self.send(200, route_verify(str(b.get("target") or "")))
         except ValueError as e:  # 空目标：给出原因，不再 500「内部错误」
             return self.send(400, {"message": str(e)})
+
+    @api_route("/api/rules/check", "GET")
+    def api_rules_check(self, m, p, b, q):
+        """v9.2.9：规则集预设、规则冲突 / 重复提示（只做能静态判断的同类型同值，不改用户选的目标）"""
+        return self.send(200, rules_check(load()))
 
     @api_route("/api/rules", "PUT")
     def api_rules_put(self, m, p, b, q):
