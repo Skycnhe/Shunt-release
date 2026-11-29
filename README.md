@@ -1,2 +1,2 @@
-# Shunt Go 版面板程序 11.7.10-preview.843+9d8f1ec（源码 9d8f1ecfcc）
+# Shunt Go 版面板程序 11.7.11-preview.906+fbb016e（源码 fbb016e220）
 本分支由 tools/publish.sh 每次发布追加一个提交（父提交是上一次发布，旧版本的提交保持可达）；设备按 shunt-singbox-preview 分支的 bin/SHA256SUMS 下载并校验。
