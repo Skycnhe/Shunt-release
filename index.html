@@ -3132,11 +3132,12 @@ async function hsSet(n,to,b){if(rulesBusy())return;RULES_BUSY=true;b&&b.parentNo
   catch(e){toast(e.message)}RULES_BUSY=false;await loadHS();renderRS()}
 async function hsEnable(c){if(rulesBusy()){c.checked=!c.checked;return}RULES_BUSY=true;c.disabled=true;
   try{const j=await api('/api/switch','POST',{action:'enable',on:c.checked});toast(j.message)}catch(e){toast(e.message);c.checked=!c.checked}c.disabled=false;RULES_BUSY=false;loadHS()}
+// 规则数：sing-box 下由面板按转换后的规则集文件计数，.srs / 未下载为「-」；含 GEOSITE 分类的规则集另行提示（v9.2.10）
 async function renderRS(){$('#rs-target').innerHTML=$('#r-target').innerHTML;let prov={};try{prov=(await core('/providers/rules')).providers||{}}catch(e){}
   await loadHS();
   await loadRCheck();
   $('#rulesets').innerHTML=STATE.rulesets.map(r=>{const p=prov[r.name]||{},hs=(RCHK.rs_hints||{})[r.name]||[];return `<tr><td>${esc(r.name)}<div class="mut w" style="font-size:11px;max-width:360px">${esc(r.url)}</div>${hs.map(h=>`<div class="warn w" style="font-size:11px;max-width:360px">${esc(h)}</div>`).join('')}</td><td>${esc(r.behavior)}/${esc(r.format)}</td><td><select aria-label="${esc(r.name)} 的目标策略" data-n="${esc(r.name)}" onchange="setRSTarget(this.dataset.n,this.value)">${tgtOpts(r.target)}</select></td>
-    <td>${hsSeg(r)}</td><td>${p.ruleCount??'-'}</td><td><button class="btn g sm" onclick="updRS(${jsq(encodeURIComponent(r.name))})">更新</button></td><td><button class="btn r sm" onclick="delRS(${jsq(r.name)})">删除</button></td></tr>`}).join('')||'<tr><td class="mut">暂无规则集</td></tr>'}
+    <td>${hsSeg(r)}</td><td>${p.ruleCount??'-'}${(p.geo||[]).length?`<div class="mut" style="font-size:11px" title="${esc('GEOSITE：'+p.geo.join(' / ')+'（在 geosite-*.srs 里，不计入条目数）')}">含 geosite 分类</div>`:''}</td><td><button class="btn g sm" onclick="updRS(${jsq(encodeURIComponent(r.name))})">更新</button></td><td><button class="btn r sm" onclick="delRS(${jsq(r.name)})">删除</button></td></tr>`}).join('')||'<tr><td class="mut">暂无规则集</td></tr>'}
 async function updRS(n){try{await core('/providers/rules/'+n,'PUT');toast('已更新');renderRS()}catch(e){toast(e.message)}}
 
 // 设置扩展

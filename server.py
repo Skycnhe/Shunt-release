@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.9"
+PANEL_VERSION = "9.2.10"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -379,7 +379,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.9"
+PANEL_VERSION = "9.2.10"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -7232,14 +7232,25 @@ def sb_fake_providers(d, px=None):
 
 
 def sb_fake_rule_providers(d):
+    """规则集 providers 信息（前端规则集页用；sing-box 的 clash_api 不提供规则集信息）。
+    v9.2.10：ruleCount 以前固定写 0，规则集更新后也显示 0。现在用转换后的 source 文件计数（sb_rule_count）；
+    .srs（二进制）、还没下载、读不出时为 None（前端显示「-」）。同地址合并掉的规则集按保留的那个统计。
+    classical 规则集里的 GEOSITE 分类带 geo 列表（前端提示「含 geosite 分类」：这部分在 geosite-*.srs 里，不计入条目数）"""
+    from .ruledup import rs_alias
     out = {}
     need = sb_rule_need(d)
+    alias = rs_alias(d, dns_cfg(d))
     for r in d.get("rulesets") or []:
-        rsd = need.get(r["name"])
-        path = os.path.join(SB_RULE_DIR, rsd["path"]) if rsd else ""
-        mt = os.path.getmtime(path) if path and os.path.isfile(path) else 0
-        out[r["name"]] = {"name": r["name"], "type": "Rule", "vehicleType": "HTTP", "behavior": r.get("behavior", "domain").capitalize(),
-                          "ruleCount": 0, "updatedAt": iso_utc(mt) if mt else ""}
+        rsd = need.get(r["name"]) or need.get(alias.get(r["name"], ""))
+        path = os.path.join(SB_RULE_DIR, rsd["path"]) if rsd and rsd.get("path") else ""
+        ok = bool(path) and os.path.isfile(path)
+        mt = os.path.getmtime(path) if ok else 0
+        cnt = sb_rule_count(path) if ok and path.endswith(".json") else None
+        p = {"name": r["name"], "type": "Rule", "vehicleType": "HTTP", "behavior": r.get("behavior", "domain").capitalize(),
+             "ruleCount": cnt, "updatedAt": iso_utc(mt) if mt else ""}
+        if rsd and rsd.get("geo"):
+            p["geo"] = list(rsd["geo"])
+        out[r["name"]] = p
     return {"providers": out}
 
 '''
