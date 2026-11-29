@@ -578,10 +578,15 @@ nav button{font-size:15.5px;font-weight:600;opacity:.85}nav button.on{font-weigh
         <select id="r-type"><option>DOMAIN-SUFFIX</option><option>DOMAIN</option><option>DOMAIN-KEYWORD</option><option>GEOSITE</option><option>IP-CIDR</option><option>GEOIP</option><option>SRC-IP-CIDR</option><option>DST-PORT</option><option>PROCESS-NAME</option></select>
         <input id="r-val" placeholder="例如 openai.com" class="sp"><select id="r-target"></select><button class="btn" onclick="addRule()">添加</button></div>
       <div class="tw"><table><tbody id="myrules"></tbody></table></div>
+      <div id="r-conflicts" class="small" style="margin-top:8px"></div>
       <div class="row" style="margin-top:10px"><span class="sp mut">也可批量编辑，每行一条：</span></div>
       <textarea id="r-bulk" rows="6"></textarea>
       <div class="row" style="margin-top:8px"><span class="sp"></span><button class="btn" onclick="saveBulk()">保存批量规则</button></div></div>
     <div class="card"><h3>规则集订阅（rule-providers）</h3>
+      <div class="opt" id="rs-preset-box" style="padding-top:0"><div class="sp"><div class="t">一键添加预设（Perfect-Rules）</div>
+        <div class="dsc">勾选后点「添加所选」，每个预设带默认目标，添加后可在下表里改。已有同名或同地址的规则集不会重复添加。规则集排在内置分流之前：与内置分流同一分类的（ai / youtube / google）默认目标相同，结果一致；改了目标后下表会提示重叠。</div>
+        <div class="tw mt"><table><tbody id="rs-presets"></tbody></table></div>
+        <div class="row mt"><span class="sp mut small" id="rs-preset-st"></span><button class="btn" onclick="addPresets()">添加所选</button></div></div></div>
       <div class="row" style="margin-bottom:8px"><span class="mut">快速添加：</span>
         <button class="btn g sm" onclick="presetRS('广告拦截','category-ads-all','REJECT')">广告拦截</button>
         <button class="btn g sm" onclick="presetRS('OpenAI','openai','🤖 AI 服务')">OpenAI</button>
@@ -1880,7 +1885,32 @@ function drawChart(){const c=$('#chart');if(!c||c.offsetParent===null)return;con
     x.strokeStyle=col;x.lineWidth=2*r;x.lineJoin='round';x.beginPath();pts.forEach((p,i)=>i?x.lineTo(p[0],p[1]):x.moveTo(p[0],p[1]));x.stroke()})}
 // 规则集
 const RS_BASE='https://github.com/MetaCubeX/meta-rules-dat/raw/meta/geo/geosite/';
-function presetRS(name,site,target){saveRS(STATE.rulesets.filter(r=>r.name!==name).concat([{name,url:RS_BASE+site+'.mrs',behavior:'domain',format:'mrs',target}]))}
+function presetRS(name,site,target){const url=RS_BASE+site+'.mrs';if(STATE.rulesets.some(r=>r.url===url&&r.name!==name))return toast('已有同地址的规则集，不重复添加');
+  saveRS(STATE.rulesets.filter(r=>r.name!==name).concat([{name,url,behavior:'domain',format:'mrs',target}]))}
+// v9.2.11：预设列表（多选一键添加）、规则冲突 / 重复提示（/api/rules/check，只做能静态判断的同类型同值）
+let RCHK={presets:[],conflicts:[],rs_hints:{},dedup:[]};
+async function loadRCheck(){try{RCHK=await api('/api/rules/check')}catch(e){}renderPresets();renderConflicts()}
+function tgtOpts(sel){return STATE.groups.concat(['DIRECT','REJECT']).map(g=>`<option${g===sel?' selected':''}>${esc(g)}</option>`).join('')}
+function rsHas(p){return STATE.rulesets.find(r=>r.name===p.name||r.url===p.url)}
+function renderPresets(){const t=$('#rs-presets');if(!t)return;
+  t.innerHTML=(RCHK.presets||[]).map(p=>{const h=rsHas(p);return `<tr><td style="width:28px"><input type="checkbox" class="rs-pk" data-id="${esc(p.id)}" ${h?'disabled':''} aria-label="选择 ${esc(p.name)}"></td>
+    <td><b>${esc(p.name)}</b>${h?` <span class="mut small">已添加${h.name!==p.name?'（'+esc(h.name)+'）':''}</span>`:''}<div class="mut w" style="font-size:11px;max-width:520px">${esc(p.note)}</div></td>
+    <td><select class="rs-pt" data-id="${esc(p.id)}" ${h?'disabled':''}>${tgtOpts(p.target)}</select></td></tr>`}).join('')||'<tr><td class="mut">读取预设失败</td></tr>';
+  const n=(RCHK.presets||[]).length;$('#rs-preset-st').textContent=n?(RCHK.presets[0].split_note||''):''}
+async function addPresets(){const ids=[...document.querySelectorAll('.rs-pk:checked')].map(x=>x.dataset.id);if(!ids.length)return toast('请先勾选预设');
+  const add=[],skip=[];for(const id of ids){const p=RCHK.presets.find(x=>x.id===id);if(!p)continue;
+    if(rsHas(p)||add.some(r=>r.name===p.name||r.url===p.url)){skip.push(p.name);continue}
+    const sel=document.querySelector(`.rs-pt[data-id="${CSS.escape(id)}"]`);add.push({name:p.name,url:p.url,behavior:p.behavior,format:p.format,target:sel?sel.value:p.target})}
+  if(!add.length)return toast('所选预设都已添加过');
+  if(await saveRS(STATE.rulesets.concat(add))&&skip.length)toast('已添加 '+add.length+' 个，跳过已有的：'+skip.join('、'))}
+// 改目标：只改这一个规则集的 target，其余原样提交
+function setRSTarget(n,t){const rs=STATE.rulesets.map(r=>r.name===n?Object.assign({},r,{target:t}):r);saveRS(rs)}
+function renderConflicts(){const el=$('#r-conflicts');if(!el)return;const c=(RCHK.conflicts||[]).filter(x=>x.kind==='conflict'),d=(RCHK.conflicts||[]).filter(x=>x.kind==='dup');
+  const line=x=>`<div>${x.kind==='conflict'?'<span class="warn">⚠ 冲突</span>':'<span class="mut">重复</span>'} <code>${esc(x.type)},${esc(x.value)}</code>：<b>${esc(x.winner.label)}</b>（→ ${esc(x.winner.target)}）先生效；`+
+    x.shadowed.map(s=>`${esc(s.label)}（→ ${esc(s.target)}）`).join('、')+` 不再命中</div>`;
+  el.innerHTML=(c.length?`<div class="mut" style="margin-bottom:4px">同一域名 / IP / 分类被多条规则指向不同策略（只按先后生效，面板不会改你的选择）：</div>`+c.map(line).join(''):'')+
+    (d.length?`<details style="margin-top:6px"><summary class="mut">重复规则 ${d.length} 处（目标相同，结果一致）</summary>${d.map(line).join('')}</details>`:'')+
+    ((RCHK.dedup||[]).length?`<div class="mut" style="margin-top:6px">生成配置时去掉了 ${RCHK.dedup.length} 条与前面完全相同的规则（后面的本来就不会命中）</div>`:'')}
 // 同名规则集会被替换：先确认；保存成功后清空输入框
 async function addRS(){const name=$('#rs-name').value.trim(),url=$('#rs-url').value.trim();if(!name||!url)return toast('请填写名称和链接');
   if(STATE.rulesets.some(r=>r.name===name)&&!confirm(`已有名为「${name}」的规则集，替换它？`))return;
@@ -1890,7 +1920,8 @@ async function saveRS(rs){if(rulesBusy())return false;RULES_BUSY=true;let ok=fal
 // 以前按序号删除：STATE 后台刷新后序号可能指向别的规则集（删错）；现在按名称删除
 function delRS(n){const r=STATE.rulesets.filter(x=>x.name!==n);if(r.length===STATE.rulesets.length){toast('该规则集已不存在，列表已刷新');return loadRules()}if(!confirm('删除规则集 '+n+'？引用它的规则也要一并删掉，否则配置校验不过。'))return;saveRS(r)}
 async function renderRS(){$('#rs-target').innerHTML=$('#r-target').innerHTML;let prov={};try{prov=(await core('/providers/rules')).providers||{}}catch(e){}
-  $('#rulesets').innerHTML=STATE.rulesets.map(r=>{const p=prov[r.name]||{};return `<tr><td>${esc(r.name)}<div class="mut w" style="font-size:11px;max-width:360px">${esc(r.url)}</div></td><td>${esc(r.behavior)}/${esc(r.format)}</td><td>${esc(r.target)}</td>
+  await loadRCheck();
+  $('#rulesets').innerHTML=STATE.rulesets.map(r=>{const p=prov[r.name]||{},hs=(RCHK.rs_hints||{})[r.name]||[];return `<tr><td>${esc(r.name)}<div class="mut w" style="font-size:11px;max-width:360px">${esc(r.url)}</div>${hs.map(h=>`<div class="warn w" style="font-size:11px;max-width:360px">${esc(h)}</div>`).join('')}</td><td>${esc(r.behavior)}/${esc(r.format)}</td><td><select aria-label="${esc(r.name)} 的目标策略" data-n="${esc(r.name)}" onchange="setRSTarget(this.dataset.n,this.value)">${tgtOpts(r.target)}</select></td>
     <td>${p.ruleCount??'-'}</td><td><button class="btn g sm" onclick="updRS(${jsq(encodeURIComponent(r.name))})">更新</button></td><td><button class="btn r sm" onclick="delRS(${jsq(r.name)})">删除</button></td></tr>`}).join('')||'<tr><td class="mut">暂无规则集</td></tr>'}
 async function updRS(n){try{await core('/providers/rules/'+n,'PUT');toast('已更新');renderRS()}catch(e){toast(e.message)}}
 
