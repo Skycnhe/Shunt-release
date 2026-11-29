@@ -1,2 +1,2 @@
-# Shunt Go 版面板程序 11.7.10（源码 d6b17d0086）
+# Shunt Go 版面板程序 11.7.11（源码 474d0f3216）
 本分支由 tools/publish.sh 每次发布追加一个提交（父提交是上一次发布，旧版本的提交保持可达）；设备按 shunt-singbox 分支的 bin/SHA256SUMS 下载并校验。
