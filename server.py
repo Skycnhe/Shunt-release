@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.7"
+PANEL_VERSION = "9.2.8"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -378,7 +378,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.7"
+PANEL_VERSION = "9.2.8"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -1092,6 +1092,9 @@ def parse_trojan(line):
     # 密码里的「:」没转义时 urlsplit 会把它拆成用户名 + 密码：以前只取冒号前半段，节点密码错误连不上
     p = {"name": name, "type": "trojan", "server": host, "port": int(port), "password": _secret(user, pw), "udp": True}
     common_tls(p, qs, "sni")
+    if q1(qs, "security") == "reality":  # trojan + REALITY（v2rayN / Xray 写法与 vless 相同）：以前丢掉 pbk / sid 当普通 TLS，节点连不上
+        p["reality-opts"] = {"public-key": q1(qs, "pbk"), "short-id": q1(qs, "sid")}
+        p.setdefault("client-fingerprint", "chrome")
     transport(p, q1(qs, "type"), qs)
     return p
 
@@ -1157,10 +1160,14 @@ def parse_hysteria(line):
 def parse_socks(line):
     qs, host, port, name, user, pw = link_parts(line, first_port=True)
     if pw is None and user and ":" not in user:  # socks://base64(user:pass)@host:port
+        # 只有解出来确实是「user:pass」才按 Base64 处理：以前只要能解码就用，socks5://user@host 这类只带用户名的链接
+        # （user、abcd 等长度是 4 的倍数的名字都能当 Base64 解）用户名变成乱码，节点认证失败
         try:
-            user, _, pw = b64d(user).partition(":")
+            dec = b64d(user)
         except ValueError:
-            pass
+            dec = ""
+        if ":" in dec and dec.isprintable():
+            user, _, pw = dec.partition(":")
     p = {"name": name, "type": "socks5", "server": host, "port": int(port), "udp": True}
     if user:
         p["username"], p["password"] = user, pw or ""
@@ -5140,6 +5147,16 @@ def _sb_ports(v):
     return out
 
 
+def _uuid_ok(v):
+    """sing-box 的 tuic 出站按标准 UUID 严格解析（vmess / vless 会把任意文本映射成 UUID，tuic 不会）"""
+    import uuid
+    try:
+        uuid.UUID(str(v or ""))
+        return True
+    except ValueError:
+        return False
+
+
 def sb_outbound(p, tag):
     """返回 sing-box outbound；不支持的协议抛 ValueError"""
     if p.get("_sb"):
@@ -5199,6 +5216,8 @@ def sb_outbound(p, tag):
                 o[sk] = _mbps(p.get(k))
         o["tls"] = _sb_tls(p, "sni", force=True)
     elif t == "tuic":
+        if not _uuid_ok(p.get("uuid")):  # TUIC v4（只有 token）或 uuid 不合法：sing-box check 直接 FATAL，整份配置都用不了
+            raise ValueError("sing-box 只支持 TUIC v5（需要合法的 uuid），TUIC v4 / token 节点不支持")
         o.update(type="tuic", uuid=str(p.get("uuid") or ""), password=str(p.get("password") or ""),
                  congestion_control=str(p.get("congestion-controller") or "bbr"),
                  udp_relay_mode=str(p.get("udp-relay-mode") or "native"))
@@ -16607,8 +16626,10 @@ def _transport_q(p):
         path = o.get("path") or ["/"]
         q += [("type", "tcp"), ("headerType", "http"), ("path", path[0] if isinstance(path, list) else path),
               ("host", ",".join((o.get("headers") or {}).get("Host") or []))]
-    else:
+    elif net == "tcp":
         q.append(("type", "tcp"))
+    else:  # xhttp / kcp / quic 等分享链接表达不了的传输：以前一律写成 type=tcp，客户端按裸 TCP 去连，节点不通
+        raise ValueError(f"不支持分享 {net} 传输")
     return q
 
 
@@ -16633,12 +16654,16 @@ def to_link(p):
             return f"ss://{ui}@{hp}{plug}{name}"
         if t == "vmess":
             net = p.get("network") or "tcp"
+            if net not in ("tcp", "ws", "grpc", "h2", "http"):  # 同 _transport_q：表达不了的传输不分享，免得写成 tcp 连不上
+                return ""
             j = {"v": "2", "ps": str(p.get("name") or ""), "add": str(p["server"]), "port": str(p["port"]), "id": p["uuid"],
                  "aid": str(p.get("alterId") or 0), "scy": p.get("cipher") or "auto", "net": net, "type": "none", "host": "", "path": "",
                  "tls": "tls" if p.get("tls") else "", "sni": p.get("servername") or ""}
             if net == "ws":
                 o = p.get("ws-opts") or {}
                 j.update(path=o.get("path") or "/", host=(o.get("headers") or {}).get("Host") or "")
+                if o.get("v2ray-http-upgrade"):  # HTTPUpgrade 节点：以前照写 net=ws，客户端按 WebSocket 去连 HTTPUpgrade 服务端，连不上
+                    j["net"] = "httpupgrade"
             elif net == "grpc":
                 j["path"] = (p.get("grpc-opts") or {}).get("grpc-service-name") or ""
             elif net == "h2":
@@ -16668,7 +16693,11 @@ def to_link(p):
             q += _transport_q(p)
             return f"vless://{quote(str(p['uuid']), safe='')}@{hp}?{_qs(q)}{name}"
         if t == "trojan":
-            q = [("security", "tls")] + _tls_q(p, "sni") + _transport_q(p)
+            ro = p.get("reality-opts")
+            if ro:  # 以前丢掉 reality 参数写成普通 TLS，客户端连不上
+                q = [("security", "reality"), ("pbk", ro.get("public-key") or ""), ("sid", ro.get("short-id") or "")] + _tls_q(p, "sni") + _transport_q(p)
+            else:
+                q = [("security", "tls")] + _tls_q(p, "sni") + _transport_q(p)
             return f"trojan://{quote(str(p['password']), safe='')}@{hp}?{_qs(q)}{name}"
         if t == "hysteria2":
             q = _tls_q(p, "sni")
@@ -16678,6 +16707,8 @@ def to_link(p):
                 q.append(("mport", p["ports"]))
             return f"hysteria2://{quote(str(p.get('password') or ''), safe='')}@{hp}?{_qs(q)}{name}"
         if t == "tuic":
+            if not p.get("uuid"):  # TUIC v4（只有 token）：v5 链接格式表达不了，以前分享出「tuic://:@…」
+                return ""
             q = _tls_q(p, "sni") + [("congestion_control", p.get("congestion-controller") or "bbr"),
                                     ("udp_relay_mode", p.get("udp-relay-mode") or "native")]
             if p.get("disable-sni"):
