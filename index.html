@@ -1922,9 +1922,17 @@ function delRS(n){const r=STATE.rulesets.filter(x=>x.name!==n);if(r.length===STA
 // 规则数：sing-box 下由面板按转换后的规则集文件计数，.srs / 未下载为「-」；含 GEOSITE 分类的规则集另行提示（v11.7.12）
 async function renderRS(){$('#rs-target').innerHTML=$('#r-target').innerHTML;let prov={};try{prov=(await core('/providers/rules')).providers||{}}catch(e){}
   await loadRCheck();
-  $('#rulesets').innerHTML=STATE.rulesets.map(r=>{const p=prov[r.name]||{},hs=(RCHK.rs_hints||{})[r.name]||[];return `<tr><td>${esc(r.name)}<div class="mut w" style="font-size:11px;max-width:360px">${esc(r.url)}</div>${hs.map(h=>`<div class="warn w" style="font-size:11px;max-width:360px">${esc(h)}</div>`).join('')}</td><td>${esc(r.behavior)}/${esc(r.format)}</td><td><select aria-label="${esc(r.name)} 的目标策略" data-n="${esc(r.name)}" onchange="setRSTarget(this.dataset.n,this.value)">${tgtOpts(r.target)}</select></td>
-    <td>${p.ruleCount??'-'}${(p.geo||[]).length?`<div class="mut" style="font-size:11px" title="${esc('GEOSITE：'+p.geo.join(' / ')+'（在 geosite-*.srs 里，不计入条目数）')}">含 geosite 分类</div>`:''}</td><td><button class="btn g sm" onclick="updRS(${jsq(encodeURIComponent(r.name))})">更新</button></td><td><button class="btn r sm" onclick="delRS(${jsq(r.name)})">删除</button></td></tr>`}).join('')||'<tr><td class="mut">暂无规则集</td></tr>'}
-async function updRS(n){try{await core('/providers/rules/'+n,'PUT');toast('已更新');renderRS()}catch(e){toast(e.message)}}
+  $('#rulesets').innerHTML=STATE.rulesets.map(r=>{const hs=(RCHK.rs_hints||{})[r.name]||[],er=RS_ERR[r.name];return `<tr><td>${esc(r.name)}<div class="mut w" style="font-size:11px;max-width:360px">${esc(r.url)}</div>${hs.map(h=>`<div class="warn w" style="font-size:11px;max-width:360px">${esc(h)}</div>`).join('')}${er?`<div class="warn w" style="font-size:11px;max-width:360px">⚠ 上次更新失败：${esc(er)}</div>`:''}</td><td>${esc(r.behavior)}/${esc(r.format)}</td><td><select aria-label="${esc(r.name)} 的目标策略" data-n="${esc(r.name)}" onchange="setRSTarget(this.dataset.n,this.value)">${tgtOpts(r.target)}</select></td>
+    <td>${rsCount(r,prov)}</td><td><button class="btn g sm" onclick="updRS(${jsq(encodeURIComponent(r.name))},this)">更新</button></td><td><button class="btn r sm" onclick="delRS(${jsq(r.name)})">删除</button></td></tr>`}).join('')||'<tr><td class="mut">暂无规则集</td></tr>'}
+// 规则数：sing-box 下由面板按转换后的规则集文件计数，.srs / 未下载为「-」，同地址合并的按保留者；含 GEOSITE 分类另行提示（不计入条目数）
+function rsCount(r,prov){const p=prov[r.name]||{};
+  return `${p.ruleCount??'-'}${(p.geo||[]).length?`<div class="mut" style="font-size:11px" title="${esc('GEOSITE：'+p.geo.join(' / ')+'（在 geosite-*.srs 里，不计入条目数）')}">含 geosite 分类</div>`:''}`}
+// 更新失败的原因留在该行（toast 一闪就没），成功后清除；更新中按钮显示「更新中…」（v11.7.13）
+const RS_ERR={};
+async function updRS(n,b){const name=decodeURIComponent(n);if(b){b.disabled=true;b.textContent='更新中…'}
+  try{await core('/providers/rules/'+n,'PUT');delete RS_ERR[name];toast('「'+name+'」已更新')}
+  catch(e){const m=e.message||'更新失败';RS_ERR[name]=m;toast('更新「'+name+'」失败：'+m)}
+  renderRS()}
 
 // 设置扩展
 function fillSettings(){$('#bypass').value=(STATE.bypass||[]).join('\n');$('#tests').value=(STATE.tests||[]).map(t=>t.name+'|'+t.url).join('\n');
