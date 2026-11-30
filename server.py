@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.10"
+PANEL_VERSION = "9.2.11"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -379,7 +379,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.10"
+PANEL_VERSION = "9.2.11"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -3010,7 +3010,9 @@ def rules_check(d):
     _, secs, _ = rule_sections(d, pol, dc)
     items, hints = ruledup.conflicts(secs, d, pol, dc)
     presets = [{k: p[k] for k in ("id", "name", "url", "behavior", "format", "target", "note", "split_note")} for p in ruledup.PRESETS]
-    return {"presets": presets, "conflicts": items, "rs_hints": hints, "dedup": ruledup.dedup([x for _, _, x in secs])[1]}
+    # v9.2.11：rs_alias 同地址被合并的规则集 → 保留的那个（mihomo 下合并掉的没有 rule-provider，规则数看保留者）
+    return {"presets": presets, "conflicts": items, "rs_hints": hints, "dedup": ruledup.dedup([x for _, _, x in secs])[1],
+            "rs_alias": ruledup.rs_alias(d, dc)}
 
 
 def mihomo_dns(d, dc, policies, ab_prov, groups=()):
@@ -6029,7 +6031,7 @@ import ipaddress, json, os, re, shlex, signal, threading, time, urllib.request, 
 from .base import (
     AB_DIR, BUILTIN_POLICIES, CN_ECS, CTRL_HOST, CTRL_PORT, G_BW, G_MANUAL, G_OTHER, G_SEL, MIHOMO_LOG, MIXED, REGIONS, UA, dl_check, read_full, wd_hold)
 from .errlog import log_err
-from . import hotswitch
+from . import hotswitch, ruledup
 from .data import _atomic_write, auto_name, lb_dropped_names, lb_names, lb_old_name, load, rs_file, safe, write_json
 from .groups import bw_resolve, clean_custom_group, gcfg, pick_plan, prio_groups, prov_set, rx, sub_orig_nodes, LB_TOL, lb_delays, lb_members
 from .mihomo import BUILTIN_GEO, mh_has_gvisor, RS_SB_EXTS, build_config, build_rule_providers, dns_cfg, migrate_ruleset_cache, policy_parts, tun_params, write_atomic, write_config
@@ -6766,8 +6768,9 @@ def sb_ab_loaded(d):
 ASSETS_WAIT = 150  # 并发下载规则集整体最多等这么多秒
 
 
-def sb_sync_assets(d, force=False, need=None, wait=None):
-    """下载 / 转换 sing-box 需要的规则集文件；返回失败列表。wait：整体最多等多少秒（默认 ASSETS_WAIT）"""
+def sb_sync_assets(d, force=False, need=None, wait=None, geo_force=False):
+    """下载 / 转换 sing-box 需要的规则集文件；返回失败列表。wait：整体最多等多少秒（默认 ASSETS_WAIT）。
+    geo_force：这一轮转换出的规则集里引用的 geosite-*.srs 已有也重新下载（单个规则集「更新」用，v9.2.11）"""
     migrate_ruleset_cache(d)  # 旧版文件名的规则集文件先改名，免得按新文件名全部重新下载
     if need is None:
         need = sb_rule_need(d)
@@ -6848,11 +6851,27 @@ def sb_sync_assets(d, force=False, need=None, wait=None):
             for g in _geo_note(os.path.join(SB_RULE_DIR, rsd["path"])):
                 gt, ge = geo_srs_entry("geosite", g)
                 gp = os.path.join(SB_RULE_DIR, ge["path"])
-                if gt not in need and not (os.path.isfile(gp) and os.path.getsize(gp) > 0):
+                if gt not in need and (geo_force or not (os.path.isfile(gp) and os.path.getsize(gp) > 0)):
                     extra[gt] = ge
     if extra:
-        out += sb_sync_assets(d, need=extra, wait=wait)
+        out += sb_sync_assets(d, force=geo_force, need=extra, wait=wait)
     return out
+
+
+def sb_update_ruleset(d, name):
+    """规则集页「更新」（PUT /providers/rules/<名>）→ (HTTP 状态, 失败列表)。v9.2.11：
+    - 同地址被合并的规则集（ruledup.rs_alias）更新实际生效的那个；以前它不在需求表里，什么也没下载却回「已更新」；
+    - 规则集里引用的 GEOSITE 分类（如预设 ads 的 category-ads-all）对应的 geosite-*.srs 一并重新下载：
+      这类规则集的内容几乎全在分类里，只重下 1 行的 yaml 等于没更新；
+    - 不存在的规则集回 404，sing-box 用不了的（.mrs）回 400 并说明原因，不再一律 204"""
+    real = ruledup.rs_alias(d, dns_cfg(d)).get(name, name)
+    need = sb_rule_need(d)
+    if real in need:
+        return 200, sb_sync_assets(d, force=True, need={real: need[real]}, geo_force=True)
+    r = next((x for x in d.get("rulesets") or [] if isinstance(x, dict) and x.get("name") == real), None)
+    if r is None:
+        return 404, [f"规则集「{name}」不存在"]
+    return 400, [f"规则集「{name}」在 sing-box 下没有可下载的文件（.mrs 是 mihomo 专用格式，可改用 .srs 地址）"]
 
 
 def rs_changed(prev, d):
@@ -19841,10 +19860,11 @@ _SRC['shunt.webapi'] = '''"""HTTP：请求处理类 H（连接 / 安全检查 / 
 import gzip, json, os, re, shutil, socket, ssl, threading
 from http.server import BaseHTTPRequestHandler
 from collections import deque
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from .errlog import log_err
-from . import entry, share
+from . import entry, ruledup, share
+from .mihomo import dns_cfg
 from .base import MAX_BODY, upd_begin, upd_busy_msg
 from .data import load
 from .links import q1
@@ -19853,7 +19873,7 @@ from .core import refresh_regions, reload_core
 from .corehttp import core
 from .sb_common import CORES, SB_BIN, active_core
 from .sb_subs import sb_update_subs
-from .sb_config import sb_fake_providers, sb_fake_rule_providers, sb_is_fork, sb_rule_need, sb_sync_assets, sb_version, write_active_config
+from .sb_config import sb_fake_providers, sb_fake_rule_providers, sb_is_fork, sb_rule_need, sb_sync_assets, sb_update_ruleset, sb_version, write_active_config
 from .sb_switch import CHANNELS as SB_CHANNELS, sb_arch, sb_remote_version, sb_update_job
 from .core_update import CORE_UPD, MANUAL_NOTE, core_job_start
 from .sysopt import delay_test, favicon, svc_restart
@@ -20208,19 +20228,27 @@ class H(NodesAPI, SubsAPI, RulesAPI, SysAPI, BaseHTTPRequestHandler):
             # 局域网里打开的恶意网页用一个 <img src=…/api/core/configs/geo> 就能让面板强制重下全部规则集并重载核心
             if (sub.startswith("/providers/rules/") and m == "PUT") or (sub == "/configs/geo" and m == "POST"):
                 d = load()
-                need = sb_rule_need(d)
                 if sub.startswith("/providers/rules/"):
-                    nm = unquote(sub.rsplit("/", 1)[1])
-                    need = {k: v for k, v in need.items() if k == nm}
-                bad = sb_sync_assets(d, force=True, need=need)
+                    code, bad = sb_update_ruleset(d, unquote(sub[len("/providers/rules/"):]))
+                    if code >= 400:
+                        return self.send(code, {"message": "；".join(bad)})
+                else:
+                    bad = sb_sync_assets(d, force=True, need=sb_rule_need(d))
                 ok, msg = reload_core()
                 return self.send(204 if not bad and ok else 502, b"" if not bad and ok else {"message": "；".join(bad) or msg})
             if sub.startswith("/configs") and m == "PUT":
                 return self.reply(*reload_core(force=True))
             if sub == "/upgrade":
                 return self.send(400, {"message": "请在 设置 → 核心 → 内核更新 里更新 sing-box"})
+        if p.startswith("/api/core/providers/rules/") and m == "PUT":
+            # v9.2.11：同地址被合并的规则集（配置里没有它的 rule-provider）更新实际生效的那个；以前 mihomo 回 404 resource not found
+            nm = unquote(p[len("/api/core/providers/rules/"):])
+            d0 = load()
+            real = ruledup.rs_alias(d0, dns_cfg(d0)).get(nm)
+            if real:
+                p = "/api/core/providers/rules/" + quote(real, safe="")
         if p.startswith("/api/core/"):
-            slow = p.endswith("/delay") or p.endswith("/healthcheck")  # 测速可能超过默认 10 秒
+            slow = p.endswith("/delay") or p.endswith("/healthcheck") or p.startswith("/api/core/providers/rules/")  # 测速 / 下载规则集可能超过默认 10 秒
             code, raw = core(m, p[len("/api/core"):] + ("?" + q if q else ""), b if b else None, timeout=60 if slow else 10)
             m_sel = re.match(r"^/api/core/proxies/([^/?]+)$", p) if m == "PUT" and code < 300 else None
             if m_sel:

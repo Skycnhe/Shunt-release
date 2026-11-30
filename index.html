@@ -3091,7 +3091,7 @@ const RS_BASE='https://github.com/MetaCubeX/meta-rules-dat/raw/meta/geo/geosite/
 function presetRS(name,site,target){const url=RS_BASE+site+'.mrs';if(STATE.rulesets.some(r=>r.url===url&&r.name!==name))return toast('已有同地址的规则集，不重复添加');
   saveRS(STATE.rulesets.filter(r=>r.name!==name).concat([{name,url,behavior:'domain',format:'mrs',target}]))}
 // v9.2.9：预设列表（多选一键添加）、规则冲突 / 重复提示（/api/rules/check，只做能静态判断的同类型同值）
-let RCHK={presets:[],conflicts:[],rs_hints:{},dedup:[]};
+let RCHK={presets:[],conflicts:[],rs_hints:{},dedup:[],rs_alias:{}};
 async function loadRCheck(){try{RCHK=await api('/api/rules/check')}catch(e){}renderPresets();renderConflicts()}
 function tgtOpts(sel){return STATE.groups.concat(['DIRECT','REJECT']).map(g=>`<option${g===sel?' selected':''}>${esc(g)}</option>`).join('')}
 function rsHas(p){return STATE.rulesets.find(r=>r.name===p.name||r.url===p.url)}
@@ -3136,9 +3136,19 @@ async function hsEnable(c){if(rulesBusy()){c.checked=!c.checked;return}RULES_BUS
 async function renderRS(){$('#rs-target').innerHTML=$('#r-target').innerHTML;let prov={};try{prov=(await core('/providers/rules')).providers||{}}catch(e){}
   await loadHS();
   await loadRCheck();
-  $('#rulesets').innerHTML=STATE.rulesets.map(r=>{const p=prov[r.name]||{},hs=(RCHK.rs_hints||{})[r.name]||[];return `<tr><td>${esc(r.name)}<div class="mut w" style="font-size:11px;max-width:360px">${esc(r.url)}</div>${hs.map(h=>`<div class="warn w" style="font-size:11px;max-width:360px">${esc(h)}</div>`).join('')}</td><td>${esc(r.behavior)}/${esc(r.format)}</td><td><select aria-label="${esc(r.name)} 的目标策略" data-n="${esc(r.name)}" onchange="setRSTarget(this.dataset.n,this.value)">${tgtOpts(r.target)}</select></td>
-    <td>${hsSeg(r)}</td><td>${p.ruleCount??'-'}${(p.geo||[]).length?`<div class="mut" style="font-size:11px" title="${esc('GEOSITE：'+p.geo.join(' / ')+'（在 geosite-*.srs 里，不计入条目数）')}">含 geosite 分类</div>`:''}</td><td><button class="btn g sm" onclick="updRS(${jsq(encodeURIComponent(r.name))})">更新</button></td><td><button class="btn r sm" onclick="delRS(${jsq(r.name)})">删除</button></td></tr>`}).join('')||'<tr><td class="mut">暂无规则集</td></tr>'}
-async function updRS(n){try{await core('/providers/rules/'+n,'PUT');toast('已更新');renderRS()}catch(e){toast(e.message)}}
+  $('#rulesets').innerHTML=STATE.rulesets.map(r=>{const hs=(RCHK.rs_hints||{})[r.name]||[],er=RS_ERR[r.name];return `<tr><td>${esc(r.name)}<div class="mut w" style="font-size:11px;max-width:360px">${esc(r.url)}</div>${hs.map(h=>`<div class="warn w" style="font-size:11px;max-width:360px">${esc(h)}</div>`).join('')}${er?`<div class="warn w" style="font-size:11px;max-width:360px">⚠ 上次更新失败：${esc(er)}</div>`:''}</td><td>${esc(r.behavior)}/${esc(r.format)}</td><td><select aria-label="${esc(r.name)} 的目标策略" data-n="${esc(r.name)}" onchange="setRSTarget(this.dataset.n,this.value)">${tgtOpts(r.target)}</select></td>
+    <td>${hsSeg(r)}</td><td>${rsCount(r,prov)}</td><td><button class="btn g sm" onclick="updRS(${jsq(encodeURIComponent(r.name))},this)">更新</button></td><td><button class="btn r sm" onclick="delRS(${jsq(r.name)})">删除</button></td></tr>`}).join('')||'<tr><td class="mut">暂无规则集</td></tr>'}
+// 规则数（v9.2.10）：sing-box 下由面板按转换后的规则集文件计数，.srs / 未下载为「-」，同地址合并的按保留者；
+// 含 GEOSITE 分类的规则集另行提示（分类在 geosite-*.srs 里，不计入条目数）；mihomo 照用内核的数值。v9.2.11 mihomo 下合并掉的规则集也看保留者
+function rsCount(r,prov){const a=(RCHK.rs_alias||{})[r.name],p=prov[r.name]||(a&&prov[a])||{};
+  return `${p.ruleCount??'-'}${(p.geo||[]).length?`<div class="mut" style="font-size:11px" title="${esc('GEOSITE：'+p.geo.join(' / ')+'（在 geosite-*.srs 里，不计入条目数）')}">含 geosite 分类</div>`:''}`}
+// 更新失败的原因留在该行（toast 一闪就没）；mihomo 下载规则集也按分流规则走，境外地址经节点出去，节点不通时提示
+const RS_ERR={};
+async function updRS(n,b){const name=decodeURIComponent(n);if(b){b.disabled=true;b.textContent='更新中…'}
+  try{await core('/providers/rules/'+n,'PUT');delete RS_ERR[name];toast('「'+name+'」已更新')}
+  catch(e){let m=e.message||'更新失败';if(STATE.core!=='singbox'&&/Get "|EOF|timeout|dial|connect|i\/o/i.test(m))m+='（mihomo 下载规则集也按分流规则走，境外地址经 🚀 节点选择等策略组出去：请确认对应节点可用）';
+    RS_ERR[name]=m;toast('更新「'+name+'」失败：'+m)}
+  renderRS()}
 
 // 设置扩展
 function fillSettings(){$('#bypass').value=(STATE.bypass||[]).join('\n');$('#tests').value=(STATE.tests||[]).map(t=>t.name+'|'+t.url).join('\n');
