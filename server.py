@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.11"
+PANEL_VERSION = "9.2.12"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -379,7 +379,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.11"
+PANEL_VERSION = "9.2.12"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -1577,11 +1577,24 @@ def sb_path(flag):
     return os.path.join(SB_RULE_DIR, flag + ".json")
 
 
+def _parens_ok(name):
+    """名字里的括号成对（开关规则是 AND,((RULE-SET,名),…) 逻辑规则，mihomo 按括号拆子规则）"""
+    depth = 0
+    for c in name:
+        depth += (c == "(") - (c == ")")
+        if depth < 0:
+            return False
+    return depth == 0
+
+
 def hot_rulesets(d):
-    """生成开关的规则集名（打开了「切换不断连」时）"""
+    """生成开关的规则集名（打开了「切换不断连」时）。
+    v9.2.12：名字里括号不成对的（「AI)x」，名称校验允许）不生成开关——写进 AND 逻辑规则后 mihomo 报「missing '('」
+    整份配置加载失败；这些规则集切换时照旧重新生成配置（与没打开时相同）"""
     if not hs_enabled(d):
         return []
-    return [r["name"] for r in (d.get("rulesets") or [])[:MAX_RS] if isinstance(r, dict) and isinstance(r.get("name"), str)]
+    return [r["name"] for r in (d.get("rulesets") or [])[:MAX_RS]
+            if isinstance(r, dict) and isinstance(r.get("name"), str) and _parens_ok(r["name"])]
 
 
 def providers(d):
@@ -1862,14 +1875,19 @@ def rs_alias(d, dc=None):
 
 
 def alias_refs(rule, alias):
-    """规则里的 RULE-SET,重复名 → RULE-SET,第一个（内容相同，命中结果不变）"""
+    """规则里的 RULE-SET,重复名 → RULE-SET,第一个（内容相同，命中结果不变）。
+    v9.2.12：按规则集的完整名字替换。以前用「名字里没有括号」的正则去找，规则集名带括号（「ads(副本)」，名称校验允许）时
+    替换不了：mihomo 报「rule set [ads(副本)] not found」整份配置加载失败，sing-box 把这条自定义规则当成不支持跳过"""
     if not alias or "RULE-SET" not in rule.upper():
         return rule
-
-    def sub(m):
-        n = m.group(2).strip()
-        return m.group(1) + alias.get(n, m.group(2)) + m.group(3)
-    return re.sub(r"((?:^|\\()\\s*RULE-SET\\s*,\\s*)([^,()]+?)(\\s*(?:,|\\)|$))", sub, rule, flags=re.I)
+    if not LOGICAL_RX.match(rule.strip()):  # 普通规则：第二项就是规则集名（名字不能含逗号）
+        parts = rule.split(",")
+        if len(parts) >= 2 and parts[0].strip().upper() == "RULE-SET" and parts[1].strip() in alias:
+            parts[1] = alias[parts[1].strip()]
+            return ",".join(parts)
+        return rule
+    names = "|".join(re.escape(n) for n in sorted(alias, key=len, reverse=True))  # 长名优先：「a(1)」不被「a」截走
+    return re.sub(r"(\\(\\s*(?i:RULE-SET)\\s*,\\s*)(" + names + r")(?=\\s*(?:,|\\)))", lambda m: m.group(1) + alias[m.group(2)], rule)
 
 
 def _sb_geo_note(r):
