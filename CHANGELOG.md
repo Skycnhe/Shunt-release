@@ -1,9 +1,11 @@
 # 更新记录与详细说明
 
-## v9.2.12 正式版：规则集名带括号时配置生成失败的两处修复（同地址合并后的自定义规则引用、切换不断连开关规则）
-本版只移植 9.2.13 预览版的这两处修复（与预览版行为相同），不包含其他预览专属改动；data.json 格式不变。
-- 修复（v9.2.9 引入）：两个规则集地址、类型、格式都相同时，生成配置只保留第一个，并把自定义规则里的 RULE-SET 改指它。被合并的那个名字带括号（如「ads(副本)」「Netflix(美区)」，名称校验允许）时没有改过去：mihomo 报「rule set [ads(副本)] not found」整份配置加载失败（保存规则 / 规则集、订阅更新、改任何设置都被拒绝回滚），sing-box 把这条自定义规则（含 AND / OR 逻辑规则里的引用）当成不支持跳过。现在按规则集的完整名字改指，带不带括号都一样
-- 修复（切换不断连）：规则集名里括号不成对（如「AI)x」「(y」）时，打开「切换不断连」后生成的开关规则 `AND,((RULE-SET,AI)x),…)` 让 mihomo 报「missing '('」整份配置加载失败，sing-box 跳过这两条开关规则。现在这类规则集不生成开关（「切换不断连」列表里显示为非热切换），切换时照旧写入目标并重新生成配置；括号成对的名字（「G(谷歌)」）照常热切换
-- 核实：用 mihomo v1.19.34 `-t` 与 arm64 sing-box 1.14.6、1.15.0-alpha.15、1.14.6-reF1nd、1.15.0-alpha.15-reF1nd `check` 复现（修复前 mihomo 失败、sing-box 跳过规则）并验证修复后全部通过、没有跳过的规则
-- 测试：新增 tests/test_v9212.py（带括号名字的普通 / 逻辑规则改指、长名优先与只换完整名字、不带括号的行为不变、mihomo 规则引用的规则集都在 rule-providers 里、sing-box 不再跳过、括号不成对的规则集不生成开关且逻辑规则括号成对、成对括号的照常热切换），版本断言移入 test_version 与新测试
+## v9.2.15 正式版：国内短视频「刷到一半卡一下」相关修复（mihomo 嗅探不改目标、广告拦截不再误拦国内短视频 App 域名、sing-box 拒绝不再变丢弃、直连 DNS 首选 + 备用）
+本版只移植 9.2.14 预览版的这几处修复（与预览版行为相同），不包含其他预览专属改动（TUN 默认协议栈、多队列等不变）；data.json 格式不变。
+- 修复（mihomo）：嗅探以前会把连接目标改成嗅探到的域名并丢掉原 IP（HTTP 写了 override-destination: true，TLS / QUIC 继承 mihomo 默认 true）。抖音 / 快手 / B站等用 HTTPDNS / PCDN 按 IP 直连 CDN，被改成域名后再重新解析：公网解析不了的 PCDN 名（如 xy…xy.mcdn.bilivideo.cn）连接重试 4–5 秒后失败，能解析的也丢了 App 选好的节点、多一次 DoH，刷视频时卡一下再换源。现在 override-destination 全部为 false：嗅探出的域名仍用来匹配规则（国内 App 名单照样命中直连），连接发往原 IP；Fake-IP 连接本来就带域名，不受影响
+- 修复（广告拦截）：广告规则排在国内 App 直连名单之前，常用列表（秋风、anti-AD、AdGuard DNS、HaGeZi、隐私追踪）会拦掉国内短视频 App 自己的域名：微信视频号视频与缩略图（wxsnsdy.tc.qq.com、wxsnsdythumb / wxsnsdyvip.wxs.qq.com）、B站 PCDN（szbdyd.com）、抖音资源下发与安全 SDK（gecko.snssdk.com、mssdk.bytedance.com）等，先失败再回落。内置视频白名单补上这些具体域名与抖音 / 快手 / 小红书视频 CDN（zjcdn.com、kwaicdn.com、xhscdn.com），共 21 个；广告 SDK（pangolin-*、adkwai 等）照拦，不放行整个 App 主域，规则顺序与自定义规则优先级不变。升级后开着广告拦截的设备在面板 / 核心启动时自动补进白名单
+- 修复（sing-box）：reject 动作加 no_drop。以前同一规则 30 秒内拒绝超过 50 次就临时改成静默丢弃（实测第 51 次起日志出现「dropped due to flooding」），TProxy / TUN 下客户端收不到任何回应、要等超时；mihomo 的 REJECT 一直是立即拒绝。REJECT-DROP 仍是丢弃
+- 修复（sing-box 1.14+）：直连 DNS 以前只用列表第一个（默认 doh.pub），第二个（alidns）被丢掉，首选一抖国内域名就解析超时。现在走直连 DNS 的 DNS 规则改成首选 + 备用同时查询（evaluate + race），谁先给出 NOERROR / NXDOMAIN 用谁，都没有有效结果时返回首选的结果，与 mihomo 并发查询直连 DNS 一致。只在内核 1.14 及以上启用（evaluate / race 是 1.14 新增）；DNS 策略或 Fake-IP 过滤引用了可能含 IP 的规则集时（1.14 用了 evaluate 后会拒绝这种写法）保持原来的单服务器写法。出站拨号时的域名解析（route.default_domain_resolver，Fake-IP 下国内连接用它）sing-box 只能指定一个服务器，仍是首选
+- 核实：用 mihomo v1.19.34 与 arm64 sing-box 1.14.6、1.15.0-alpha.15、1.14.6-reF1nd、1.15.0-alpha.15-reF1nd 真实复现修复前失败、修复后通过——同一 IP 以 PCDN 名作 SNI / Host：修复前 curl 35 / 52 失败（DNS SERVFAIL），修复后连上且仍按 cn-apps 直连；开 8 个常用广告列表时 18 个国内 App 域名修复前 REJECT、修复后 DIRECT，广告 SDK 与 doubleclick 等仍 REJECT，166 个国内视频域名的分流结果其余不变（mihomo 与 sing-box 一致）；连续 70 次被拒修复前 20 次被改成丢弃、修复后 0 次（4 个 sing-box 内核）；直连 DNS 首选不通时修复前查询 12 秒超时失败、修复后 0.1–0.2 秒由备用答出（4 个内核）；默认 / 广告拦截 / DNS 层拦截 / redir-host / TUN / DNS 策略 / hosts / 无代理 DNS 等配置 `sing-box check` 全部通过
+- 测试：新增 tests/test_v9215.py（嗅探三种协议都不改目标、白名单内容与不含广告 SDK / App 主域、合成进 allow / allow-important、规则顺序不变、升级后补合成、reject no_drop 与 REJECT-DROP、直连 DNS 首选 + 备用规则形状、旧内核 / 单服务器 / rcode / IP 规则集不启用、版本门控），旧测试里 reject 的断言加上 no_drop，版本断言移入 test_version 与新测试
 

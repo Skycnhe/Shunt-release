@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.12"
+PANEL_VERSION = "9.2.15"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -327,6 +327,17 @@ CN_DNS = re.compile(r"(?i)(?:^|[/@\\[])(?:223\\.5\\.5\\.5|223\\.6\\.6\\.6|2400:3
 AB_DEFAULT = {"enabled": False, "lists": [], "black": [], "black_cn": [], "black_proxy": [], "white": [], "interval": 86400, "dns": False}
 # 内置视频白名单：大列表（HaGeZi Multi 等）会整域名拦掉视频 CDN（如 jable 的 mushroomtrack.com），视频打不开；这些后缀始终放行，优先级同用户白名单
 AB_VIDEO_ALLOW = ["mushroomtrack.com", "googlevideo.com", "ytimg.com", "nflxvideo.net", "bilivideo.com", "bilivideo.cn", "hdslb.com", "ttvnw.net", "douyinvod.com", "vimeocdn.com"]
+# v9.2.14：国内短视频 App 的视频 / PCDN / 资源下发 / 自身 SDK 域名。广告规则排在国内 App 直连名单（cn-apps）之前，
+# 常用列表（秋风、anti-AD、AdGuard DNS、HaGeZi、隐私追踪）实测会拦掉这些域名：视频号视频与缩略图、B站 PCDN、抖音资源下发等先失败再回落，
+# 刷视频卡一下。只放行这些具体域名（含子域），广告 SDK 域名（pangolin-*、adkwai 等）照拦
+AB_VIDEO_ALLOW += ["wxsnsdy.tc.qq.com", "wxsnsdythumb.wxs.qq.com", "wxsnsdyvip.wxs.qq.com",  # 微信朋友圈 / 视频号视频与缩略图
+                   "szbdyd.com",  # B站 PCDN（mcdn.bilivideo.cn 已由 bilivideo.cn 覆盖）
+                   "zjcdn.com", "kwaicdn.com", "xhscdn.com",  # 抖音 / 快手 / 小红书视频 CDN
+                   "gecko.snssdk.com", "mssdk.bytedance.com", "log.snssdk.com", "ib.snssdk.com", "mon.zijieapi.com",
+                   "dm.toutiao.com", "sf3-ttcdn-tos.pstatp.com",  # 抖音资源下发、安全 SDK、接口与上报
+                   "ulog-sdk.gifshow.com", "zt.gifshow.com",  # 快手
+                   "t2.xiaohongshu.com", "apm-fe.xiaohongshu.com", "spider-tracker.xiaohongshu.com", "lng.xiaohongshu.com",  # 小红书
+                   "data.bilibili.com"]  # B站
 # 内置预设：按「国内 / 国外 × 视频 / 网页 / 隐私」分组，前端按 cat 分行显示
 BM = "https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/"
 AB_PRESETS = [
@@ -379,7 +390,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.12"
+PANEL_VERSION = "9.2.15"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -2909,10 +2920,15 @@ def build_config(d, strict=False):
         },
         "profile": {"store-selected": True, "store-fake-ip": True},
         # skip-domain：米家设备连云端的 TLS 握手里 SNI 是「Mijia Cloud」，嗅探后按这个假域名改写目标会连不上，设备频繁离线；
-        # Apple 推送长连接被嗅探改写后会断开重连，消息推送延迟。两者都是 mihomo 官方示例里的跳过项
-        "sniffer": {"enable": bool(d.get("sniffer", True)), "skip-domain": ["Mijia Cloud", "+.push.apple.com"], "sniff": {
-            "HTTP": {"ports": [80, "8080-8880"], "override-destination": True},
-            "TLS": {"ports": [443, 8443]}, "QUIC": {"ports": [443, 8443]}}},
+        # Apple 推送长连接被嗅探改写后会断开重连，消息推送延迟。两者都是 mihomo 官方示例里的跳过项。
+        # override-destination 一律 false（v9.2.14）：嗅探出的域名只用来匹配规则，连接仍发往客户端原来的 IP。
+        # 以前 HTTP 写 true、TLS / QUIC 继承 mihomo 默认 true：短视频 App 用 HTTPDNS / PCDN 按 IP 直连时，目标被改成 SNI 再重新解析，
+        # 公网解析不了的 PCDN 名（B站 xy…xy.mcdn.bilivideo.cn）连接失败，能解析的也丢了 App 选好的节点，刷视频时卡一下
+        "sniffer": {"enable": bool(d.get("sniffer", True)), "override-destination": False,
+                    "skip-domain": ["Mijia Cloud", "+.push.apple.com"], "sniff": {
+                        "HTTP": {"ports": [80, "8080-8880"], "override-destination": False},
+                        "TLS": {"ports": [443, 8443], "override-destination": False},
+                        "QUIC": {"ports": [443, 8443], "override-destination": False}}},
         "dns": dns, "tun": tun, "hosts": hosts,
         "proxies": proxies,
         "proxy-providers": providers, "rule-providers": rule_providers, "proxy-groups": groups, "rules": rules,
@@ -5759,7 +5775,9 @@ class SBRules:
     def action(self, pol):
         pol = self.alias.get(pol.strip(), pol.strip())
         if pol in ("REJECT",):
-            return {"action": "reject"}
+            # no_drop（v9.2.14）：sing-box 默认 30 秒内同一规则拒绝超过 50 次就临时改成静默丢弃，TProxy / TUN 下客户端收不到任何回应，
+            # 要等到超时（App 上报 / 资源域名被广告规则拒绝时刷视频卡一下）。mihomo 的 REJECT 一直是立即拒绝，保持一致
+            return {"action": "reject", "no_drop": True}
         if pol == "REJECT-DROP":
             return {"action": "reject", "method": "drop"}
         if pol in ("DIRECT", "COMPATIBLE"):
@@ -5887,7 +5905,8 @@ _LOCAL_NETS = [ipaddress.ip_network(c) for c in ("10.0.0.0/8", "172.16.0.0/12", 
                                                  "169.254.0.0/16", "::1/128", "fc00::/7", "fe80::/10")]
 
 
-def sb_dns(d, cfg, policies, rs, alias, v6):
+def sb_dns(d, cfg, policies, rs, alias, v6, race=False):
+    """race：内核支持 1.14 的 evaluate / race 时为 True（见 sb_config.sb_dns_race_ok），直连 DNS 首选 + 备用并发查询"""
     dc = dns_cfg(d)
     warn = rs.warn
     fixd = lambda x: (x.split("#", 1)[0] + "#" + alias[dns_policy_of(x)]) if dns_policy_of(x) in alias else x
@@ -6017,10 +6036,49 @@ def sb_dns(d, cfg, policies, rs, alias, v6):
         rules.append({"query_type": ["A", "AAAA"], "action": "route", "server": "dns-fake", "rewrite_ttl": 1})
     if dc["policy"] and t_proxy:
         rules.append(dict(cn_cond, action="route", server=t_direct))
+    # v9.2.14：直连 DNS 以前只用列表第一个（doh.pub），alidns 等被丢掉，首选抖一下国内域名就解析超时。
+    # 1.14+ 内核把发往直连 DNS 的规则改成首选 + 备用同时查询、谁先给出有效结果（NOERROR / NXDOMAIN）用谁，与 mihomo 并发查询 nameserver 一致
+    bak = [x for x in direct[1:] if not x.startswith("rcode://") and x.split("#", 1)[0] != direct[0].split("#", 1)[0]]
+    if race and bak and not direct[0].startswith("rcode://") and _race_safe(rules, rs):
+        rules = _race_direct(rules, t_direct, server(bak[0]))
     out = {"servers": servers, "rules": rules, "final": final, "strategy": "prefer_ipv4" if v6 else "ipv4_only",
            "cache_capacity": 4096}
     return out, t_node, t_direct, t_proxy
 
+
+
+def _rule_sets_in(r):
+    """DNS 规则（含逻辑规则的子规则）引用的规则集"""
+    out = list(r.get("rule_set") or []) if isinstance(r.get("rule_set"), list) else ([r["rule_set"]] if r.get("rule_set") else [])
+    for x in r.get("rules") or []:
+        if isinstance(x, dict):
+            out += _rule_sets_in(x)
+    return out
+
+
+def _race_safe(rules, rs):
+    """用到 1.14 的 evaluate 后，sing-box 拒绝 DNS 规则里引用只有 IP 条目的规则集（旧的地址过滤写法，启动 / check 直接报错）。
+    DNS 策略 / Fake-IP 过滤引用了可能含 IP 的规则集（ipcidr、带 IP 的 classical、还没下载的）时不启用，保持原来的单服务器写法"""
+    ip_sets = getattr(rs, "ip_sets", set()) or set()
+    return not any(t in ip_sets for r in rules for t in _rule_sets_in(r))
+
+
+def _race_direct(rules, primary, backup):
+    """把「route → 直连 DNS」的规则展开成：首选、备用各 evaluate 一次（并发），哪个先返回 NOERROR / NXDOMAIN 就用哪个（race），
+    都没有有效结果时返回首选的结果。evaluate 只在条件命中时发出，后面的 respond 规则按 tag 只认这一组的结果"""
+    out, n = [], 0
+    for r in rules:
+        if r.get("action") != "route" or r.get("server") != primary:
+            out.append(r)
+            continue
+        n += 1
+        ta, tb = f"direct-{n}", f"direct-{n}-bak"
+        cond = {k: v for k, v in r.items() if k not in ("action", "server")}
+        out += [dict(cond, action="evaluate", server=primary, tag=ta), dict(cond, action="evaluate", server=backup, tag=tb)]
+        out += [{"match_response": t, "response_rcode": rc, "race": True, "action": "respond"}
+                for t in (ta, tb) for rc in ("NOERROR", "NXDOMAIN")]
+        out.append({"match_response": ta, "action": "respond"})
+    return out
 
 
 def _fake_filter_cond(dc, rs):
@@ -6128,7 +6186,7 @@ def build_singbox(d):
             route_rules.append({"action": "resolve"})
             resolved = True
         route_rules.append(r)
-    dns, t_node, t_direct, t_proxy = sb_dns(d, cfg, policies, tr, alias, v6)
+    dns, t_node, t_direct, t_proxy = sb_dns(d, cfg, policies, tr, alias, v6, race=sb_dns_race_ok())
     if resolved and t_proxy:
         for r in route_rules:
             if r.get("action") == "resolve":
@@ -7198,6 +7256,20 @@ def sb_tun_native(path=None):
         m = re.match(r"(\\d+)\\.(\\d+)\\.", v or "")
         return bool(v), bool(m) and (int(m.group(1)), int(m.group(2))) >= (1, 15)
     return _cap_cached(_NATIVE, path, False, probe)
+
+
+_DNSRACE = {"key": None, "v": False}
+
+
+def sb_dns_race_ok(path=None):
+    """sing-box 1.14+ 才有 DNS 规则动作 evaluate / respond 与 race（直连 DNS 首选 + 备用并发查询用）；旧内核写了 check 报错"""
+    path = path or SB_BIN
+
+    def probe():
+        v = sb_version(path)
+        m = re.match(r"(\\d+)\\.(\\d+)\\.", v or "")
+        return bool(v), bool(m) and (int(m.group(1)), int(m.group(2))) >= (1, 14)
+    return _cap_cached(_DNSRACE, path, False, probe)
 
 
 def sb_tun_stack(stack, path=None):
@@ -13959,6 +14031,22 @@ def _ab_compose(d):
     write_lines(os.path.join(AB_DIR, "allow-important.txt"), domain_lines(isuf, iex)[0] if bsuf or bex else [])
 
 
+def ab_builtin_refresh(d):
+    """面板升级后内置视频白名单（AB_VIDEO_ALLOW）新增了条目、而 allow.txt 还是旧版合成的：重新合成一次。
+    只在缺条目时做，不重载核心（核心启动前的 --gen 调用时新配置直接用上；运行中的由下次列表更新 / 保存生效）"""
+    if not (d.get("adblock") or {}).get("enabled") or not os.path.isdir(AB_DIR):
+        return False
+    try:
+        with open(os.path.join(AB_DIR, "allow.txt"), encoding="utf-8") as f:
+            have = set(f.read().split())
+    except OSError:
+        have = set()
+    if {"+." + x for x in AB_VIDEO_ALLOW} <= have:
+        return False
+    ab_compose(d)
+    return True
+
+
 def config_text(d):
     return json.dumps(build_config(d), ensure_ascii=False, indent=2)
 
@@ -20454,6 +20542,13 @@ def _startup_rs_migrate(d):
         log_err("规则集缓存改名", e)
 
 
+def _startup_ab_refresh(d):
+    try:
+        adblock.ab_builtin_refresh(d)
+    except Exception as e:
+        log_err("广告拦截白名单合成", e)
+
+
 def main():
     """命令行入口：带参数时执行一次性命令，否则启动面板"""
     default_tz()
@@ -20471,6 +20566,7 @@ def main():
             print("文件句柄修正失败：", e, file=sys.stderr)
         dd = load()
         _startup_rs_migrate(dd)
+        _startup_ab_refresh(dd)
         write_core_file(active_core(dd))
         print(write_active_config(dd))
         try:  # init.d 的 start_post 由 tproxy.sh 直接读，不必再起一个 Python 跑 --tpenv
@@ -20523,6 +20619,7 @@ def main():
     except FileNotFoundError:
         pass
     _startup_rs_migrate(d)  # 开始处理请求、启动定时任务之前
+    _startup_ab_refresh(d)
     signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))  # 让 finally 有机会保存统计
     STATS = stats.STATS = Stats()
     AD_STATS = adblock.AD_STATS = AdStats()
