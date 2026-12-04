@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.19"
+PANEL_VERSION = "9.2.21"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -390,7 +390,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.19"
+PANEL_VERSION = "9.2.21"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -2520,7 +2520,7 @@ import ipaddress, json, os, re, shlex, threading, time
 
 from .base import (
     REGIONS,
-    AUTO_ORDER, BUILTIN_POLICIES, CN_APP_DOMAINS, CONF_DIR, CTRL_HOST, CTRL_PORT, DEFAULT_EXCLUDE, DNS_DEFAULT, DNS_LISTS, DOH_DOMAINS, DOH_IPS, G_AI,
+    AUTO_ORDER, BUILTIN_POLICIES, CN_APP_DOMAINS, CN_ECS, CONF_DIR, CTRL_HOST, CTRL_PORT, DEFAULT_EXCLUDE, DNS_DEFAULT, DNS_LISTS, DOH_DOMAINS, DOH_IPS, G_AI,
     G_AUTO, G_BW, G_DIRECT, G_FINAL, G_GG, G_MANUAL, G_NF, G_SEL, G_TG, G_YT, HC, LAN_IN, LB_ORDER, LGBM_URL, MIHOMO_BIN, MIXED, SIDE_GROUPS, SMART_BIN,
     LAN_DNS_SUFFIX, LAN_PTR_ZONES, TUN_DEFAULT, TUN_STACKS
 )
@@ -3050,6 +3050,14 @@ def rules_check(d):
             "rs_alias": ruledup.rs_alias(d, dc)}
 
 
+def with_ecs(server, ecs=CN_ECS):
+    """nameserver 加 ECS 参数：mihomo 的写法是 地址#策略组&ecs=网段，没有策略组时 地址#ecs=网段（仍按 respect-rules 走规则）"""
+    head, sep, frag = server.partition("#")
+    if not re.match(r"(?i)(?:udp|tcp|tls|https?|quic)://", head) or any(p.startswith("ecs=") for p in frag.split("&")):
+        return server
+    return head + "#" + (frag + "&" if frag else "") + "ecs=" + ecs
+
+
 def mihomo_dns(d, dc, policies, ab_prov, groups=()):
     """dns 段：防泄露布局 + nameserver-policy"""
     v6 = bool(d.get("ipv6"))
@@ -3058,6 +3066,10 @@ def mihomo_dns(d, dc, policies, ab_prov, groups=()):
     direct = fx(dc["direct"] or DNS_DEFAULT["direct"])
     # 代理 DNS 没写 #策略组 时固定走 DNS 出口：以前跟着规则走「🚀 节点选择」，它指向负载均衡组时会轮到死节点，每次查询卡 5–15 秒
     proxy_dns = [x if "#" in x or not dex else x + "#" + dex for x in fx(dc["proxy"])]
+    # v9.2.19：经节点发出的代理 DNS 带上国内网段 ECS（同 sing-box 的 client_subnet）。规则匹配 GEOIP,CN 前要先解析域名，
+    # 不在 geosite:cn 里的国内域名经海外节点解析会拿到海外 CDN 的 IP，GEOIP,CN 不命中、落到漏网之鱼走代理；
+    # 只影响分流判断用的解析结果，真正直连时由 direct-nameserver 解析。用户自己写了 ecs= 的保持原样
+    proxy_dns = [with_ecs(x) for x in proxy_dns]
     plain_direct = [x.split("#", 1)[0] for x in direct]
     mode = dc["mode"]
     # 防泄露布局：默认 nameserver = 代理 DNS（经节点发出），只有 geosite:cn / private 用直连 DNS；
