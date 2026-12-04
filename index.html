@@ -2060,11 +2060,14 @@ function ipRetry(sec){clearTimeout(IP_RETRY);IP_RETRY=setTimeout(()=>{IP_RETRY=n
 async function loadIpInfo(){let j;try{j=await api('/api/ipinfo')}catch(e){IP_FAIL++;ipRetry(Math.min(60,5*2**(IP_FAIL-1)));return}
   IP_FAIL=0;if(j.retry)ipRetry(j.retry);else{clearTimeout(IP_RETRY);IP_RETRY=null}
   const set=(ipEl,locEl,d,k)=>{const el=$(ipEl),f=decoy(k);
-    if(!d.ip){el.textContent=j.retry?'查询中…':'-';el.title=j.retry?j.retry+' 秒后自动重试（核心刚启动时可能暂时查不到）':'';$(locEl).textContent=d.loc||'';return}
+    if(!d.ip){el.textContent=j.retry?'查询中…':'-';el.title=j.retry?j.retry+' 秒后自动重试（核心刚启动时可能暂时查不到）':'';$(locEl).textContent=d.note||d.loc||'';return}
     if(IPMASK){el.textContent=f.ip;el.title='已隐藏，显示的是假地址';
       $(locEl).textContent=k?((d.loc||'').split(' ')[0]||''):f.loc}
     else{el.textContent=d.ip;el.title='';$(locEl).textContent=d.loc||''}};
   set('#ip-direct','#loc-direct',j.direct||{},0);set('#ip-proxy','#loc-proxy',j.proxy||{},1);
+  // v9.2.19：国内 IP 回显服务也经代理出口 = 国内网站没有直连（全局模式，或自定义规则 / 规则集把国内站点指向了节点），百度 / 淘宝延迟会偏高
+  {const w=$('#loc-direct');if(w&&j.cn_proxied){w.textContent=(w.textContent?w.textContent+' · ':'')+'⚠ 国内网站经代理出口';
+    w.title='国内 IP 查询服务也走了代理：检查是否开着全局模式，或自定义规则 / 规则集把国内网站指向了节点（规则 → 规则测试 输入 baidu.com 查看命中）'}else if(w)w.title=''}
   $('#ipmask-btn').textContent=IPMASK?'显示 IP':'隐藏 IP';renderRoute()}
 function toggleIpMask(){IPMASK=!IPMASK;localStorage.setItem('ipmask',IPMASK?'1':'0');loadIpInfo()}
 

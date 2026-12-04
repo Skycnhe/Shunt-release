@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.17"
+PANEL_VERSION = "9.2.19"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -390,7 +390,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.17"
+PANEL_VERSION = "9.2.19"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -10345,6 +10345,24 @@ def _rtt_ctx():
     return _RTT_CTX
 
 
+class _TunnelTimedHTTPS(http.client.HTTPSConnection):
+    """记下经 mixed 端口 CONNECT 的耗时（tunnel_ms）：核心先连上目标站点再回 200，约等于一次到目标的 TCP 往返（不含 TLS 握手）。
+    站点不肯复用连接、或第二次请求失败时，用它代替「DNS + TCP + TLS + 首包」的首次总耗时，
+    以前这种情况直接显示首次总耗时，淘宝等站点在国内直连也显示 2000 ms 上下"""
+    tunnel_ms = 0
+
+    def _tunnel(self):
+        st = time.time()
+        super()._tunnel()
+        self.tunnel_ms = max(1, int((time.time() - st) * 1000))
+
+
+def _rtt_fallback(c, first):
+    """不能在同一连接上再测一次时的延迟：有 CONNECT 耗时就用它（更接近真实往返），否则退回首次总耗时"""
+    t = getattr(c, "tunnel_ms", 0)
+    return min(first, t) if isinstance(t, int) and t > 0 else first
+
+
 def _rtt_open(url, timeout=6):
     """经 mixed 端口建立一条连接并发出第一次请求（DNS、TCP、TLS 握手与首包都在这里，不计入延迟）。
     返回 (连接, 请求路径, 请求头, 第一次总耗时 ms, 连接是否可复用)；连接由调用方关闭"""
@@ -10352,9 +10370,10 @@ def _rtt_open(url, timeout=6):
     https = u.scheme == "https"
     port = u.port or (443 if https else 80)
     path = (u.path or "/") + ("?" + u.query if u.query else "")
-    hdr = {"User-Agent": "curl/8", "Accept": "*/*"}
+    # 显式要求长连接：个别站点（淘宝等）对不带它的 HEAD 回 Connection: close，第二次请求没法复用
+    hdr = {"User-Agent": "curl/8", "Accept": "*/*", "Connection": "keep-alive"}
     if https:
-        c = http.client.HTTPSConnection("127.0.0.1", MIXED, timeout=timeout, context=_rtt_ctx())
+        c = _TunnelTimedHTTPS("127.0.0.1", MIXED, timeout=timeout, context=_rtt_ctx())
         c.set_tunnel(u.hostname, port)
     else:  # 普通 HTTP 走代理时请求行用完整 URL
         c = http.client.HTTPConnection("127.0.0.1", MIXED, timeout=timeout)
@@ -10378,7 +10397,7 @@ def _rtt_second(c, path, hdr, first):
         c.getresponse().read()
         return max(1, int((time.time() - st) * 1000))
     except Exception:
-        return first
+        return _rtt_fallback(c, first)
 
 
 def site_rtt(url, timeout=6):
@@ -10386,7 +10405,7 @@ def site_rtt(url, timeout=6):
     与核心 unified-delay 的测法一致，也和浏览器复用连接时的实际体验一致；第二次请求失败时退回第一次的总耗时"""
     c, path, hdr, first, reuse = _rtt_open(url, timeout)
     try:
-        return _rtt_second(c, path, hdr, first) if reuse else first
+        return _rtt_second(c, path, hdr, first) if reuse else _rtt_fallback(c, first)
     finally:
         c.close()
 
@@ -10470,7 +10489,7 @@ def delay_test(force=False):
         if conns[i] is not None:
             c, path, hdr, first, reuse = conns[i]
             try:
-                ms = _rtt_second(c, path, hdr, first) if reuse else first
+                ms = _rtt_second(c, path, hdr, first) if reuse else _rtt_fallback(c, first)
             except Exception:
                 ms = -1
             finally:
@@ -16154,6 +16173,11 @@ from .errlog import log_err
 from .sysopt import proxy_opener, sh
 
 IP_ECHO = "https://api.ipify.org"  # 返回纯文本公网 IP
+# 国内 IP 回显（返回纯文本 / 含 IP 的一行）：国内网站在规则模式下按 geosite:cn / GEOIP,CN 直连，
+# 经代理端口或被 TUN 接管时也能拿到真实公网 IP。以前「本地公网」首选 https://1.1.1.1/cdn-cgi/trace，
+# 而内置规则把 1.1.1.1 固定走「🚀 节点选择」：本机流量一被核心接管（TUN 模式），查到的就是代理出口
+CN_ECHO = ("https://4.ipw.cn", "http://ip.3322.net", "https://ddns.oray.com/checkip")
+_IPV4 = re.compile(r"(?<![0-9.])((?:25[0-5]|2[0-4]\\d|1?\\d?\\d)(?:\\.(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)){3})(?![0-9.])")
 GEO_URL = "http://ip-api.com/json/%s?lang=zh-CN&fields=status,country,regionName,city"
 
 _CACHE = {"t": 0, "v": None, "fail": 0, "next": 0}
@@ -16215,9 +16239,36 @@ def _phys_iface():
     return None
 
 
+def _tun_dev_name():
+    """面板配置的 TUN 网卡名（设置 → TUN，默认 Meta）"""
+    try:
+        from .data import load
+        return str(((load() or {}).get("tun") or {}).get("device") or "Meta")
+    except Exception:
+        return "Meta"
+
+
 def _is_tun(dev):
-    return (dev.startswith("tun") or dev.startswith("utun") or dev == "mihomo"
-            or dev.startswith("docker") or dev.startswith("br-") or dev.startswith("veth"))
+    """以前只认 tun* / utun* / mihomo：面板自己的 TUN 网卡默认叫 Meta（也可自定义），不在其中，
+    TUN 模式下「直连」查询会绑到 TUN 网卡上、反而经核心走代理，本地公网显示成代理出口。
+    现在再认面板配置的 TUN 网卡名、sing-box 常见名，以及内核标记为 TUN/TAP 的网卡（/sys/class/net/<dev>/tun_flags）"""
+    if not dev:
+        return False
+    if (dev.startswith("tun") or dev.startswith("utun") or dev in ("mihomo", "Meta", "sing-box", "sing", "singbox")
+            or dev.startswith("docker") or dev.startswith("br-") or dev.startswith("veth")):
+        return True
+    if dev == _tun_dev_name():
+        return True
+    try:
+        import os
+        return os.path.exists(f"/sys/class/net/{dev}/tun_flags")
+    except Exception:
+        return False
+
+
+def _first_ipv4(txt):
+    m = _IPV4.search(txt or "")
+    return m.group(1) if m else ""
 
 
 def _fetch_cn_ip():
@@ -16234,29 +16285,53 @@ def _fetch_cn_ip():
     return "", ""
 
 
-def _fetch_direct_ip():
-    """直连取公网 IP：
-    1. 优先 https://1.1.1.1/cdn-cgi/trace（固定 IP 无需 DNS，不受 fake-ip 污染），绑定物理网卡绕过 TUN
-    2. 回退 api.ipify.org（DNS 可能被 fake-ip 污染）
-    3. 回退普通直连"""
+def _cn_echo_proxy(avoid=""):
+    """经代理端口问国内 IP 回显服务（规则模式下这些国内站点直连）→ (第一个不等于 avoid（代理出口）的 IPv4, 是否有服务答出了代理出口)"""
+    seen = False
+    for url in CN_ECHO:
+        ip = _first_ipv4(_fetch(url, True, timeout=6))
+        if ip and ip != avoid:
+            return ip, seen
+        seen = seen or bool(ip)
+    return "", seen
+
+
+def _fetch_direct_ip(avoid=""):
+    """直连取公网 IP，结果等于 avoid（代理出口 IP）的视为又被核心接管走了代理，丢弃继续试下一个：
+    1. 绑定物理网卡问国内 IP 回显（国内站点即使被 TUN 接管也按规则直连）
+    2. 绑定物理网卡问 https://1.1.1.1/cdn-cgi/trace、api.ipify.org
+    3. 不绑网卡、不走代理：国内回显、1.1.1.1、api.ipify.org
+    全部拿不到真实 IP 时返回空串（以前会把代理出口当成本地公网显示）"""
+    def ok(ip):
+        return ip if ip and ip != avoid else ""
+
     dev = _phys_iface()
-    if dev:
-        code, out = sh(f"curl -s --interface {shlex.quote(dev)} --max-time 10 https://1.1.1.1/cdn-cgi/trace",
-                       timeout=15)
-        if code == 0:
-            m = re.search(r"^ip=([0-9a-fA-F:.]+)", out, re.M)
-            if m:
-                return m.group(1)
-        code, out = sh(f"curl -s --interface {shlex.quote(dev)} --max-time 10 {IP_ECHO}", timeout=15)
-        out = out.strip()
-        if code == 0 and re.fullmatch(r"[0-9a-fA-F:.]+", out):
+    bind = f"--interface {shlex.quote(dev)} " if dev else ""
+    if bind:
+        for url in CN_ECHO:
+            code, out = sh(f"curl -s {bind}--max-time 6 {shlex.quote(url)}", timeout=10)
+            ip = ok(_first_ipv4(out) if code == 0 else "")
+            if ip:
+                return ip
+        code, out = sh(f"curl -s {bind}--max-time 8 https://1.1.1.1/cdn-cgi/trace", timeout=12)
+        m = re.search(r"^ip=([0-9a-fA-F:.]+)", out or "", re.M) if code == 0 else None
+        if m and ok(m.group(1)):
+            return m.group(1)
+        code, out = sh(f"curl -s {bind}--max-time 8 {IP_ECHO}", timeout=12)
+        out = (out or "").strip()
+        if code == 0 and re.fullmatch(r"[0-9a-fA-F:.]+", out) and ok(out):
             return out
-    # 不绑网卡、也不走代理：1.1.1.1 是字面 IP，不依赖本机 DNS（核心重启时本机 DNS 可能指向还没起来的核心）
+    # 不绑网卡、也不走代理（核心重启时本机 DNS 可能指向还没起来的核心，所以国内回显之后再试字面 IP 的 1.1.1.1）
+    for url in CN_ECHO:
+        code, out = sh(f"curl -s --noproxy '*' --max-time 6 {shlex.quote(url)}", timeout=10)
+        ip = ok(_first_ipv4(out) if code == 0 else "")
+        if ip:
+            return ip
     code, out = sh("curl -s --noproxy '*' --max-time 8 https://1.1.1.1/cdn-cgi/trace", timeout=12)
     m = re.search(r"^ip=([0-9a-fA-F:.]+)", out or "", re.M) if code == 0 else None
-    if m:
+    if m and ok(m.group(1)):
         return m.group(1)
-    return _fetch(IP_ECHO, False)
+    return ok(_fetch(IP_ECHO, False))
 
 
 _LOC_SUFFIX = re.compile(r"(?:省|市|自治区|特别行政区|壮族自治区|回族自治区|维吾尔自治区)$")
@@ -16312,8 +16387,11 @@ def _geo(ip):
 
 
 def _query():
-    """代理出口强制经核心 mixed 端口；本地公网先经代理取国内服务（规则直连中国网站时拿到真实 IP，自带中文归属地），
-    拿不到或与出口相同时改为绕过核心直连查询。两边并行，避免串行超时累加到半分钟以上"""
+    """代理出口强制经核心 mixed 端口；本地公网先经代理问国内服务（规则直连中国网站时拿到真实 IP，myip.ipip.net 自带中文归属地），
+    拿不到或与出口相同时改为绕过核心直连查询。两边并行，避免串行超时累加到半分钟以上。
+    v9.2.19：任何一路查到的「本地公网」等于代理出口都不采用（以前 TUN 模式下直连查询也被接管，本地公网显示成代理出口）；
+    国内回显服务经代理端口查到的也是代理出口时，说明国内网站没有直连（全局模式，或规则 / 规则集把国内站点指向了节点），
+    返回 cn_proxied=True，概览提示「国内网站经代理出口」——百度 / 淘宝延迟偏高通常就是这个原因"""
     res = {}
 
     def proxy_side():
@@ -16322,14 +16400,30 @@ def _query():
 
     t = threading.Thread(target=proxy_side, daemon=True)
     t.start()
-    direct_ip, direct_loc = _fetch_cn_ip() if core_ready() else ("", "")
+    ready = core_ready()
+    cn_ip, cn_loc = _fetch_cn_ip() if ready else ("", "")
     t.join(40)
     proxy_ip = (res.get("proxy") or {}).get("ip", "")
+    cn_proxied = False
+    direct_ip, direct_loc = cn_ip, cn_loc
+    if ready and proxy_ip and (not cn_ip or cn_ip == proxy_ip):
+        alt, seen = _cn_echo_proxy(avoid=proxy_ip)  # myip.ipip.net 不通 / 限流时换别的国内回显再问一次
+        if alt:
+            direct_ip, direct_loc = alt, ""
+        elif cn_ip == proxy_ip or seen:
+            cn_proxied = True
     if not direct_ip or direct_ip == proxy_ip:
-        direct_ip = _fetch_direct_ip()
+        direct_ip = _fetch_direct_ip(avoid=proxy_ip)
+        direct_loc = ""
+    if direct_ip and not direct_loc:
         direct_loc = _geo(direct_ip)
-    return {"direct": {"ip": direct_ip, "loc": loc_dedup(direct_loc)},
-            "proxy": res.get("proxy") or {"ip": "", "loc": ""}}
+    out = {"direct": {"ip": direct_ip, "loc": loc_dedup(direct_loc)},
+           "proxy": res.get("proxy") or {"ip": "", "loc": ""}}
+    if cn_proxied:
+        out["cn_proxied"] = True
+        if not direct_ip:
+            out["direct"]["note"] = "国内网站也经代理出口，查不到真实公网 IP"
+    return out
 
 
 _EMPTY = {"direct": {"ip": "", "loc": ""}, "proxy": {"ip": "", "loc": ""}}
@@ -16353,10 +16447,12 @@ def _from_cache(now):
 def _store(v, gen):
     """记下查询结果，返回给调用方的值。调用方持有 _LOCK"""
     now = time.time()
-    if v["direct"]["ip"] and v["proxy"]["ip"]:
+    # 国内网站也经代理出口（cn_proxied）时本地公网本来就查不到：同样缓存，不按失败退避每分钟重查一轮
+    if v["proxy"]["ip"] and (v["direct"]["ip"] or v.get("cn_proxied")):
         if gen == _GEN[0]:
             # 归属地缺一边时只缓存 2 分钟（_TTL - 120 秒前视为过期），下次再补查
-            _CACHE.update(t=now if v["direct"]["loc"] and v["proxy"]["loc"] else now - _TTL + 120, v=v, fail=0, next=0)
+            full = v["proxy"]["loc"] and (v["direct"]["loc"] or not v["direct"]["ip"])
+            _CACHE.update(t=now if full else now - _TTL + 120, v=v, fail=0, next=0)
         return v
     if gen != _GEN[0]:
         return dict(v, retry=5)
