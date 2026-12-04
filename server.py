@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.15"
+PANEL_VERSION = "9.2.17"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -390,7 +390,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.15"
+PANEL_VERSION = "9.2.17"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -1976,7 +1976,8 @@ def conflicts(sections, d, policies, dc=None):
     for src, label, a, tgt, rs in entries:
         f = first.get(a)
         if f is None:
-            first[a] = (src, label, tgt, rs)
+            if str(tgt).strip().upper() != "PASS":  # PASS 命中后继续往下匹配（与 dedup 一致）：不算生效的那条，后面同值的规则照常生效
+                first[a] = (src, label, tgt, rs)
             continue
         key = a + (f[1],)
         it = items.setdefault(key, {"type": a[0], "value": a[1], "winner": {"label": f[1], "target": f[2], "src": f[0]}, "shadowed": []})
@@ -12950,7 +12951,9 @@ DL_TIMEOUT = 10   # 每节点最多下载 10 秒
 DL_MAX = 32 << 20  # 或 32MB，先到先停
 DEFAULT_CFG = {"enabled": False, "interval": 7200, "limit": 10, "nodes": []}
 BW_STATE = {"running": False, "current": "", "done": 0, "total": 0, "last_run": 0, "best": "", "error": "",
-            "last_error": None}  # 最近一次单节点失败：{node, stage, msg, t}；stage：binary/instance/download/error
+            "last_error": None,  # 最近一次单节点失败：{node, stage, msg, t}；stage：binary/instance/download/error
+            "last_try": 0}  # 最近一次开始测试的时间（成功失败都算），定时触发据此限制失败后的重试频率
+RETRY_MIN = 600  # 一轮没测出结果（节点全不通、核心没起来等）后，定时任务至少隔这么久再试
 _BG_LOCK = threading.Lock()
 
 
@@ -13321,7 +13324,7 @@ def _apply_best(name):
 def run_round():
     """执行一轮带宽测试：延迟正常的节点按延迟从低到高取 limit 个，逐个测带宽，最高分设为带宽择优组选中。
     返回 (成功?, 消息)。失败要隔离：单个节点失败不中断整批"""
-    BW_STATE.update(running=True, current="", done=0, total=0, error="", last_error=None)
+    BW_STATE.update(running=True, current="", done=0, total=0, error="", last_error=None, last_try=time.time())
     try:
         d = load()
         cfg = bw_cfg(d)
@@ -13415,6 +13418,10 @@ def bw_tick(d=None):
     d = d or load()
     cfg = bw_cfg(d)
     if not cfg.get("enabled") or BW_STATE["running"]:
+        return
+    # v9.2.16：一轮在测带宽前就失败（节点全部超时、核心没在跑、指定节点都失效）时 last_run 不更新，
+    # 以前定时循环每 20 秒就重来一轮，每轮都对「🖐️ 手动选择」全部节点测一次延迟。现在失败后至少隔 RETRY_MIN 再试
+    if time.time() - (BW_STATE.get("last_try") or 0) < RETRY_MIN:
         return
     h = hist()
     last = BW_STATE["last_run"] or max([r.get("t", 0) for r in h.values()] or [0])

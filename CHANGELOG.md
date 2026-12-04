@@ -1,11 +1,9 @@
 # 更新记录与详细说明
 
-## v9.2.15 正式版：国内短视频「刷到一半卡一下」相关修复（mihomo 嗅探不改目标、广告拦截不再误拦国内短视频 App 域名、sing-box 拒绝不再变丢弃、直连 DNS 首选 + 备用）
-本版只移植 9.2.14 预览版的这几处修复（与预览版行为相同），不包含其他预览专属改动（TUN 默认协议栈、多队列等不变）；data.json 格式不变。
-- 修复（mihomo）：嗅探以前会把连接目标改成嗅探到的域名并丢掉原 IP（HTTP 写了 override-destination: true，TLS / QUIC 继承 mihomo 默认 true）。抖音 / 快手 / B站等用 HTTPDNS / PCDN 按 IP 直连 CDN，被改成域名后再重新解析：公网解析不了的 PCDN 名（如 xy…xy.mcdn.bilivideo.cn）连接重试 4–5 秒后失败，能解析的也丢了 App 选好的节点、多一次 DoH，刷视频时卡一下再换源。现在 override-destination 全部为 false：嗅探出的域名仍用来匹配规则（国内 App 名单照样命中直连），连接发往原 IP；Fake-IP 连接本来就带域名，不受影响
-- 修复（广告拦截）：广告规则排在国内 App 直连名单之前，常用列表（秋风、anti-AD、AdGuard DNS、HaGeZi、隐私追踪）会拦掉国内短视频 App 自己的域名：微信视频号视频与缩略图（wxsnsdy.tc.qq.com、wxsnsdythumb / wxsnsdyvip.wxs.qq.com）、B站 PCDN（szbdyd.com）、抖音资源下发与安全 SDK（gecko.snssdk.com、mssdk.bytedance.com）等，先失败再回落。内置视频白名单补上这些具体域名与抖音 / 快手 / 小红书视频 CDN（zjcdn.com、kwaicdn.com、xhscdn.com），共 21 个；广告 SDK（pangolin-*、adkwai 等）照拦，不放行整个 App 主域，规则顺序与自定义规则优先级不变。升级后开着广告拦截的设备在面板 / 核心启动时自动补进白名单
-- 修复（sing-box）：reject 动作加 no_drop。以前同一规则 30 秒内拒绝超过 50 次就临时改成静默丢弃（实测第 51 次起日志出现「dropped due to flooding」），TProxy / TUN 下客户端收不到任何回应、要等超时；mihomo 的 REJECT 一直是立即拒绝。REJECT-DROP 仍是丢弃
-- 修复（sing-box 1.14+）：直连 DNS 以前只用列表第一个（默认 doh.pub），第二个（alidns）被丢掉，首选一抖国内域名就解析超时。现在走直连 DNS 的 DNS 规则改成首选 + 备用同时查询（evaluate + race），谁先给出 NOERROR / NXDOMAIN 用谁，都没有有效结果时返回首选的结果，与 mihomo 并发查询直连 DNS 一致。只在内核 1.14 及以上启用（evaluate / race 是 1.14 新增）；DNS 策略或 Fake-IP 过滤引用了可能含 IP 的规则集时（1.14 用了 evaluate 后会拒绝这种写法）保持原来的单服务器写法。出站拨号时的域名解析（route.default_domain_resolver，Fake-IP 下国内连接用它）sing-box 只能指定一个服务器，仍是首选
-- 核实：用 mihomo v1.19.34 与 arm64 sing-box 1.14.6、1.15.0-alpha.15、1.14.6-reF1nd、1.15.0-alpha.15-reF1nd 真实复现修复前失败、修复后通过——同一 IP 以 PCDN 名作 SNI / Host：修复前 curl 35 / 52 失败（DNS SERVFAIL），修复后连上且仍按 cn-apps 直连；开 8 个常用广告列表时 18 个国内 App 域名修复前 REJECT、修复后 DIRECT，广告 SDK 与 doubleclick 等仍 REJECT，166 个国内视频域名的分流结果其余不变（mihomo 与 sing-box 一致）；连续 70 次被拒修复前 20 次被改成丢弃、修复后 0 次（4 个 sing-box 内核）；直连 DNS 首选不通时修复前查询 12 秒超时失败、修复后 0.1–0.2 秒由备用答出（4 个内核）；默认 / 广告拦截 / DNS 层拦截 / redir-host / TUN / DNS 策略 / hosts / 无代理 DNS 等配置 `sing-box check` 全部通过
-- 测试：新增 tests/test_v9215.py（嗅探三种协议都不改目标、白名单内容与不含广告 SDK / App 主域、合成进 allow / allow-important、规则顺序不变、升级后补合成、reject no_drop 与 REJECT-DROP、直连 DNS 首选 + 备用规则形状、旧内核 / 单服务器 / rcode / IP 规则集不启用、版本门控），旧测试里 reject 的断言加上 no_drop，版本断言移入 test_version 与新测试
+## v9.2.17 正式版：带宽择优失败后不再每 20 秒重跑、规则冲突提示正确处理 PASS
+本版只移植 9.2.16 预览版的这两处修复（与预览版行为相同），不包含其他预览专属改动；data.json 格式不变。
+- 修复（带宽择优）：一轮在测带宽之前就失败时（节点全部测速超时、核心没在运行、指定的节点都已失效），「上次测试」时间不更新，定时任务每 20 秒就重来一轮，每轮都对「🖐️ 手动选择」里全部节点测一次延迟——断网或节点全挂时一小时上百轮，设置的 2 小时周期不起作用。现在失败后至少隔 10 分钟再试；测出结果后照旧按设置的周期，手动「立即测试」不受影响，界面上的「上次测试」不因失败的一轮改变
+- 修复（规则冲突提示）：同一域名 / IP 的几条规则里第一条目标是 PASS 时，冲突提示把 PASS 当成「生效的那条」，说后面真正生效的规则「不生效」。PASS 命中后会继续往下匹配（生成配置时的去重本来就这样处理），现在冲突提示同样跳过 PASS，以它后面第一条非 PASS 规则为生效的那条；没有 PASS 的规则提示不变
+- 核实：负载均衡（一致性哈希 / 轮询）、国内直连与广告拦截白名单（157 个国内视频主机名在默认与开 8 个广告列表时分流结果与 9.2.15 相同）、规则去重 / 同地址规则集合并、在线更新的 SHA256SUMS 与内核 SHA256 校验复核正常；40 份随机组合设置在 mihomo v1.19.34 与 4 个 sing-box 内核上校验通过
+- 测试：新增 tests/test_v9217.py（与预览版 test_v9216 相同的用例），版本断言移入此文件
 
