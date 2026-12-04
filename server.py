@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.21"
+PANEL_VERSION = "9.2.23"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -390,7 +390,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.21"
+PANEL_VERSION = "9.2.23"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -3050,6 +3050,24 @@ def rules_check(d):
             "rs_alias": ruledup.rs_alias(d, dc)}
 
 
+# Cloudflare 的 DNS 不支持 ECS（会忽略 edns-client-subnet）
+NO_ECS_DNS = re.compile(r"(?i)^[a-z]+://(?:\\[?2606:4700:4700::[0-9a-f]+\\]?|1\\.1\\.1\\.1|1\\.0\\.0\\.1|[\\w.-]*cloudflare-dns\\.com|one\\.one\\.one\\.one)(?:[:/#]|$)")
+ECS_SPARE = "https://dns11.quad9.net/dns-query"  # Quad9 支持 ECS 的入口（9.9.9.11）
+
+
+def ecs_capable(servers):
+    """mihomo 同时问 nameserver 里的所有服务器、用最先回来的结果：列表里有 Cloudflare 时它常先回、不带国内网段的海外结果，
+    ECS 就白加了。列表里还有支持 ECS 的服务器时去掉 Cloudflare，只剩一个时补 Quad9 的 ECS 入口（同一出口）保持冗余；
+    全是 Cloudflare 时原样保留"""
+    keep = [x for x in servers if not NO_ECS_DNS.match(x)]
+    if not keep or len(keep) == len(servers):
+        return list(servers)
+    if len(keep) == 1 and not any(x.startswith(ECS_SPARE) for x in keep):
+        frag = keep[0].partition("#")[2]
+        keep.append(ECS_SPARE + ("#" + frag if frag else ""))
+    return keep
+
+
 def with_ecs(server, ecs=CN_ECS):
     """nameserver 加 ECS 参数：mihomo 的写法是 地址#策略组&ecs=网段，没有策略组时 地址#ecs=网段（仍按 respect-rules 走规则）"""
     head, sep, frag = server.partition("#")
@@ -3069,6 +3087,7 @@ def mihomo_dns(d, dc, policies, ab_prov, groups=()):
     # v9.2.19：经节点发出的代理 DNS 带上国内网段 ECS（同 sing-box 的 client_subnet）。规则匹配 GEOIP,CN 前要先解析域名，
     # 不在 geosite:cn 里的国内域名经海外节点解析会拿到海外 CDN 的 IP，GEOIP,CN 不命中、落到漏网之鱼走代理；
     # 只影响分流判断用的解析结果，真正直连时由 direct-nameserver 解析。用户自己写了 ecs= 的保持原样
+    proxy_dns = ecs_capable(proxy_dns)
     proxy_dns = [with_ecs(x) for x in proxy_dns]
     plain_direct = [x.split("#", 1)[0] for x in direct]
     mode = dc["mode"]
@@ -5846,7 +5865,7 @@ import re
 from urllib.parse import urlsplit
 
 from .base import CN_DNS, DNS_DEFAULT, G_SEL, LAN_DNS_SUFFIX, LAN_PTR_ZONES
-from .mihomo import dns_cfg, fix_dns_policy, is_ip_addr, lan_dns, policy_parts
+from .mihomo import ECS_SPARE, NO_ECS_DNS, dns_cfg, fix_dns_policy, is_ip_addr, lan_dns, policy_parts
 from .ruleutil import AB_RULE_ONLY, _mh_domain, adblock_scopes, dns_policy_of
 def _sb_dns_server(addr, tag, boot, warn, via=None):
     """mihomo DNS 地址（含 #策略组）→ sing-box DNS server。
@@ -6054,9 +6073,22 @@ def sb_dns(d, cfg, policies, rs, alias, v6, race=False):
     bak = [x for x in direct[1:] if not x.startswith("rcode://") and x.split("#", 1)[0] != direct[0].split("#", 1)[0]]
     if race and bak and not direct[0].startswith("rcode://") and _race_safe(rules, rs):
         rules = _race_direct(rules, t_direct, server(bak[0]))
+    # v9.2.23：分流前解析（route 的 resolve，带国内网段 client_subnet）以前用代理 DNS 第一个，默认是 1.1.1.1，
+    # Cloudflare 忽略 ECS，名单外的国内域名照样拿到海外 IP、落进漏网之鱼。现在用列表里第一个支持 ECS 的，没有就用 Quad9 的 ECS 入口（同一出口）
+    t_ecs = None
+    if proxy:
+        ecs_addr = next((x for x in proxy if not NO_ECS_DNS.match(x) and not x.startswith("rcode://")), None)
+        if ecs_addr is None:
+            frag = proxy[0].partition("#")[2]
+            ecs_addr = ECS_SPARE + ("#" + frag if frag else "")
+        det = via if not _domestic(ecs_addr) else None
+        t_ecs = tags.get((ecs_addr, det))
+        if not t_ecs:  # 固定标签：不打乱其他 DNS 服务器的编号（直连 DNS 并发查询的备用服务器在它之前加入）
+            t_ecs = "dns-ecs"
+            servers.append(_sb_dns_server(ecs_addr, t_ecs, "dns-boot", warn, det))
     out = {"servers": servers, "rules": rules, "final": final, "strategy": "prefer_ipv4" if v6 else "ipv4_only",
            "cache_capacity": 4096}
-    return out, t_node, t_direct, t_proxy
+    return out, t_node, t_direct, t_proxy, t_ecs
 
 
 
@@ -6199,11 +6231,11 @@ def build_singbox(d):
             route_rules.append({"action": "resolve"})
             resolved = True
         route_rules.append(r)
-    dns, t_node, t_direct, t_proxy = sb_dns(d, cfg, policies, tr, alias, v6, race=sb_dns_race_ok())
+    dns, t_node, t_direct, t_proxy, t_ecs = sb_dns(d, cfg, policies, tr, alias, v6, race=sb_dns_race_ok())
     if resolved and t_proxy:
         for r in route_rules:
             if r.get("action") == "resolve":
-                r["server"] = t_proxy if dns_cfg(d)["mode"] == "fake-ip" else dns["final"]
+                r["server"] = t_ecs or t_proxy
                 r["client_subnet"] = CN_ECS  # 经代理 DNS 解析时按国内网段返回，国内 CDN 域名才能命中 GEOIP,CN 直连
     elif resolved:
         for r in route_rules:
