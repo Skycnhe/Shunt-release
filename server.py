@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.23"
+PANEL_VERSION = "9.2.25"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -390,7 +390,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.23"
+PANEL_VERSION = "9.2.25"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -6233,10 +6233,20 @@ def build_singbox(d):
         route_rules.append(r)
     dns, t_node, t_direct, t_proxy, t_ecs = sb_dns(d, cfg, policies, tr, alias, v6, race=sb_dns_race_ok())
     if resolved and t_proxy:
+        # v9.2.25：sing-box 的 resolve 结果会被直连出站直接拿来连（mihomo 直连时会用直连 DNS 重新解析）。
+        # 国内名单（cn-apps / geosite:cn / private）以前也经代理 DNS 解析：百度对 Google 的 ECS 不认，
+        # www.baidu.com 拿到 103.235.46.x 海外 IP 再直连，延迟 200 ms 上下。现在名单内的域名用直连 DNS 解析，名单外的照旧
+        cn = sb_cn_sets(tr) if dns_cfg(d)["policy"] else []
+        out = []
         for r in route_rules:
             if r.get("action") == "resolve":
+                if cn:
+                    out.append({"rule_set": list(cn), "action": "resolve", "server": t_direct})
+                    r = {"rule_set": list(cn), "invert": True, "action": "resolve"}
                 r["server"] = t_ecs or t_proxy
                 r["client_subnet"] = CN_ECS  # 经代理 DNS 解析时按国内网段返回，国内 CDN 域名才能命中 GEOIP,CN 直连
+            out.append(r)
+        route_rules = out
     elif resolved:
         for r in route_rules:
             if r.get("action") == "resolve":
@@ -6610,6 +6620,11 @@ def sb_rule_need(d):
     return {tag: rsd for tag, rsd in need.items() if rsd["kind"] not in ("inline", "switch")}
 
 
+def sb_cn_sets(tr):
+    """与 sb_dns 里走直连 DNS 的国内名单一致：内置国内 App 名单（有时）、geosite:cn、geosite:private"""
+    return (["cn-apps"] if "cn-apps" in tr.rule_sets else []) + [tr.use_geo("geosite", "cn"), tr.use_geo("geosite", "private")]
+
+
 def sb_rule_sets(cfg, warn):
     """mihomo rule-providers → sing-box 规则集描述（inline / 广告拦截 / srs / 需要转换）"""
     rule_sets = {}
@@ -6710,6 +6725,11 @@ def sb_prune_rules(lst, missing):
             r["rules"] = subs
         elif "rule_set" in r:
             keep = [x for x in r["rule_set"] if x not in missing]
+            if not keep and r.get("invert"):  # 反选的名单全缺：等于不限条件（v9.2.25 名单外解析），去掉条件保留动作
+                r.pop("rule_set")
+                r.pop("invert")
+                out.append(r)
+                continue
             if not keep:
                 continue
             r["rule_set"] = keep
