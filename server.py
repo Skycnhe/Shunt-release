@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.27"
+PANEL_VERSION = "9.2.29"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -390,7 +390,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.27"
+PANEL_VERSION = "9.2.29"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -17546,7 +17546,7 @@ TUN 模式由内核的 auto-route 接管全部流量，nftables 入口没有分�
 """
 import hashlib, ipaddress, json, os, re, socket, threading, time
 
-from .base import PANEL_DIR, UA
+from .base import DOH_IPS, PANEL_DIR, UA
 from .errlog import log_err
 
 CN_URL = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/cn.list"
@@ -17716,6 +17716,11 @@ def resolve_hosts(hosts, budget=3.0):
 _IP_RULE = re.compile(r"^\\s*IP-CIDR6?\\s*,\\s*([^,\\s]+)\\s*,\\s*([^,]+?)\\s*(?:,.*)?$", re.I)
 
 
+def _block_bypass(d):
+    from .mihomo import dns_cfg
+    return bool(dns_cfg(d).get("block_bypass"))
+
+
 def rule_nets(d):
     """自定义规则里的 IP-CIDR：(直连网段, 非直连网段)"""
     direct, other = [], []
@@ -17790,6 +17795,10 @@ def build_sets(d, refresh=False, net=True, stats=None):
     if stats is not None:
         stats.update(st)
     minus = other + _RESERVED4 + _RESERVED6
+    if _block_bypass(d):
+        # 「阻止客户端绕过 DNS」靠内核规则拒绝局域网设备连公共 DoH / DoT（v9.2.29）。阿里 / 腾讯 / 百度等国内 DNS 的地址在大陆 IP 段里，
+        # 以前入口直接放行、到不了内核，这几家的 DoH / DoT 等于没拦住。现在这些地址始终进内核
+        minus = minus + [ipaddress.ip_network(x) for x in DOH_IPS]
     v4 = subtract([n for n in nets if n.version == 4], [m for m in minus if m.version == 4])
     v6 = subtract([n for n in nets if n.version == 6], [m for m in minus if m.version == 6]) if d.get("ipv6") else []
     return v4, v6, "；".join(notes)
@@ -17805,7 +17814,7 @@ def nft_text(v4, v6):
 def signature(d):
     c = cfg(d)
     key = json.dumps([c, d.get("ipv6"), cn_usable(d), node_hosts(d) if c["nodes"] else [], rule_nets(d)[0] if c["rules"] else [],
-                      [str(x) for x in rule_nets(d)[1]]], default=str, sort_keys=True)
+                      [str(x) for x in rule_nets(d)[1]], _block_bypass(d)], default=str, sort_keys=True)
     return hashlib.sha1(key.encode()).hexdigest()
 
 
