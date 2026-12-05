@@ -1,6 +1,6 @@
 <p align="center"><img src="icon.svg" width="96" alt="Shunt"></p>
 
-<h1 align="center">Shunt 分流 · shunt-singbox</h1>
+<h1 align="center">Shunt 分流 · shunt-singbox-preview</h1>
 
 <p align="center">🌐 在线说明（mihomo 版写的，大部分页面通用）：<a href="https://skycnhe.github.io/Shunt-release/">skycnhe.github.io/Shunt-release</a></p>
 
@@ -8,7 +8,9 @@ Shunt 是装在 **Alpine Linux 旁路由**（软路由、PVE / ESXi 虚拟机、
 
 > Shunt 只负责分流和管理，**不提供节点**。第一次用请准备好自己的订阅链接或节点链接。
 
-> 本分支从 v11.7.8 起面板后端改为 **Go 单个程序**（`/opt/mihomo-panel/shunt`），设备上不再需要 python3，页面和功能与 Python 版一致。
+> ⚠️ 这是**预览分支** `shunt-singbox-preview`：放最新测试版本，可能有问题，功能和说明以 [CHANGELOG.md](CHANGELOG.md) 为准。日常使用建议装正式分支 [`shunt-singbox`](https://github.com/Skycnhe/Shunt-release/tree/shunt-singbox)。
+
+> 本分支是 **Go 版预览**：面板后端是单个程序 `/opt/mihomo-panel/shunt`（静态编译），设备上不需要 python3；页面、接口和功能与 Python 版一致。
 
 ## 目录
 
@@ -37,13 +39,13 @@ Shunt 是装在 **Alpine Linux 旁路由**（软路由、PVE / ESXi 虚拟机、
 | --- | --- | --- | --- | --- | --- | --- |
 | [`shunt`](https://github.com/Skycnhe/Shunt-release/tree/shunt)（默认） | 正式 | mihomo / mihomo Smart / sing-box，面板里一键切换 | Python | 需要（安装脚本自动装） | amd64 / arm64 / armv7 | 有 / 有 |
 | [`shunt-preview`](https://github.com/Skycnhe/Shunt-release/tree/shunt-preview) | 预览 | 同 `shunt` | Python | 需要 | amd64 / arm64 / armv7 | 无（只跟正式版） |
-| [`shunt-singbox`](https://github.com/Skycnhe/Shunt-release/tree/shunt-singbox) | 正式 | 只有 sing-box（官方版或 reF1nd / MiChongs 魔改版） | **Go 单个程序** | **不需要** | amd64 / arm64 / armv7 / 386 | Docker 有（`:singbox`）/ 离线包暂未发布 |
+| [`shunt-singbox`](https://github.com/Skycnhe/Shunt-release/tree/shunt-singbox) | 正式 | 只有 sing-box（官方版或 reF1nd / MiChongs 魔改版） | Python（Go 版正在 `shunt-singbox-preview` 预览） | 需要（安装脚本自动装） | amd64 / arm64 / armv7 | Docker 有（`:singbox`）/ 离线包暂未发布 |
 | [`shunt-singbox-preview`](https://github.com/Skycnhe/Shunt-release/tree/shunt-singbox-preview) | 预览 | 同 `shunt-singbox` | **Go 单个程序** | **不需要** | amd64 / arm64 / armv7 / 386 | 无（只跟正式版） |
 
 - **正式 / 预览**：正式版是测试过的稳定版本；预览版是最新改动，版本号形如 `9.1.11-preview`、`11.7.8-preview.792+c7b71f9`。两者可以在面板里随时切换（见 [在线更新与预览通道](#在线更新与预览通道)），不用重装。
 - **mihomo 分支 / sing-box 分支**：`shunt` 系列以 mihomo 为主，面板里还能切到 mihomo Smart 或 sing-box；`shunt-singbox` 系列只用 sing-box。两个系列的面板页面基本相同，订阅、规则等数据格式通用。
 - **Go 版**：`shunt-singbox-preview` 的面板后端是 Go 写的单个程序，不再依赖 python3；安装和在线更新时按分支里的 `bin/SHA256SUMS` 下载本机架构的程序，并做 sha256 校验。
-- 本页是 **`shunt-singbox`** 分支的说明，当前版本见 [CHANGELOG.md](CHANGELOG.md)。
+- 本页是 **`shunt-singbox-preview`** 分支的说明，当前版本见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 截图
 
@@ -85,15 +87,17 @@ Fake-IP 模式下设备拿到的是 `198.18.x.x` / `198.19.x.x` 这样的虚拟�
 
 ## 一键安装
 
-在旁路由上用 root 执行（本分支 `shunt-singbox`）：
+在旁路由上用 root 执行（本分支 `shunt-singbox-preview`）：
 
 ```sh
 # 国内网络（apk 换中科大镜像，GitHub 下载走 ghfast.top，失败自动换 gh-proxy.com）
-wget -qO- https://ghfast.top/https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt-singbox/install.sh | sh -s -- --cn
+wget -qO- https://ghfast.top/https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt-singbox-preview/install.sh | PANEL_BRANCH=shunt-singbox-preview sh -s -- --cn
 
 # 国外网络
-wget -qO- https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt-singbox/install.sh | sh
+wget -qO- https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt-singbox-preview/install.sh | PANEL_BRANCH=shunt-singbox-preview sh
 ```
+
+> 预览分支的 `install.sh` 默认安装正式分支 `shunt-singbox`，所以上面的命令在 `sh` 前加了 `PANEL_BRANCH=shunt-singbox-preview`。装好后到面板「设置 → 备份与更新 → 面板更新」把更新通道选成 **预览版**，以后的在线更新才会继续跟预览版。也可以先装正式版，再在面板里切到预览通道，效果相同（推荐）。
 
 装完会打印面板地址，例如 `http://192.168.1.2:8080`。重复执行同一条命令就是**覆盖升级**，订阅和设置都会保留。
 
@@ -109,10 +113,10 @@ wget -qO- https://ghfast.top/https://raw.githubusercontent.com/Skycnhe/Shunt-rel
 wget -qO- https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt/install.sh | sh
 ```
 
-**`shunt-singbox`**（sing-box 正式版（Go））
+**`shunt-singbox`**（sing-box 正式版）
 
 ```sh
-# 国内网络（apk 换中科大镜像，GitHub 下载走 ghfast.top，失败自动换 gh-proxy.com）
+# 国内网络（apk 换中科大镜像，GitHub 下载走 ghfast.top）
 wget -qO- https://ghfast.top/https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt-singbox/install.sh | sh -s -- --cn
 
 # 国外网络
@@ -156,7 +160,7 @@ wget -qO- https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt-singbox-
 环境变量要写在管道右边的 `sh` 前面，例如：
 
 ```sh
-wget -qO- https://ghfast.top/https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt-singbox/install.sh | GH_PROXY=https://gh-proxy.com/ sh -s -- --cn
+wget -qO- https://ghfast.top/https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt-singbox-preview/install.sh | GH_PROXY=https://gh-proxy.com/ PANEL_BRANCH=shunt-singbox-preview sh -s -- --cn
 ```
 
 如果 `ghfast.top` 也打不开 raw 地址，把命令里的 `https://ghfast.top/` 换成 `https://gh-proxy.com/` 再试。
@@ -283,6 +287,8 @@ rc-service shunt restart
 
 连接（实时连接列表）、统计（每日流量、按设备 / 节点明细，保留 60 天）、日志、拓扑（负载均衡组实时连线）、落地（SOCKS5 落地出口，可指定前置节点）、测速（国内直连 / 国外经代理）、流媒体 / AI 解锁检测、网络诊断（一键体检）、系统优化（可一键恢复）、Telegram 通知、定时任务、主题与背景图。sing-box 分支另有「设置 → 网络 → 按设备分流」。
 
+预览版额外内容（以 CHANGELOG 为准）：Go 后端、Cloudflare WARP 节点、🛡️ Google 专用组等。
+
 ## 内核
 
 「设置 → 核心 → 内核」可选：sing-box **官方稳定版 / 官方预览版**、**魔改版 reF1nd 正式版 / 预览版**、**魔改版 MiChongs 预览版**（魔改版支持多节点负载均衡）。
@@ -301,19 +307,21 @@ rc-service shunt restart
 
 ## 从 Python 版升级到 Go 版
 
-Go 版（`shunt-singbox` v11.7.8 起）的面板是单个程序，页面、数据和功能与 Python 版一致，设备上不再需要 python3。升级不用卸载、配置全部保留：
+Go 版（`shunt-singbox` v11.7.8 起，目前在 `shunt-singbox-preview` 预览）的面板是单个程序，页面、数据和功能与 Python 版一致，设备上不再需要 python3。升级不用卸载、配置全部保留：
 
-**方法一：面板在线更新（推荐）**：「设置 → 备份与更新 → 面板更新」点「检查更新 → 立即更新」。旧版会先下载引导用的 `server.py` 和 `bin/SHA256SUMS`，重启时由引导程序按本机架构下载 Go 程序（sha256 校验）后交给它运行，只这一次用到 python3。
+**方法一：面板在线更新（推荐）**：「设置 → 备份与更新 → 面板更新」，更新通道选 **预览版**，点「检查更新 → 立即更新」。旧版会先下载引导用的 `server.py` 和 `bin/SHA256SUMS`，重启时由引导程序按本机架构下载 Go 程序（sha256 校验）后交给它运行，只这一次用到 python3。国内网络建议先填好「GitHub 加速」。
 
-**方法二：重新执行一键安装命令**（覆盖安装）：
+**方法二：用预览分支覆盖安装**：
 
 ```sh
 # 国内网络（apk 换中科大镜像，GitHub 下载走 ghfast.top，失败自动换 gh-proxy.com）
-wget -qO- https://ghfast.top/https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt-singbox/install.sh | sh -s -- --cn
+wget -qO- https://ghfast.top/https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt-singbox-preview/install.sh | PANEL_BRANCH=shunt-singbox-preview sh -s -- --cn
 
 # 国外网络
-wget -qO- https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt-singbox/install.sh | sh
+wget -qO- https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt-singbox-preview/install.sh | PANEL_BRANCH=shunt-singbox-preview sh
 ```
+
+装好后把更新通道设为「预览版」。
 
 **确认已是 Go 版**：
 

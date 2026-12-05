@@ -21,13 +21,13 @@ bin/SHA256SUMS 缺失时（旧版拿不到 GitHub 校验值时只按内置文件
 """
 import gzip, hashlib, json, os, platform, queue, sys, threading, time, urllib.request
 
-PANEL_VERSION = "11.7.24"
+PANEL_VERSION = "11.7.25-preview.1018+9e5cfd9"
 BASE = os.path.dirname(os.path.abspath(__file__))
 BIN = os.path.join(BASE, "shunt")
 SUMS = os.path.join(BASE, "bin", "SHA256SUMS")
 DATA = os.environ.get("PANEL_DATA", "/etc/mihomo-panel/data.json")
 REPO = "Skycnhe/Shunt-release"
-BRANCH = "shunt-singbox"
+BRANCH = "shunt-singbox-preview"
 MIRRORS = ("https://ghfast.top/", "https://gh-proxy.com/")
 PROXY = "http://127.0.0.1:7890"
 T0 = time.time()

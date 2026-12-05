@@ -516,7 +516,12 @@ nav button{font-size:15.5px;font-weight:600;opacity:.85}nav button.on{font-weigh
       <div id="gc-box">
       <div class="opt hide" id="gc-lb-opt"><div class="sp"><div class="t">多节点聚合（负载均衡）</div><div class="dsc">节点 ≥2 个的地区各生成一个 <code>⚖️ 日本哈希</code>，把连接分摊到该地区的全部节点，自动跳过不健康的节点；一致性哈希：同一目标域名固定走同一节点，会话稳定，不会因 IP 变化被要求重新登录<br>「竞技」组始终生成（url-test）<div class="ok small" id="gc-lb-sb">当前是魔改版 sing-box 内核，聚合组按 loadbalance 运行（换回官方版时自动并入「竞技」）</div></div></div><label class="sw sm"><input type="checkbox" id="gc-lb"><span></span></label></div>
       <div class="opt"><div class="sp"><div class="t">「⚖️ 轮询」组（多线程下载叠加带宽）</div><div class="dsc">节点 ≥2 个的地区各生成一个 <code>⚖️ 日本轮询</code>、<code>⚖️ 美国轮询</code>、<code>⚖️ 香港轮询</code>…，放进「🚀 节点选择」和各分流组的候选：每条新连接换该地区的下一个节点，多线程下载（IDM、aria2、Steam、测速）能叠加多个节点的带宽，不健康的节点自动跳过<br><b>只对多连接下载有叠加效果</b>，单连接下载不会变快；登录类网站、银行、支付、游戏、视频不要用（出口 IP 每条连接都变，容易掉登录或触发风控）<br>不会自动改现有选择：在「🚀 节点选择」或「分流规则」里手动选它<div class="warn hide" id="gc-rr-sb">当前是官方 sing-box 内核：不支持负载均衡，地区轮询组并入同地区「竞技」（只走一个节点，不叠加）；换成「内核更新 → sing-box 魔改版」（reF1nd / MiChongs）即可轮询</div><div class="ok small hide" id="gc-rr-fork">当前是魔改版 sing-box 内核：按 loadbalance round-robin 运行</div></div></div><label class="sw sm"><input type="checkbox" id="gc-rr"><span></span></label></div>
-      <div class="opt"><div class="sp"><div class="t">识别扩展地区</div><div class="dsc">韩国、英国、德国、法国、荷兰、加拿大、澳大利亚、俄罗斯、印度、土耳其、东南亚、南美等</div></div><label class="sw sm"><input type="checkbox" id="gc-extra"><span></span></label></div>
+      <div class="opt"><div class="sp"><div class="t">负载均衡只用低延迟节点</div><div class="dsc">内核自带的负载均衡只跳过测速不通的节点，慢节点照样分到连接。开启后「⚖️ 哈希 / 轮询」和自定义负载均衡组只放低延迟节点：以组内最快节点为准，延迟 ≤ 最快 × 倍数（差 50 ms 以内都算）、且不超过最快 + 150 ms 和绝对上限的才用，超时的不用；不足「至少保留」个时补最快的，全部超时时成员不动<br>为了不频繁重载断流：每 10 分钟评估一次，节点连续 2 轮达标才加入、连续 2 轮超过门槛 20% 才移出，因此而重载每小时最多一次<div class="mut small" id="gc-lowlat-st"></div></div></div><label class="sw sm"><input type="checkbox" id="gc-lowlat"><span></span></label></div>
+      <div class="opt" id="gc-lowlat-box"><div class="sp"><div class="t">低延迟标准</div><div class="dsc">默认：倍数 1.5、上限 300 ms、至少保留 2 个。上限填 0 = 不设上限（节点都在远地区时用）</div></div>
+        <span class="mut small">倍数</span><input id="gc-lbr" type="number" min="1.1" max="5" step="0.1" style="width:70px" title="最快节点延迟的倍数">
+        <span class="mut small">上限</span><input id="gc-lbc" type="number" min="0" max="2000" step="10" style="width:80px" title="绝对上限 ms，0 = 不限"><span class="mut small">ms</span>
+        <span class="mut small">至少保留</span><input id="gc-lbk" type="number" min="1" max="10" style="width:60px" title="至少保留的节点数"></div>
+            <div class="opt"><div class="sp"><div class="t">识别扩展地区</div><div class="dsc">韩国、英国、德国、法国、荷兰、加拿大、澳大利亚、俄罗斯、印度、土耳其、东南亚、南美等</div></div><label class="sw sm"><input type="checkbox" id="gc-extra"><span></span></label></div>
       <div class="opt"><div class="sp"><div class="t">「🌐 其他」分组</div><div class="dsc">收纳未识别出地区的节点（<code>🌐 其他竞技</code>）</div></div><label class="sw sm"><input type="checkbox" id="gc-other"><span></span></label></div>
       <div class="opt" id="gc-lgbm-opt"><div class="sp"><div class="t">LightGBM 模型（Smart 竞技组）</div><div class="dsc">默认关闭，用内置场景公式打分；开启后内核经「GitHub 加速」自动下载 Model.bin（约 9 MB），每 72 小时检查更新。<span id="gc-lgbm-st"></span></div></div><label class="sw sm"><input type="checkbox" id="gc-lgbm"><span></span></label></div>
       <div class="opt"><div class="sp"><div class="t">懒惰测速（lazy）</div><div class="dsc">分组没有被使用时不做健康检查，节省流量</div></div><label class="sw sm"><input type="checkbox" id="gc-lazy"><span></span></label></div>
@@ -1329,9 +1334,17 @@ function renderGC(){const c=GCF;$('#gc-on').checked=c.on;$('#gc-on').onchange=e=
   [['#gc-lb','lb'],['#gc-rr','rr'],['#gc-extra','extra'],['#gc-other','other'],['#gc-lazy','lazy'],['#gc-lgbm','lgbm']].forEach(([k,f])=>{$(k).checked=!!c[f];$(k).onchange=e=>{GCF[f]=e.target.checked;if(f==='lgbm')saveGC()}});  // LightGBM 开关点了直接保存
   const iv=$('#gc-int');if(![...iv.options].some(o=>o.value===String(c.interval)))iv.insertAdjacentHTML('beforeend',`<option value="${c.interval}">${c.interval} 秒</option>`);
   iv.value=String(c.interval);iv.onchange=e=>GCF.interval=+e.target.value;$('#gc-tol').value=c.tolerance;$('#gc-tol').onchange=e=>GCF.tolerance=+e.target.value;
-  $('#gc-url').value=c.url;$('#gc-url').onchange=e=>GCF.url=e.target.value.trim()}
+  $('#gc-url').value=c.url;$('#gc-url').onchange=e=>GCF.url=e.target.value.trim();renderLowLat()}
+// v11.7.19 负载均衡只用低延迟节点
+function renderLowLat(){const c=GCF,on=c.lb_low!==false;$('#gc-lowlat').checked=on;$('#gc-lowlat').onchange=e=>{GCF.lb_low=e.target.checked;renderLowLat()};
+  $('#gc-lowlat-box').style.opacity=on?'':'.5';
+  [['#gc-lbr','lb_ratio',1.5],['#gc-lbc','lb_cap',300],['#gc-lbk','lb_keep',2]].forEach(([k,f,dv])=>{$(k).value=c[f]==null?dv:c[f];$(k).disabled=!on;$(k).onchange=e=>GCF[f]=+e.target.value});
+  const st=(GI&&GI.lb)||{},gs=Object.entries(st.groups||{}),ex=gs.reduce((a,[,v])=>a+(v.excluded||[]).length,0);
+  $('#gc-lowlat-st').textContent=!on?'':!gs.length?'当前没有负载均衡组（sing-box 官方内核没有负载均衡）':
+    `当前 ${gs.length} 个负载均衡组共排除 ${ex} 个高延迟节点`+(ex?'（'+gs.filter(([,v])=>(v.excluded||[]).length).slice(0,4).map(([g,v])=>`${g} ${v.total-v.excluded.length}/${v.total}`).join('，')+'）':'')+(st.applied?`，上次调整 ${new Date(st.applied*1000).toLocaleString()}`:'')}
 async function saveGC(){const c=GCF;const body={region_groups:c.on,lb:c.lb,rr:c.rr,extra:c.extra,other:c.other,lazy:c.lazy,lgbm:!!c.lgbm,
-    interval:+$('#gc-int').value,tolerance:+$('#gc-tol').value,url:$('#gc-url').value.trim()};
+    interval:+$('#gc-int').value,tolerance:+$('#gc-tol').value,url:$('#gc-url').value.trim(),
+    lb_low:c.lb_low!==false,lb_ratio:+$('#gc-lbr').value,lb_cap:+$('#gc-lbc').value,lb_keep:+$('#gc-lbk').value};
   try{toast('正在校验并应用…');const j=await api('/api/groups/cfg','PUT',body);toast(j.message);await loadGroupsPage();
     if(body.lgbm&&!GI.cfg.lgbm)toast('LightGBM 开关没有保存成功：面板服务端还是旧版本，请确认「面板更新」显示 6.8.1 并重启面板服务')}catch(e){toast(e.message);loadGroupsPage()}}
 function renderRegions(){$('#gc-regions').innerHTML=GI.regions.map(r=>`<tr><td><b style="font-weight:600">${esc(r.name)}</b></td>
@@ -1922,7 +1935,6 @@ async function saveRS(rs){if(rulesBusy())return false;RULES_BUSY=true;let ok=fal
   try{toast('正在应用…');await api('/api/settings','PUT',{rulesets:rs});toast('规则集已生效');ok=true}catch(e){toast(e.message)}RULES_BUSY=false;loadRules();return ok}
 // 以前按序号删除：STATE 后台刷新后序号可能指向别的规则集（删错）；现在按名称删除
 function delRS(n){const r=STATE.rulesets.filter(x=>x.name!==n);if(r.length===STATE.rulesets.length){toast('该规则集已不存在，列表已刷新');return loadRules()}if(!confirm('删除规则集 '+n+'？引用它的规则也要一并删掉，否则配置校验不过。'))return;saveRS(r)}
-// 规则数：sing-box 下由面板按转换后的规则集文件计数，.srs / 未下载为「-」；含 GEOSITE 分类的规则集另行提示（v11.7.12）
 async function renderRS(){$('#rs-target').innerHTML=$('#r-target').innerHTML;let prov={};try{prov=(await core('/providers/rules')).providers||{}}catch(e){}
   await loadRCheck();
   $('#rulesets').innerHTML=STATE.rulesets.map(r=>{const hs=(RCHK.rs_hints||{})[r.name]||[],er=RS_ERR[r.name];return `<tr><td>${esc(r.name)}<div class="mut w" style="font-size:11px;max-width:360px">${esc(r.url)}</div>${hs.map(h=>`<div class="warn w" style="font-size:11px;max-width:360px">${esc(h)}</div>`).join('')}${er?`<div class="warn w" style="font-size:11px;max-width:360px">⚠ 上次更新失败：${esc(er)}</div>`:''}</td><td>${esc(r.behavior)}/${esc(r.format)}</td><td><select aria-label="${esc(r.name)} 的目标策略" data-n="${esc(r.name)}" onchange="setRSTarget(this.dataset.n,this.value)">${tgtOpts(r.target)}</select></td>
@@ -1930,7 +1942,7 @@ async function renderRS(){$('#rs-target').innerHTML=$('#r-target').innerHTML;let
 // 规则数：sing-box 下由面板按转换后的规则集文件计数，.srs / 未下载为「-」，同地址合并的按保留者；含 GEOSITE 分类另行提示（不计入条目数）
 function rsCount(r,prov){const p=prov[r.name]||{};
   return `${p.ruleCount??'-'}${(p.geo||[]).length?`<div class="mut" style="font-size:11px" title="${esc('GEOSITE：'+p.geo.join(' / ')+'（在 geosite-*.srs 里，不计入条目数）')}">含 geosite 分类</div>`:''}`}
-// 更新失败的原因留在该行（toast 一闪就没），成功后清除；更新中按钮显示「更新中…」（v11.7.13）
+// 更新失败的原因留在该行（toast 一闪就没），成功后清除；更新中按钮显示「更新中…」（v11.7.12 预览）
 const RS_ERR={};
 async function updRS(n,b){const name=decodeURIComponent(n);if(b){b.disabled=true;b.textContent='更新中…'}
   try{await core('/providers/rules/'+n,'PUT');delete RS_ERR[name];toast('「'+name+'」已更新')}
