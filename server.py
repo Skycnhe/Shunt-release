@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.25"
+PANEL_VERSION = "9.2.27"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -390,7 +390,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.25"
+PANEL_VERSION = "9.2.27"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -19909,9 +19909,11 @@ class SysAPI:
         if not upd_begin("panel"):
             return self.send(409, {"message": upd_busy_msg()})
         try:
-            return self._backup_restore(b)
+            code, obj = self._backup_restore(b)
         finally:
             UPD_STATE["busy"] = False
+        # 先放开忙标志再回应：以前在 finally 之前就发出了响应，前端紧接着再点（或连点两个备份）会偶尔被误报 409「面板正在更新」
+        return self.send(code, obj)
 
     def _backup_restore(self, b):
         from . import backup as backup_mod
@@ -19971,7 +19973,7 @@ class SysAPI:
             restart_self()
             msg += "；面板正在重启"
         # 程序文件已换（面板要重启）时也回 200，前端据 restart 刷新页面；ok=False 表示设置部分已撤销（见 message）
-        return self.send(200 if ok or restored else 500, {"message": msg + renames_note(st.get("renames")), "ok": ok, "restart": restored})
+        return (200 if ok or restored else 500, {"message": msg + renames_note(st.get("renames")), "ok": ok, "restart": restored})
 
     @api_route("/api/backup/delete", "POST")
     def api_backup_delete(self, m, p, b, q):
