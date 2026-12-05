@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.29"
+PANEL_VERSION = "9.2.31"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -390,7 +390,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.29"
+PANEL_VERSION = "9.2.31"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -2873,7 +2873,9 @@ def build_config(d, strict=False):
         side = [G_SEL] + exposed + ["DIRECT"]
     gg = []
     if have and gguard.enabled(d):  # 🛡️ Google 专用（预览）：排除名字带中国 / 中转等的节点，🔍 Google / 📹 YouTube 的第一个选项
-        gg = gguard.groups(d, pool, warpn, use, with_src, lambda t: group_opts(t, gc), race, rx, REGIONS)
+        alias = {rn: auto_name(rn) for rn in ("🇯🇵 日本", "🇺🇸 美国") if auto_name(rn) in region_set}
+        alias[None] = G_AUTO
+        gg = gguard.groups(d, pool, warpn, use, with_src, lambda t: group_opts(t, gc), race, rx, REGIONS, alias)
     for g in SIDE_GROUPS:
         groups.append(with_src({"name": g, "type": "select"}, ([gguard.G_GOOG] if gg and g in (G_GG, G_YT) else []) + list(side)))
     groups += gg
@@ -12059,9 +12061,12 @@ def orig_names(d):
     return out
 
 
-def groups(d, pool, warpn, use, with_src, gopts, race, rx, regions):
+def groups(d, pool, warpn, use, with_src, gopts, race, rx, regions, alias=None):
     """返回组列表；pool 为手动节点（不含 WARP / 落地）；orig 为订阅节点名集合（None = 不知道）。
-    日本 / 美国组只在确实有可用节点时生成（空组在内核里等于直连，Google 直连必然失败）"""
+    日本 / 美国组只在确实有可用节点时生成（空组在内核里等于直连，Google 直连必然失败）。
+    alias：{地区名或 None（自动）: 已有的同成员竞技组名}（v9.2.31）。这个地区里没有一个节点带中国 / 中转字样时，
+    🛡️ Google 日本 和 🇯🇵 日本竞技 成员完全一样，以前两个自动测速组各测一遍同一批节点、各自切换；
+    现在这种情况下 Google 组只是指向竞技组的选择组（组名不变，已有的选择照常有效），测速只做一遍"""
     cr = rx(CN_RX)
     clean = [n for n in pool if not cr.search(n)]
     if not clean and not use:
@@ -12071,6 +12076,7 @@ def groups(d, pool, warpn, use, with_src, gopts, race, rx, regions):
     except Exception:
         orig = None
     known = None if orig is None else clean + [n for n in orig if not cr.search(n)]
+    every = None if orig is None else list(pool) + list(orig)  # 含带中国 / 中转字样的节点
     exc = CN_RX
     out = []
     reg = dict(regions)
@@ -12078,6 +12084,10 @@ def groups(d, pool, warpn, use, with_src, gopts, race, rx, regions):
         f = reg.get(rname) if rname else None
         r = rx(f) if f else None
         if r and known is not None and not any(r.search(n) for n in known):
+            continue
+        same = (alias or {}).get(rname)
+        if same and every is not None and not any(cr.search(n) for n in every if not r or r.search(n)):
+            out.append({"name": gname, "type": "select", "proxies": [same]})
             continue
         g = with_src(dict({"name": gname}, **gopts(race)), [n for n in clean if not r or r.search(n)] or None)
         if use:
@@ -15381,6 +15391,21 @@ def _wait_core_ready(limit=SUB_CORE_WAIT):
     return waited
 
 
+SUB_DAILY_DEDUP_MAX = 12 * 3600
+
+
+def sub_dedup_win(d, sources):
+    """定时 / 自动更新跳过「刚更新过」的订阅的时间窗（秒）。mihomo 下内核自己按「订阅自动更新」间隔拉取，
+    面板的「定时更新订阅」以前只跳过 30 分钟内更新过的，一天里两套各拉一遍（v9.2.31）。现在定时任务到点时，
+    内核在半个自动更新间隔内（最多 12 小时）已经拉过的订阅不再重复拉取；sing-box 两者本来就是面板同一个任务"""
+    win = SUB_DEDUP
+    if "daily" in sources and active_core(d) != "singbox":
+        iv = int(d.get("sub_interval") or 0)
+        if iv > 0:
+            win = max(win, min(iv // 2, SUB_DAILY_DEDUP_MAX))
+    return win
+
+
 def sub_job(sources=("manual",), names=None, dedup=False, wait=0):
     """更新订阅（全部或 names）：持 SUB_LOCK 串行，一次下载、一次 refresh_regions（有变化才重载）、恢复选择组。
     返回 (ok, 消息, 失败的订阅名)；锁被占且 wait 内没等到时返回 (None, 推迟原因, [])"""
@@ -15396,16 +15421,18 @@ def sub_job(sources=("manual",), names=None, dedup=False, wait=0):
         if not todo:
             return True, "没有需要更新的订阅", []
         skipped = []
+        win = sub_dedup_win(d, sources) if dedup else 0
         if dedup:
             now = time.time()
             keep = []
             for n in todo:
                 t = sub_last_ok(n, d)
-                (skipped if t and 0 <= now - t < SUB_DEDUP else keep).append(n)
+                (skipped if t and 0 <= now - t < win else keep).append(n)
             todo = keep
-        note = f"；{'、'.join(skipped)[:80]} {SUB_DEDUP // 60} 分钟内刚更新过，不重复拉取" if skipped else ""
+        span = f"{win // 3600} 小时" if win >= 3600 else f"{win // 60} 分钟"
+        note = f"；{'、'.join(skipped)[:80]} {span}内刚更新过，不重复拉取" if skipped else ""
         if not todo:
-            return True, f"全部订阅 {SUB_DEDUP // 60} 分钟内刚更新过，不重复拉取", []
+            return True, f"全部订阅 {span}内刚更新过，不重复拉取", []
         _wait_core_ready()
         sel = _selections()
         sb = active_core(d) == "singbox"
