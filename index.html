@@ -1261,6 +1261,7 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
       <div class="opt"><div class="sp"><div class="t">识别扩展地区</div><div class="dsc">韩国、英国、德国、法国、荷兰、加拿大、澳大利亚、俄罗斯、印度、土耳其、东南亚、南美等</div></div><label class="sw sm"><input type="checkbox" id="gc-extra"><span></span></label></div>
       <div class="opt"><div class="sp"><div class="t">「🌐 其他」分组</div><div class="dsc">收纳未识别出地区的节点（<code>🌐 其他竞技</code>）</div></div><label class="sw sm"><input type="checkbox" id="gc-other"><span></span></label></div>
       <div class="opt"><div class="sp"><div class="t">LightGBM 模型（仅 mihomo Smart）</div><div class="dsc">Smart 竞技组用模型预测节点权重；开启后自动下载 Model.bin（约 9 MB），其他内核下不生效</div></div><button class="btn g sm" onclick="lgbmUpdate(this)">更新模型</button><label class="sw sm"><input type="checkbox" id="gc-lgbm"><span></span></label></div>
+      <div class="opt"><div class="sp"><div class="t">🛡️ Google 专用组</div><div class="dsc">Google / YouTube 只走名字里不带中国 / 中转字样的节点；关闭后不再生成这组，🔍 Google、📹 YouTube 改回默认选项。点了直接保存并重载</div></div><label class="sw sm"><input type="checkbox" id="gc-gg"><span></span></label></div>
       <div class="opt"><div class="sp"><div class="t">懒惰测速（lazy）</div><div class="dsc">分组没有被使用时不做健康检查，节省流量</div></div><label class="sw sm"><input type="checkbox" id="gc-lazy"><span></span></label></div>
       <div class="opt"><div class="sp"><div class="t">测速间隔 / 容差</div><div class="dsc">容差：新节点比当前节点快超过该值才切换（竞技 / 全局自动选择）；0 = 谁最快就用谁</div></div>
         <select id="gc-int"><option value="60">1 分钟</option><option value="180">3 分钟</option><option value="300">5 分钟</option><option value="600">10 分钟</option><option value="1800">30 分钟</option><option value="3600">1 小时</option></select>
@@ -2311,7 +2312,10 @@ let GI=null,CGF=null,GCF={},_pv=0,SN={subs:[]};
 const TYN={'select':'手动选择','url-test':'自动测速','fallback':'故障转移','load-balance':'负载均衡'};
 const TYC={'select':'k-sel','url-test':'k-auto','fallback':'k-fb','load-balance':'k-lb'};
 async function loadGroupsPage(){try{[GI]=await Promise.all([api('/api/groups'),loadState().catch(()=>{}),loadSN()])}catch(e){return toast(e.message)}
-  GCF=Object.assign({},GI.cfg,{on:GI.region_groups});renderGC();renderRegions();renderCGList();if(CGF)renderCGSChosen();$('#gc-rr-sb').classList.toggle('hide',GI.core!=='singbox'||!!GI.fork);$('#gc-rr-fork').classList.toggle('hide',GI.core!=='singbox'||!GI.fork);$('#gc-lb-sb').classList.toggle('hide',GI.core!=='singbox'||!!GI.fork);$('#gc-lb-fork').classList.toggle('hide',!GI.fork)}
+  GCF=Object.assign({},GI.cfg,{on:GI.region_groups});renderGC();renderRegions();renderCGList();if(CGF)renderCGSChosen();$('#gc-rr-sb').classList.toggle('hide',GI.core!=='singbox'||!!GI.fork);$('#gc-rr-fork').classList.toggle('hide',GI.core!=='singbox'||!GI.fork);$('#gc-lb-sb').classList.toggle('hide',GI.core!=='singbox'||!!GI.fork);$('#gc-lb-fork').classList.toggle('hide',!GI.fork);ggLoad()}
+// 🛡️ Google 专用组开关：后端早有 /api/gguard，以前页面上没有入口，关不掉
+async function ggLoad(){const cb=$('#gc-gg');if(!cb)return;let j;try{j=await api('/api/gguard')}catch(e){return}cb.checked=!!j.on;
+  cb.onchange=async e=>{const on=e.target.checked;cb.disabled=true;toast('正在校验并应用…');try{const r=await api('/api/gguard','POST',{action:on?'on':'off'});toast(r.message)}catch(x){toast(x.message);cb.checked=!on}cb.disabled=false}}
 // 订阅节点清单（节点显示名 + 原名 + 引用它的自定义组）：策略组编辑器勾选、节点页「从订阅删除」共用
 async function loadSN(){try{SN=await api('/api/subs/nodes')}catch(e){SN={subs:[]}}if(!SN||!Array.isArray(SN.subs))SN={subs:[]};return SN}
 const snKey=(sub,name)=>sub+'\n'+name;
