@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.31"
+PANEL_VERSION = "9.2.34"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -390,7 +390,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.31"
+PANEL_VERSION = "9.2.34"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -11445,9 +11445,10 @@ def scan(d, core_ok, n=80, tries=3, eps=None):
                 SCAN["bypass"] = bool(bp.added) if mode == "tun" else None
             ok = sorted((r for r in res if r["delay"]), key=lambda r: (r["loss"], r["delay"]))
             SCAN["results"] = ok[:30]
+            note = msg  # 内层函数给 msg 赋值会把它变成局部变量，读外层 msg 时 UnboundLocalError（以前非 TUN 优选测完总显示「优选失败」）
             if mode == "tun" and not SCAN.get("bypass"):
-                msg = "TUN 模式下没能加直连策略路由（需要 root），测速包可能经过了核心，结果仅供参考"
-            SCAN["msg"] = msg + f"。共测 {len(res)} 个，{len(ok)} 个可用" + ("" if ok else "（全部不通：本地 UDP 被限制，或账号已失效）")
+                note = "TUN 模式下没能加直连策略路由（需要 root），测速包可能经过了核心，结果仅供参考"
+            SCAN["msg"] = note + f"。共测 {len(res)} 个，{len(ok)} 个可用" + ("" if ok else "（全部不通：本地 UDP 被限制，或账号已失效）")
         except Exception as e:
             log_err("WARP 优选", e)
             SCAN["msg"] = "优选失败：" + str(e)[:200]
