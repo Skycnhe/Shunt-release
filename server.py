@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.34"
+PANEL_VERSION = "9.2.36"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -390,7 +390,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.34"
+PANEL_VERSION = "9.2.36"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -3112,9 +3112,11 @@ def mihomo_dns(d, dc, policies, ab_prov, groups=()):
             dns["fake-ip-range6"] = "fdfe:dcba:9876::1/64"
     pol = {}
     ab = d.get("adblock") or {}
-    if ab.get("enabled") and ab.get("dns"):  # DNS 层拦截：白名单先走直连 DNS，其余命中拦截列表直接返回 NXDOMAIN
+    if ab.get("enabled") and ab.get("dns"):  # DNS 层拦截：白名单先放行，其余命中拦截列表直接返回 NXDOMAIN
         if "ad-allow" in ab_prov:
-            pol["rule-set:ad-allow"] = direct
+            # 放行的域名照常走默认上游（有代理 DNS 时经节点并带国内 ECS）。以前一律走直连 DNS：白名单里的国外域名
+            # （如放行的 Google 统计 / YouTube 子域名）在 redir-host 下拿到国内 DNS 可能被污染的 IP，连接失败
+            pol["rule-set:ad-allow"] = list(dns["nameserver"])
         scoped = adblock_scopes(d)  # 限定国内直连 / 国外代理的列表只在规则层拦（nameserver-policy 表达不了交集）
         for k in ab_prov:
             if k not in AB_RULE_ONLY and k not in scoped:
@@ -5994,13 +5996,16 @@ def sb_dns(d, cfg, policies, rs, alias, v6, race=False):
     # 按类型认广告拦截规则集：以前按名字前缀「ad-」认，用户自己的规则集叫 ad-xxx（哪怕目标是直连）也会被 DNS 层拦成 NXDOMAIN
     ab_sets = [k for k, v in rs.rule_sets.items() if k.startswith("ad-") and v.get("kind") == "adblock"]
     if ab.get("enabled") and ab.get("dns") and ab_sets:
-        if "ad-allow" in ab_sets:
-            add_route({"rule_set": ["ad-allow"]}, {"action": "route", "server": t_direct})
         # 与 mihomo 一致：限定国内直连 / 国外代理的列表只在路由层拦。以前 sing-box 在 DNS 层把它们一律拦成 NXDOMAIN，
         # 「只拦国内直连」的列表连走代理的国外域名也拦了（反之亦然），切换内核后拦截范围不同
         scoped = adblock_scopes(d)
         bl = [k for k in ab_sets if k not in AB_RULE_ONLY and k not in scoped]
-        if bl:
+        if bl and "ad-allow" in ab_sets:
+            # 白名单只是「不拦」：命中拦截列表且不在白名单才返回 NXDOMAIN，放行的域名继续按下面的分流规则选上游。
+            # 以前白名单一律走直连 DNS，国外域名在 redir-host 下拿到国内 DNS 可能被污染的结果
+            rules.append({"type": "logical", "mode": "and", "rules": [{"rule_set": bl}, {"rule_set": ["ad-allow"], "invert": True}],
+                          "action": "predefined", "rcode": "NXDOMAIN"})
+        elif bl:
             rules.append({"rule_set": bl, "action": "predefined", "rcode": "NXDOMAIN"})
 
     def policy_cond(match):
