@@ -519,6 +519,7 @@ nav button{font-size:15.5px;font-weight:600;opacity:.85}nav button.on{font-weigh
       <div class="opt"><div class="sp"><div class="t">识别扩展地区</div><div class="dsc">韩国、英国、德国、法国、荷兰、加拿大、澳大利亚、俄罗斯、印度、土耳其、东南亚、南美等</div></div><label class="sw sm"><input type="checkbox" id="gc-extra"><span></span></label></div>
       <div class="opt"><div class="sp"><div class="t">「🌐 其他」分组</div><div class="dsc">收纳未识别出地区的节点（<code>🌐 其他竞技</code>）</div></div><label class="sw sm"><input type="checkbox" id="gc-other"><span></span></label></div>
       <div class="opt" id="gc-lgbm-opt"><div class="sp"><div class="t">LightGBM 模型（Smart 竞技组）</div><div class="dsc">默认关闭，用内置场景公式打分；开启后内核经「GitHub 加速」自动下载 Model.bin（约 9 MB），每 72 小时检查更新。<span id="gc-lgbm-st"></span></div></div><label class="sw sm"><input type="checkbox" id="gc-lgbm"><span></span></label></div>
+      <div class="opt"><div class="sp"><div class="t">🛡️ Google 专用组</div><div class="dsc">Google / YouTube 只走名字里不带中国 / 中转字样的节点；关闭后不再生成这组，🔍 Google、📹 YouTube 改回默认选项。点了直接保存并重载</div></div><label class="sw sm"><input type="checkbox" id="gc-gg"><span></span></label></div>
       <div class="opt"><div class="sp"><div class="t">懒惰测速（lazy）</div><div class="dsc">分组没有被使用时不做健康检查，节省流量</div></div><label class="sw sm"><input type="checkbox" id="gc-lazy"><span></span></label></div>
       <div class="opt"><div class="sp"><div class="t">测速间隔 / 容差</div><div class="dsc">容差：新节点比当前节点快超过该值才切换（竞技 / 全局自动选择）；0 = 谁最快就用谁</div></div>
         <select id="gc-int"><option value="60">1 分钟</option><option value="180">3 分钟</option><option value="300">5 分钟</option><option value="600">10 分钟</option><option value="1800">30 分钟</option><option value="3600">1 小时</option></select>
@@ -1323,7 +1324,10 @@ let GI=null,CGF=null,GCF={},_pv=0;
 const TYN={'select':'手动选择','url-test':'自动测速','smart':'智能竞技','fallback':'故障转移','load-balance':'负载均衡'};
 const TYC={'select':'k-sel','url-test':'k-auto','smart':'k-auto','fallback':'k-fb','load-balance':'k-lb'};
 async function loadGroupsPage(){try{[GI]=await Promise.all([api('/api/groups'),loadState().catch(()=>{})])}catch(e){return toast(e.message)}
-  GCF=Object.assign({},GI.cfg,{on:GI.region_groups});renderGC();renderRegions();renderCGList();$('#gc-rr-sb').classList.toggle('hide',!!GI.fork);$('#gc-rr-fork').classList.toggle('hide',!GI.fork);$('#gc-lb-opt').classList.toggle('hide',!GI.fork);$('#gc-lgbm-st').textContent=GI.smart?'当前内核支持 Smart，竞技组已是智能竞技':'当前内核不支持 Smart（竞技组按自动测速），换 MiChongs 内核后自动生效'}
+  GCF=Object.assign({},GI.cfg,{on:GI.region_groups});renderGC();renderRegions();renderCGList();$('#gc-rr-sb').classList.toggle('hide',!!GI.fork);$('#gc-rr-fork').classList.toggle('hide',!GI.fork);$('#gc-lb-opt').classList.toggle('hide',!GI.fork);$('#gc-lgbm-st').textContent=GI.smart?'当前内核支持 Smart，竞技组已是智能竞技':'当前内核不支持 Smart（竞技组按自动测速），换 MiChongs 内核后自动生效';ggLoad()}
+// 🛡️ Google 专用组开关：后端早有 /api/gguard，以前页面上没有入口，关不掉
+async function ggLoad(){const cb=$('#gc-gg');if(!cb)return;let j;try{j=await api('/api/gguard')}catch(e){return}cb.checked=!!j.on;
+  cb.onchange=async e=>{const on=e.target.checked;cb.disabled=true;toast('正在校验并应用…');try{const r=await api('/api/gguard','POST',{action:on?'on':'off'});toast(r.message)}catch(x){toast(x.message);cb.checked=!on}cb.disabled=false}}
 function renderGC(){const c=GCF;$('#gc-on').checked=c.on;$('#gc-on').onchange=e=>{GCF.on=e.target.checked;renderGC()};
   $('#gc-box').classList.toggle('dim',!c.on);$('#gc-box').style.opacity=c.on?'':'.5';
   [['#gc-lb','lb'],['#gc-rr','rr'],['#gc-extra','extra'],['#gc-other','other'],['#gc-lazy','lazy'],['#gc-lgbm','lgbm']].forEach(([k,f])=>{$(k).checked=!!c[f];$(k).onchange=e=>{GCF[f]=e.target.checked;if(f==='lgbm')saveGC()}});  // LightGBM 开关点了直接保存
