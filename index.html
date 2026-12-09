@@ -1100,9 +1100,15 @@ async function loadAdStat(){let a;try{a=await api('/api/adblock')}catch(e){retur
 function renderMode(){document.querySelectorAll('#mode button').forEach(b=>{b.classList.toggle('on',b.dataset.m===STATE.mode);
   b.onclick=()=>busyBtn(document.querySelectorAll('#mode button'),async()=>{try{await api('/api/mode','PUT',{mode:b.dataset.m});STATE.mode=b.dataset.m;renderMode();toast('已切换模式')}catch(e){toast(e.message)}})})}
 const WDS={ok:['ok','正常'],restarting:['warn','正在重启核心'],direct:['bad','已切换直连'],stopped:['mut','核心已手动停止'],off:['mut','已关闭']};function renderWD(){const w=STATE.wd||{};const s=WDS[w.status]||['mut',w.status||'-'];
-  $('#wd-status').innerHTML=`<span class="${s[0]}">● ${s[1]}</span>`+(w.last_check?` <span class="mut small">上次检查 ${new Date(w.last_check*1000).toLocaleTimeString('zh-CN',{hour12:false})}</span>`:'');
-  const c=w.counts||{},ne=(w.events||[]).length;
-  $('#wd-events').innerHTML=(ne?`<div class="mut small" style="margin-bottom:6px">最近 ${ne}/${w.max||20} 条记录：自动重启 <b>${c.restart||0}</b> 次 · 切换直连 <b>${c.direct||0}</b> 次 · 恢复 <b>${c.recover||0}</b> 次（满 ${w.max||20} 条自动删除最旧的）</div>`:'')+(w.events||[]).slice(0,WD_ALL?99:WD_N).map(e=>`<div class="ev"><span class="mut">${new Date(e.t*1000).toLocaleString('zh-CN',{hour12:false})}</span> ${esc(e.msg)}</div>`).join('')+(ne>WD_N?`<a class="small" style="cursor:pointer;color:var(--pri);display:inline-block;margin-top:6px" onclick="WD_ALL=!WD_ALL;renderWD()">${WD_ALL?'收起':'展开全部 '+ne+' 条'}</a>`:'')||'<div class="mut small">暂无事件</div>'}
+  // 以前「上次检查」只显示时分秒：看门狗线程若停了几天，旧时间看上去和今天的一样，无从发现。现在跨天带日期，
+  // 超过 max(4 个检查周期, 10 分钟) 没检查就标红（内核更新、面板重载期间会合理暂停，所以留足余量）
+  const now=w.now||Math.floor(Date.now()/1000),iv=w.interval||30,age=w.last_check?now-w.last_check:0,
+    stale=!!w.last_check&&age>Math.max(iv*4,600)&&w.status!=='off'&&w.status!=='stopped',
+    fmtT=t=>{const x=new Date(t*1000);return new Date(now*1000).toDateString()===x.toDateString()?x.toLocaleTimeString('zh-CN',{hour12:false}):x.toLocaleString('zh-CN',{hour12:false})};
+  $('#wd-status').innerHTML=`<span class="${s[0]}">● ${s[1]}</span>`+(w.last_check?` <span class="${stale?'bad':'mut'} small" title="每 ${iv} 秒检查一次核心是否响应">${stale?'⚠ 已 '+Math.round(age/60)+' 分钟没有检查（上次 '+fmtT(w.last_check)+'）':'上次检查 '+fmtT(w.last_check)}</span>`:(w.status==='off'?'':' <span class="mut small">等待首次检查</span>'));
+  const c=w.counts||{},ev=w.events||[],ne=ev.length,quiet=w.status==='ok'&&ne?Math.floor((now-ev[0].t)/86400):0;
+  // 记录只在核心出故障 / 重启 / 恢复时新增：核心一直正常时停在很久以前，容易被当成看门狗没在工作，这里说清楚
+  $('#wd-events').innerHTML=(quiet>=1?`<div class="ok small" style="margin-bottom:6px">核心已连续 ${quiet} 天没有出故障。记录只在核心出故障、重启或恢复时才会新增，下面是之前的</div>`:'')+(ne?`<div class="mut small" style="margin-bottom:6px">最近 ${ne}/${w.max||20} 条记录：自动重启 <b>${c.restart||0}</b> 次 · 切换直连 <b>${c.direct||0}</b> 次 · 恢复 <b>${c.recover||0}</b> 次（满 ${w.max||20} 条自动删除最旧的）</div>`:'')+ev.slice(0,WD_ALL?99:WD_N).map(e=>`<div class="ev"><span class="mut">${new Date(e.t*1000).toLocaleString('zh-CN',{hour12:false})}</span> ${esc(e.msg)}</div>`).join('')+(ne>WD_N?`<a class="small" style="cursor:pointer;color:var(--pri);display:inline-block;margin-top:6px" onclick="WD_ALL=!WD_ALL;renderWD()">${WD_ALL?'收起':'展开全部 '+ne+' 条'}</a>`:'')||'<div class="mut small">暂无事件（核心出故障、重启或恢复时才会记录）</div>'}
 let WD_ALL=false;const WD_N=3;
 
 // IP 信息：本地公网 / 代理出口 + 归属地。隐藏时 IP 和归属地都换成假的（本地公网换成别的省市运营商，
