@@ -3,6 +3,7 @@
 # mihomo 旁路由透明代理规则 (nftables)。
 # 用法: tproxy.sh start|dns|stop|apply|status
 #   start  TProxy 模式：TCP/UDP 打标记转发到 mihomo 的 7893，DNS 劫持到 1053
+#          （内置 AdGuard Home 在服务时 tp_env 给出 DNS_PORT=5335：DNS 先到它，它再转给核心 1053；它没在监听时仍是 1053）
 #   dns    TUN 模式：只保留 “发往本机 53 端口的 DNS 重定向到 1053”（流量本身由 mihomo TUN 的 auto-route 接管）
 #   stop   删除本脚本创建的全部规则
 #   apply  按面板里的“代理方式”(TProxy / TUN / 关闭) 自动选择上面三者之一

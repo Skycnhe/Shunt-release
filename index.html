@@ -1376,6 +1376,10 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
   </section>
   <!-- 广告拦截 -->
   <section data-tab="广告拦截">
+    <div class="card" id="agh-card"><div class="opt" style="padding-top:0"><div class="sp"><div class="t" style="font-size:16px">AdGuard Home（内置）</div>
+        <div class="dsc">开启后局域网 DNS 先经 AdGuard Home 过滤广告、按设备记录查询，再交给核心按国内 / 国外分流解析（它的上游由面板锁定为核心 DNS）。面板自带的广告拦截自动让位，关掉时恢复。AdGuard Home 没在运行时 DNS 自动回到核心，不会断网。</div></div>
+        <label class="sw"><input type="checkbox" id="agh-on" onchange="aghToggle(this)"><span></span></label></div>
+      <div id="agh-body"></div></div>
     <div class="card"><div class="opt" style="padding-top:0"><div class="sp"><div class="t" style="font-size:16px">广告拦截</div>
         <div class="dsc">订阅 AdGuard / ABP / hosts / 域名列表，转换为 mihomo 域名规则集，排在所有规则之前拒绝连接；白名单与列表中的 @@ 例外优先放行，被放行的域名照常分流。</div></div>
         <button class="btn g abhd" onclick="abUpdate()">立即更新全部</button>
@@ -2544,7 +2548,7 @@ async function routeVerify(){const t=$('#rt-target').value.trim();if(!t)return t
 
 // 广告拦截
 let AB=null,_abt=0,AB_SAVING=false;
-async function loadAB(){clearTimeout(_abt);try{AB=await api('/api/adblock')}catch(e){if(AB?.updating){_abt=setTimeout(loadAB,5000);return}return toast(e.message)}renderAB();if(AB.updating)_abt=setTimeout(loadAB,2500)}
+async function loadAB(){clearTimeout(_abt);loadAGH();try{AB=await api('/api/adblock')}catch(e){if(AB?.updating){_abt=setTimeout(loadAB,5000);return}return toast(e.message)}renderAB();if(AB.updating)_abt=setTimeout(loadAB,2500)}
 // 页面切回前台时重新拉一次状态（手机后台时轮询会被暂停或失败）
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&typeof TAB!=='undefined'&&TAB==='广告拦截')loadAB()})
 function abLists(){return AB.lists.map(({name,url,enabled,scope})=>({name,url,enabled,scope:scope||'all'}))}
@@ -2600,6 +2604,37 @@ async function abCheck(){const d=$('#ab-check').value.trim();if(!d)return toast(
       <span>命中放行</span><span>${r.allowed_by.map(x=>esc(x.name)+' <span class="tag">'+esc(x.rule)+'</span>').join('<br>')||'-'}</span></div>`}
   catch(e){$('#ab-check-r').innerHTML=`<span class="bad">${esc(e.message)}</span>`}})}
 
+
+// 内置 AdGuard Home：开启后隐藏面板自带广告拦截的卡片（AdGuard Home 负责拦截，面板只看护它、锁定上游）
+let AGH=null,_aght=0;
+async function loadAGH(){clearTimeout(_aght);try{AGH=await api('/api/agh')}catch(e){$('#agh-body').innerHTML=`<div class="mut small">${esc(e.message)}</div>`;return}renderAGH();
+  if(AGH.busy||(AGH.enabled&&!AGH.serving))_aght=setTimeout(()=>{if(TAB==='广告拦截')loadAGH()},AGH.busy?1500:5000)}
+function renderAGH(){const a=AGH,on=a.enabled;$('#agh-on').checked=on;$('#agh-on').disabled=!!a.busy;
+  document.querySelectorAll('section[data-tab="广告拦截"]>.card:not(#agh-card)').forEach(c=>c.style.display=on?'none':'');
+  const st=a.busy?`<span class="warn">● ${esc(a.stage||'处理中')}…</span> ${esc(a.msg||'')}`
+    :!a.installed?(on?'<span class="warn">● 未安装</span>':'<span class="mut">未安装（开启时自动下载，约 12 MB）</span>')
+    :!on?`<span class="mut">已安装 ${esc(a.version)}，未开启</span>`
+    :a.serving?`<span class="ok">● 运行中</span> ${esc(a.version)} · 局域网 DNS 53 → ${a.dns_port} → 核心 ${esc(a.upstream)}`+(a.proxy_mode==='off'?'（透明代理已关闭：设备需把 DNS 指向本机 '+a.dns_port+'）':a.redirect&&a.redirect!==a.dns_port?' <span class="warn">（重定向还在 '+a.redirect+'，稍后自动切换）</span>':'')
+    :`<span class="bad">● 没在运行</span>，DNS 已回到核心直接解析`+(a.fails?`（已重试 ${a.fails} 次）`:'');
+  const s=a.stats||{},n=v=>(v??0).toLocaleString('zh-CN');
+  const grid=on&&a.serving&&!s.error?`<div class="grid mt" style="grid-template-columns:repeat(auto-fill,minmax(140px,1fr))">
+      <div class="stat" style="padding:4px 0"><div class="k">24 小时查询</div><div class="v">${n(s.queries)}</div></div>
+      <div class="stat" style="padding:4px 0"><div class="k">已拦截</div><div class="v">${n(s.blocked)} <span class="mut small">${s.ratio||0}%</span></div></div>
+      <div class="stat" style="padding:4px 0"><div class="k">平均耗时</div><div class="v">${s.avg_ms??'-'} <span class="mut small">ms</span></div></div>
+      <div class="stat" style="padding:4px 0"><div class="k">规则</div><div class="v">${n(s.rules)} <span class="mut small">${s.filters||0} 个列表</span></div></div></div>`
+    +(s.top_blocked?.length?`<div class="small mut mt">拦截最多：${s.top_blocked.map(x=>esc(x.name)+' '+x.n).join('、')}</div>`:'')
+    +(s.protection===false?'<div class="small warn mt">⚠ AdGuard Home 里的「保护」被关掉了，现在不拦截</div>':''):'';
+  const log=on&&!a.serving&&a.log?.length?`<pre class="small mt" style="max-height:140px;overflow:auto;white-space:pre-wrap">${esc(a.log.join('\n'))}</pre>`:'';
+  $('#agh-body').innerHTML=`<div class="small mt">${st}</div>${grid}${log}<div class="row mt">
+    ${on&&a.serving?'<a class="btn" href="/agh/" target="_blank" rel="noopener">打开 AdGuard Home</a>':''}
+    ${a.installed?`<button class="btn g" onclick="aghInstall()" ${a.busy?'disabled':''}>更新程序</button>`:`<button class="btn g" onclick="aghInstall()" ${a.busy?'disabled':''}>下载安装</button>`}
+    ${on&&a.installed?'<button class="btn g" onclick="aghRestart()">重启</button>':''}
+    <span class="sp"></span><span class="mut small">列表、规则、客户端在 AdGuard Home 里管理；上游固定为核心 DNS，改了会被自动改回</span></div>`}
+async function aghToggle(el){const on=el.checked;
+  if(on&&!confirm('开启内置 AdGuard Home？\n\n· 局域网 DNS 先经它过滤，再交给核心分流解析\n· 面板自带的广告拦截会关闭（关掉 AdGuard Home 时恢复）\n· 首次开启会下载程序（约 12 MB），并把现有的订阅列表和黑白名单搬过去\n· 大列表会多占几十 MB 内存')){el.checked=false;return}
+  el.disabled=true;try{const j=await api('/api/agh','PUT',{enabled:on});toast(j.message)}catch(e){toast(e.message)}el.disabled=false;loadAB()}
+async function aghInstall(){try{const j=await api('/api/agh/install','POST',{});toast(j.message)}catch(e){toast(e.message)}setTimeout(loadAGH,600)}
+async function aghRestart(){try{toast('正在重启 AdGuard Home…');const j=await api('/api/agh/restart','POST',{});toast(j.message)}catch(e){toast(e.message)}loadAGH()}
 // 连接
 // v9.1.17：速率基线（每次拉取更新）与表格绘制分开：搜索、排序、暂停时也能立即重绘；顶部汇总条（连接 / 设备 / 总速率 / TCP·UDP）；表头可排序
 let prevConn=new Map(),_prevConnT=0,CONN_RATES=new Map(),CONN_SORT={k:'dur',d:1};

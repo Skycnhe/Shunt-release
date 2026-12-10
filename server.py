@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.45-preview.1074+fb2f1fd"
+PANEL_VERSION = "9.2.47-preview.1075+000f138"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -49,6 +49,7 @@ MODULES = [
     "core_update",
     "core_cache",
     "sysopt",
+    "aghome",
     "notify",
     "warp",
     "landing",
@@ -392,7 +393,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.45-preview.1074+fb2f1fd"
+PANEL_VERSION = "9.2.47-preview.1075+000f138"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -11079,6 +11080,465 @@ def favicon(url, allowed=None):
     FAV_FAIL[host] = time.time()
     return None, None
 '''
+_SRC['shunt.aghome'] = '''"""内置 AdGuard Home（预览版）：面板自己下载、配置、启停、看护 AdGuard Home，由它负责广告拦截与按设备的查询记录。
+
+链路：局域网设备 :53 → nftables 重定向 → AdGuard Home :5335 → 唯一上游 127.0.0.1:1053（核心 DNS：国内 / 国外分流、Fake-IP、防污染）。
+- AdGuard Home 的上游由面板锁定为核心 DNS：它不能绕过核心直接向公共 DNS 解析（否则国外域名被污染、DNS 泄露）
+- 它的管理页只监听 127.0.0.1，经面板 /agh/ 反向代理（需要面板登录），自身不设账号
+- 它没在监听时（没装好、崩溃、启动中）tproxy.sh 的 53 端口重定向自动回到 1053：全屋不断网
+- 开启后面板自带的「广告拦截」关闭（记下原状态，关掉 AdGuard Home 时恢复）；首次生成配置时把面板的订阅列表、黑白名单迁移过去
+"""
+import json, os, re, shlex, shutil, signal, subprocess, threading, time, urllib.request
+
+from .errlog import log_err
+from .base import AB_VIDEO_ALLOW, PANEL_DIR, UA
+from .sysopt import sh
+from .data import load, update
+
+AGH_REPO = os.environ.get("AGH_REPO", "https://github.com/AdguardTeam/AdGuardHome/releases")
+AGH_DIR = os.environ.get("PANEL_AGH_DIR") or os.path.join(PANEL_DIR, "adguardhome")
+AGH_BIN = os.path.join(AGH_DIR, "AdGuardHome")
+AGH_CONF = os.path.join(AGH_DIR, "AdGuardHome.yaml")
+AGH_PID = os.path.join(AGH_DIR, "AdGuardHome.pid")
+AGH_LOG = os.path.join(AGH_DIR, "AdGuardHome.log")
+AGH_DNS_PORT = int(os.environ.get("PANEL_AGH_DNS_PORT") or 5335)
+AGH_WEB_PORT = int(os.environ.get("PANEL_AGH_WEB_PORT") or 3053)
+AGH_UPSTREAM = "127.0.0.1:1053"  # 核心 DNS（mihomo / sing-box 的 dns-in 都监听 1053）：AdGuard Home 唯一的上游
+AGH_STATE = {"busy": False, "stage": "", "msg": "", "ok": None, "t": 0, "fails": 0, "next_start": 0.0, "last_err": "", "enforced": 0.0}
+_AGH_LOCK = threading.Lock()  # 启停 / 安装互斥
+AGH_STABLE_TAG = re.compile(r"v\\d+\\.\\d+\\.\\d+")
+
+
+def agh_cfg(d=None):
+    a = (d if d is not None else load()).get("agh")
+    return a if isinstance(a, dict) else {}
+
+
+def agh_enabled(d=None):
+    return bool(agh_cfg(d).get("enabled"))
+
+
+def agh_arch():
+    m = os.uname().machine
+    return {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64", "armv7l": "armv7", "armv8l": "armv7",
+            "armv6l": "armv6", "armv5tel": "armv5", "armv5tejl": "armv5", "i686": "386", "i386": "386",
+            "riscv64": "riscv64", "ppc64le": "ppc64le"}.get(m, "")
+
+
+def agh_bin_version(path=AGH_BIN):
+    if not os.path.isfile(path):
+        return ""
+    code, out = sh(f"{shlex.quote(path)} --version", timeout=15)
+    m = re.search(r"version\\s+(v\\S+)", out or "") if code == 0 else None
+    return m.group(1) if m else ""
+
+
+# ---------------------------------------------------------------- 进程
+def _agh_pid():
+    try:
+        with open(AGH_PID) as f:
+            pid = int(f.read().strip() or 0)
+    except (OSError, ValueError):
+        return 0
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            cmd = f.read()
+    except OSError:
+        return 0
+    return pid if b"AdGuardHome" in cmd else 0  # pid 被别的进程复用时不算
+
+
+def agh_port_listening(port):
+    """/proc/net/udp(6) 里有没有本机 UDP 端口在监听：不发查询（核心卡住时 AdGuard Home 的转发会超时，不能当成它挂了）"""
+    hexp = f":{port:04X}"
+    for fn in ("/proc/net/udp", "/proc/net/udp6"):
+        try:
+            with open(fn) as f:
+                for line in f.readlines()[1:]:
+                    parts = line.split()
+                    if len(parts) > 2 and parts[1].endswith(hexp) and parts[2].endswith(":0000"):
+                        return True
+        except OSError:
+            pass
+    return False
+
+
+def agh_running():
+    return bool(_agh_pid())
+
+
+def agh_serving(d=None):
+    """AdGuard Home 已启用、进程在、DNS 端口在监听：这时才把 53 重定向到它（tproxy.sh 读 tp_env 的 DNS_PORT）"""
+    return agh_enabled(d) and os.path.isfile(AGH_BIN) and agh_running() and agh_port_listening(AGH_DNS_PORT)
+
+
+def agh_dns_port(d=None):
+    return AGH_DNS_PORT if agh_serving(d) else 1053
+
+
+def agh_tp_env_line(d):
+    """tp_env 追加的一行：AdGuard Home 在服务时 DNS_PORT=5335；没启用 / 没在监听时为空（tproxy.sh 默认 1053）"""
+    try:
+        return f"\\nDNS_PORT={AGH_DNS_PORT}" if agh_serving(d) else ""
+    except Exception as e:
+        log_err("AdGuard Home 状态", e)
+        return ""
+
+
+def agh_start():
+    with _AGH_LOCK:
+        if _agh_pid() or not os.path.isfile(AGH_BIN):
+            return
+        if not os.path.isfile(AGH_CONF):
+            agh_write_config(load())
+        args = [AGH_BIN, "-w", AGH_DIR, "-c", AGH_CONF, "--web-addr", f"127.0.0.1:{AGH_WEB_PORT}", "--pidfile", AGH_PID,
+                "--no-check-update", "-l", AGH_LOG]
+        if os.geteuid() != 0:
+            args.append("--no-permcheck")  # 非 root（容器 / 测试）：跳过它的权限检查
+        try:
+            os.remove(AGH_PID)
+        except OSError:
+            pass
+        _agh_trim_log()
+        subprocess.Popen(args, cwd=AGH_DIR, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         close_fds=True, start_new_session=True)  # 独立会话：面板重启 / 更新时 AdGuard Home 不跟着退出，DNS 不中断
+
+
+def agh_stop():
+    with _AGH_LOCK:
+        pid = _agh_pid()
+        if not pid:
+            return
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            return
+        end = time.time() + 8
+        while time.time() < end and _agh_pid():
+            time.sleep(0.2)
+        if _agh_pid():
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+
+def _agh_trim_log():
+    try:
+        if os.path.getsize(AGH_LOG) > 2 * 2**20:
+            os.replace(AGH_LOG, AGH_LOG + ".1")
+    except OSError:
+        pass
+
+
+def agh_log_tail(n=20):
+    try:
+        with open(AGH_LOG, "rb") as f:
+            f.seek(max(0, os.path.getsize(AGH_LOG) - 16384))
+            return f.read().decode("utf-8", "replace").splitlines()[-n:]
+    except OSError:
+        return []
+
+
+# ---------------------------------------------------------------- 配置
+def _agh_q(s):
+    return json.dumps(str(s), ensure_ascii=False)  # JSON 字符串就是合法的 YAML 双引号标量
+
+
+def agh_rule_lines(ab):
+    """面板黑白名单 → AdGuard 规则：白名单用 $important 保证优先（与面板「白名单优先」一致），黑名单 ||域名^"""
+    out = []
+    dom = lambda x: str(x).strip().lstrip("+.").lstrip("*.").strip()
+    for x in list(ab.get("white") or []) + AB_VIDEO_ALLOW:
+        x = str(x).strip()
+        if not x or x.startswith(("!", "#")):
+            continue
+        out.append(x if x.startswith("@@") else f"@@||{dom(x)}^$important")
+    for key in ("black", "black_cn", "black_proxy"):
+        for x in ab.get(key) or []:
+            x = str(x).strip()
+            if not x or x.startswith(("!", "#")):
+                continue
+            out.append(x if x.startswith(("||", "@@", "/", "|")) else f"||{dom(x)}^")
+    return list(dict.fromkeys(out))
+
+
+def agh_config_text(d):
+    """首次生成的 AdGuardHome.yaml：之后由用户在 AdGuard Home 里改（列表、规则、客户端），面板只锁定上游与端口"""
+    from .mihomo import lan_dns
+    ab = d.get("adblock") or {}
+    binds = ["0.0.0.0"] + (["::"] if d.get("ipv6") else [])
+    gw = ""
+    try:
+        gw = lan_dns(d)
+    except Exception:
+        pass
+    L = ["http:", f"  address: 127.0.0.1:{AGH_WEB_PORT}", "  session_ttl: 720h", "users: []", "dns:",
+         "  bind_hosts:"] + [f"    - {b}" for b in binds] + [
+        f"  port: {AGH_DNS_PORT}",
+        f"  upstream_dns:\\n    - {AGH_UPSTREAM}", f"  bootstrap_dns:\\n    - {AGH_UPSTREAM}", "  fallback_dns: []",
+        "  upstream_mode: load_balance",
+        "  ratelimit: 0",  # 默认每 /24 网段 20 次 / 秒：整个局域网共用一个网段，必须关掉
+        "  cache_enabled: false",  # 核心自己有缓存；Fake-IP 的假地址不能被它缓存到核心重启之后
+        "  enable_dnssec: false", "  refuse_any: true", "  aaaa_disabled: false",
+        "  use_private_ptr_resolvers: true",
+        "  local_ptr_upstreams:" + (f"\\n    - {gw}" if gw else " []"),  # 局域网设备名靠主路由反查，查询记录里才显示设备名
+        "querylog:", "  enabled: true", "  file_enabled: true", "  interval: 168h", "  size_memory: 1000",
+        "statistics:", "  enabled: true", "  interval: 24h",
+        "filtering:", "  protection_enabled: true", "  filtering_enabled: true", "  filters_update_interval: 24",
+        "  blocking_mode: default", "  blocked_response_ttl: 10",
+        "filters:"]
+    lists = [x for x in ab.get("lists") or [] if isinstance(x, dict) and str(x.get("url") or "").startswith(("http://", "https://"))]
+    if not lists:  # 面板里没订阅过列表：给两个常用的（国内 + 国外）
+        lists = [{"name": "anti-AD", "url": "https://anti-ad.net/easylist.txt", "enabled": True},
+                 {"name": "AdGuard DNS filter", "url": "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt", "enabled": True}]
+    for i, x in enumerate(lists, 1):
+        L += [f"  - enabled: {'true' if x.get('enabled', True) else 'false'}", f"    url: {_agh_q(x['url'])}",
+              f"    name: {_agh_q(x.get('name') or x['url'])}", f"    id: {i}"]
+    rules = agh_rule_lines(ab)
+    L += ["whitelist_filters: []", "user_rules:" + ("" if rules else " []")] + [f"  - {_agh_q(r)}" for r in rules]
+    L += ["dhcp:", "  enabled: false", "schema_version: 34", ""]  # 34：v0.107.x 起都认，新版会自动迁移
+    return "\\n".join(L)
+
+
+def agh_write_config(d):
+    os.makedirs(AGH_DIR, exist_ok=True)
+    tmp = AGH_CONF + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(agh_config_text(d))
+    os.replace(tmp, AGH_CONF)
+
+
+# ---------------------------------------------------------------- 管理接口（127.0.0.1）
+def agh_api(path, body=None, timeout=5):
+    req = urllib.request.Request(f"http://127.0.0.1:{AGH_WEB_PORT}/control/{path}",
+                                 data=None if body is None else json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json", "User-Agent": UA}, method="GET" if body is None else "POST")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(req, timeout=timeout) as r:
+        raw = r.read(4 << 20)
+    try:
+        return json.loads(raw or b"{}")
+    except ValueError:
+        return {}
+
+
+AGH_LOCKED = {"upstream_dns": [AGH_UPSTREAM], "bootstrap_dns": [AGH_UPSTREAM], "fallback_dns": [], "upstream_dns_file": "",
+          "cache_enabled": False, "ratelimit": 0}
+
+
+def agh_enforce():
+    """把上游锁回核心 DNS（用户在 AdGuard Home 里改了上游、限速或缓存时改回来）；返回改了哪些"""
+    info = agh_api("dns_info")
+    bad = {k: v for k, v in AGH_LOCKED.items() if info.get(k) != v and not (k == "upstream_dns_file" and not info.get(k))}
+    if bad:
+        agh_api("dns_config", bad)
+        log_err("AdGuard Home", f"上游设置被改动，已改回核心 DNS：{', '.join(bad)}")
+    AGH_STATE["enforced"] = time.time()
+    return list(bad)
+
+
+def agh_stats():
+    out = {}
+    try:
+        st = agh_api("status", timeout=3)
+        out["version"] = st.get("version") or ""
+        out["protection"] = bool(st.get("protection_enabled"))
+        s = agh_api("stats", timeout=3)
+        q, b = int(s.get("num_dns_queries") or 0), int(s.get("num_blocked_filtering") or 0)
+        out.update(queries=q, blocked=b, ratio=round(b * 100 / q, 1) if q else 0.0,
+                   avg_ms=round(float(s.get("avg_processing_time") or 0) * 1000, 1),
+                   top_blocked=[{"name": k, "n": v} for x in (s.get("top_blocked_domains") or [])[:5] for k, v in x.items()],
+                   top_clients=[{"name": k, "n": v} for x in (s.get("top_clients") or [])[:5] for k, v in x.items()])
+        f = agh_api("filtering/status", timeout=3)
+        fl = f.get("filters") or []
+        out["filters"] = len([x for x in fl if x.get("enabled")])
+        out["rules"] = sum(int(x.get("rules_count") or 0) for x in fl if x.get("enabled"))
+    except Exception as e:
+        out["error"] = str(e)[:120]
+    return out
+
+
+# ---------------------------------------------------------------- 重定向与看护
+def agh_redirect_port():
+    """tproxy.sh 当前把 53 重定向到哪个端口（0 = 没挂规则）"""
+    code, out = sh("nft list table inet mihomo_panel 2>/dev/null", 5)
+    m = re.search(r"dport 53 redirect to :(\\d+)", out or "") if code == 0 else None
+    return int(m.group(1)) if m else 0
+
+
+def agh_sync_redirect(d=None):
+    """53 的重定向端口跟 AdGuard Home 的状态走：它在服务 → 5335，否则 1053。不一致时按当前设置重新加载规则"""
+    d = d or load()
+    if d.get("proxy_mode") == "off":
+        return False
+    cur = agh_redirect_port()
+    if not cur or cur == agh_dns_port(d):
+        return False
+    from .webapi_base import tp_apply
+    tp_apply(fresh=True)
+    return True
+
+
+def agh_tick():
+    """看门狗每轮调用（30 秒）：启用时拉起 / 重启、锁定上游、同步重定向；关闭时停掉"""
+    if AGH_STATE["busy"]:
+        return
+    d = load()
+    if not agh_enabled(d):
+        if agh_running():
+            agh_stop()
+        agh_sync_redirect(d)
+        return
+    if not os.path.isfile(AGH_BIN):
+        agh_sync_redirect(d)
+        return
+    if not agh_running():
+        if time.time() >= AGH_STATE["next_start"]:
+            AGH_STATE["fails"] += 1
+            AGH_STATE["next_start"] = time.time() + min(600, 30 * AGH_STATE["fails"])  # 连续起不来逐步拉长间隔
+            AGH_STATE["last_err"] = "\\n".join(agh_log_tail(5))
+            agh_start()
+            time.sleep(3)
+    elif agh_port_listening(AGH_DNS_PORT):
+        AGH_STATE["fails"] = 0
+        if time.time() - AGH_STATE["enforced"] > 300:
+            try:
+                agh_enforce()
+            except Exception as e:
+                log_err("AdGuard Home 锁定上游", e)
+    agh_sync_redirect(d)
+
+
+# ---------------------------------------------------------------- 开关与安装
+def agh_set_enabled(on):
+    """开：记下面板广告拦截的原状态并关掉它；关：恢复。返回修改前的 data（给 reload_core 回滚）"""
+    def fn(d):
+        a = agh_cfg(d)
+        ab = d.setdefault("adblock", {})
+        if on and not a.get("enabled"):
+            a["ab_was"] = bool(ab.get("enabled"))
+            ab["enabled"] = False
+        elif not on and a.get("enabled"):
+            ab["enabled"] = bool(a.pop("ab_was", False))
+        a["enabled"] = bool(on)
+        d["agh"] = a
+    return update(fn)
+
+
+def _agh_job(stage, msg=None, ok=None):
+    AGH_STATE.update(stage=stage, t=time.time())
+    if msg is not None:
+        AGH_STATE["msg"] = msg
+    if ok is not None:
+        AGH_STATE.update(ok=ok, busy=False)
+
+
+def agh_fetch(gh):
+    """下载最新正式版到临时目录并校验能运行；返回 (程序临时路径, 版本)"""
+    import tarfile  # 只有安装时才用：不拖慢面板启动
+    from .core_update import HashReader, gh_atom_tags, open_url, release_digest
+    arch = agh_arch()
+    if not arch:
+        raise ValueError(f"AdGuard Home 没有当前 CPU 架构（{os.uname().machine}）的版本")
+    os.makedirs(AGH_DIR, exist_ok=True)
+    free = shutil.disk_usage(AGH_DIR).free
+    if free < 60 * 2**20:
+        raise ValueError(f"{AGH_DIR} 剩余空间不足（{free // 2**20} MB，至少需要 60 MB）")
+    tag = next((t for t in gh_atom_tags(AGH_REPO) if AGH_STABLE_TAG.fullmatch(t)), "")
+    if not tag:
+        raise IOError("没找到 AdGuard Home 的正式版")
+    name = f"AdGuardHome_linux_{arch}.tar.gz"
+    digest = release_digest(AGH_REPO, tag, name)
+    if not digest:
+        gh = ""  # 拿不到校验值：不走加速镜像
+    _agh_job("下载", f"下载 AdGuard Home {tag}（{name}）")
+    tgz = os.path.join(AGH_DIR, ".download.tar.gz")
+    try:
+        with open_url(f"{AGH_REPO}/download/{tag}/{name}", gh, timeout=30) as r, open(tgz, "wb") as f:
+            hr = HashReader(r, None, int(r.headers.get("Content-Length") or 0))
+            n = 0
+            while True:
+                chunk = hr.read(1 << 16)
+                if not chunk:
+                    break
+                n += len(chunk)
+                if n > 100 * 2**20:
+                    raise ValueError("下载的文件异常过大，已中止")
+                f.write(chunk)
+        if digest and hr.h.hexdigest() != digest:
+            raise ValueError("SHA256 与 GitHub 不一致（可能被加速镜像篡改），未安装")
+        _agh_job("解压", "校验通过，正在解压" if digest else "未能获取校验值（已改为直连 / 代理下载），正在解压")
+        tmp = AGH_BIN + ".new"
+        with tarfile.open(tgz) as t:
+            m = next((x for x in t.getmembers() if x.isfile() and x.name.rstrip("/").endswith("AdGuardHome/AdGuardHome")), None)
+            if not m or m.size > 200 * 2**20:
+                raise ValueError("压缩包里没有 AdGuardHome 程序")
+            src = t.extractfile(m)
+            with open(tmp, "wb") as f:
+                shutil.copyfileobj(src, f)
+        os.chmod(tmp, 0o755)
+        ver = agh_bin_version(tmp)
+        if not ver:
+            os.remove(tmp)
+            raise ValueError("新下载的 AdGuard Home 无法运行（架构不匹配或文件损坏）")
+        return tmp, ver
+    finally:
+        try:
+            os.remove(tgz)
+        except OSError:
+            pass
+
+
+def agh_install_job(gh):
+    try:
+        tmp, ver = agh_fetch(gh)
+        was = agh_running()
+        if was:
+            _agh_job("替换", "停止旧版本")
+            agh_stop()
+        os.replace(tmp, AGH_BIN)
+        if not os.path.isfile(AGH_CONF):
+            agh_write_config(load())
+        if agh_enabled():
+            _agh_job("启动", "启动 AdGuard Home")
+            AGH_STATE.update(fails=0, next_start=0)
+            agh_start()
+            for _ in range(40):
+                if agh_port_listening(AGH_DNS_PORT):
+                    break
+                time.sleep(0.25)
+            agh_sync_redirect()
+        _agh_job("完成", f"AdGuard Home {ver} 已安装" + ("并在运行" if agh_running() else ""), ok=True)
+    except Exception as e:
+        log_err("AdGuard Home 安装", e)
+        _agh_job("失败", f"安装失败：{e}", ok=False)
+
+
+def agh_install_start(gh):
+    if AGH_STATE["busy"]:
+        return False
+    AGH_STATE.update(busy=True, ok=None, stage="准备", msg="", t=time.time())
+    threading.Thread(target=agh_install_job, args=(gh,), daemon=True).start()
+    return True
+
+
+def agh_status():
+    d = load()
+    on = agh_enabled(d)
+    inst = os.path.isfile(AGH_BIN)
+    run = agh_running()
+    out = {"enabled": on, "installed": inst, "running": run, "serving": agh_serving(d), "arch": agh_arch() or os.uname().machine,
+           "version": agh_bin_version() if inst else "", "dns_port": AGH_DNS_PORT, "upstream": AGH_UPSTREAM, "redirect": agh_redirect_port(),
+           "proxy_mode": d.get("proxy_mode") or "", "busy": AGH_STATE["busy"], "stage": AGH_STATE["stage"], "msg": AGH_STATE["msg"],
+           "ok": AGH_STATE["ok"], "fails": AGH_STATE["fails"], "ab_was": bool(agh_cfg(d).get("ab_was"))}
+    if run:
+        out["stats"] = agh_stats()
+    elif on and inst:
+        out["log"] = agh_log_tail(8)
+    return out
+'''
 _SRC['shunt.notify'] = '''"""Telegram 通知"""
 import json, os, signal, socket, threading, time, urllib.request, urllib.error
 from collections import deque
@@ -12785,6 +13245,7 @@ from .sysopt import proxy_opener
 from .nodeprobe import fill_group, probe_nodes
 from .groups import gcfg
 from .lbsel import LB_PROBE_BUDGET, lb_tick
+from . import aghome
 from .notify import WD, check_nodes, core_alive, load_notified, notify, watchdog_tick
 # 核心只在内存里保存最近几次测速记录：重载配置、重启、切换内核后全部清空，订阅节点的记录又分散在
 # /proxies 与 /providers/proxies 两处，前端轮询时就会「一会有一会没有」。面板把每个节点最近一次的
@@ -13164,13 +13625,18 @@ def regions_tick():
 
 def monitor_loop():
     n = 0
+    time.sleep(3)  # 面板（重）启动后先看一次 AdGuard Home：不用等一整轮，53 的重定向尽快对上
+    try:
+        aghome.agh_tick()
+    except Exception as e:
+        log_err("AdGuard Home 看护", e)
     while True:
         time.sleep(WD_INTERVAL)
         n += 1
-        for fn, every in ((watchdog_tick, 1), (check_nodes, 20), (check_subs, 120), (regions_tick, 20)):
+        for fn, every in ((watchdog_tick, 1), (aghome.agh_tick, 1), (check_nodes, 20), (check_subs, 120), (regions_tick, 20)):
             if n % every == 0 or (fn is check_subs and n == 2):
                 try:
-                    if fn is watchdog_tick or WD["status"] in ("ok", "off"):
+                    if fn in (watchdog_tick, aghome.agh_tick) or WD["status"] in ("ok", "off"):  # AdGuard Home 的看护不随核心状态暂停
                         fn()
                 except Exception as e:
                     print("monitor error", fn.__name__, e, flush=True)
@@ -16402,6 +16868,7 @@ _SRC['shunt.diag'] = '''"""网络诊断"""
 import ipaddress
 import json, os, re, secrets, shutil, socket, threading, time, urllib.request, urllib.error
 
+from . import aghome
 from .errlog import ERRS
 from .base import CONF_DIR, FAKEIP_NETS, TPROXY_SH
 from .data import load
@@ -16531,7 +16998,7 @@ def diagnose():
         up = os.path.isdir("/sys/class/net/" + dev)
         item(f"TUN 网卡 {dev}", up, "已创建" if up else "未找到该网卡",
              "确认核心以 root 运行且日志里没有 TUN 报错；" + tun_stack_tip() + "再试")
-        item("DNS 重定向 (53 → 1053)", st == "dns" or "warn", "已加载" if st == "dns" else "未加载，局域网设备需把 DNS 指向本机 1053 或开启后重试",
+        item(f"DNS 重定向 (53 → {aghome.agh_dns_port(d)})", st == "dns" or "warn", "已加载" if st == "dns" else "未加载，局域网设备需把 DNS 指向本机 1053 或开启后重试",
              "执行 /opt/mihomo-panel/tproxy.sh dns")
     else:
         item("代理方式", "warn", "已关闭透明代理，仅 7890 端口（HTTP/SOCKS）可用", "在设置里选择 TProxy 或 TUN")
@@ -16596,6 +17063,7 @@ def diagnose():
 _SRC['shunt.dnsleak'] = '''"""DNS 防泄露"""
 import copy, ipaddress, json, os, re, secrets, socket, threading, time
 
+from . import aghome
 from .base import udp_dns_query, CN_DNS, DEFAULT_FAKE_FILTER, DNS_DEFAULT, G_SEL, TPROXY_SH
 from .data import load
 from .mihomo import dns_cfg, dns_policy_of, policy_parts
@@ -16840,8 +17308,14 @@ def leak_check(live=True):
         _, st = sh(TPROXY_SH + " status", timeout=10)
         st = st.strip().splitlines()[-1] if st.strip() else "off"
         okh = st in ("tproxy", "dns") or mode == "tun"
-        item("DNS 劫持", True if okh else False, ("TUN dns-hijack any:53" if mode == "tun" else "发往旁路由 53 端口的查询重定向到 1053")
-             if okh else "未检测到 53 → 1053 重定向规则", "执行 /opt/mihomo-panel/tproxy.sh apply")
+        port = aghome.agh_dns_port(d)
+        item("DNS 劫持", True if okh else False, ("TUN dns-hijack any:53" if mode == "tun" else f"发往旁路由 53 端口的查询重定向到 {port}"
+                                                + ("（AdGuard Home，再转给核心 1053）" if port != 1053 else ""))
+             if okh else f"未检测到 53 → {port} 重定向规则", "执行 /opt/mihomo-panel/tproxy.sh apply")
+    if aghome.agh_enabled(d):
+        ok = aghome.agh_serving(d)
+        item("AdGuard Home", True if ok else "warn", f"运行中，上游为核心 DNS {aghome.AGH_UPSTREAM}" if ok else "已开启但没在运行，DNS 暂时由核心直接解析",
+             "在「广告拦截」页查看 AdGuard Home 状态或点重启")
     has6 = bool(re.search(r"inet6 [23]", sh("ip -o -6 addr show scope global 2>/dev/null")[1]))
     if not d.get("ipv6"):
         item("IPv6", "warn" if has6 else True, "本机有公网 IPv6，但 IPv6 透明代理未开启：客户端可能通过主路由下发的 IPv6 DNS（RDNSS）绕过"
@@ -20157,7 +20631,7 @@ _SRC['shunt.webapi_rules'] = '''"""HTTP 接口：规则、规则模式、规则�
 import copy, json, os, threading, time
 from urllib.parse import parse_qs, quote
 
-from . import adblock
+from . import adblock, aghome
 from . import ruledup
 from .base import AB_DIR, AB_PRESETS, DNS_DEFAULT, DNS_LISTS, G_SEL, LOCK
 from .data import HISTORY_SKIP, history_list, load, migrate_names, save, update
@@ -20213,6 +20687,8 @@ class RulesAPI:
                "black_cn": clean(b.get("black_cn", cur.get("black_cn") or [])),
                "black_proxy": clean(b.get("black_proxy", cur.get("black_proxy") or [])),
                "interval": int(b.get("interval", cur["interval"]) or 0), "dns": bool(b.get("dns", cur["dns"]))}
+        if new["enabled"] and not cur["enabled"] and aghome.agh_enabled():
+            return self.send(400, {"message": "广告拦截已交给内置 AdGuard Home：先在本页关掉 AdGuard Home，再打开面板自带的广告拦截"})
         if new["interval"] not in (0, 21600, 43200, 86400, 259200, 604800):
             return self.send(400, {"message": "更新间隔无效"})
         for key, label in (("black", "黑名单"), ("black_cn", "国内直连黑名单"), ("black_proxy", "国外代理黑名单"), ("white", "白名单")):
@@ -20345,7 +20821,7 @@ class RulesAPI:
             prov = (core_json("/providers/rules") or {}).get("providers") or {}
             loaded = {k: v.get("ruleCount") for k, v in prov.items() if k.startswith("ad-")}
         return self.send(200, {**{k: v for k, v in d["adblock"].items() if k != "lists"}, "lists": lists,
-                               "presets": AB_PRESETS, "dup_rs": ruledup.ad_rulesets(d), "stats": rep, "updating": AB_STATE["updating"], "msg": AB_STATE["msg"],
+                               "presets": AB_PRESETS, "dup_rs": ruledup.ad_rulesets(d), "agh": aghome.agh_enabled(d), "stats": rep, "updating": AB_STATE["updating"], "msg": AB_STATE["msg"],
                                "custom_hits": rep["lists"].get("custom", 0),
                                "custom_cn_hits": rep["lists"].get("customcn", 0), "custom_proxy_hits": rep["lists"].get("customproxy", 0),
                                "loaded": loaded})
@@ -20353,6 +20829,66 @@ class RulesAPI:
     @api_route("/api/adblock", "PUT")
     def api_adblock_put(self, m, p, b, q):
         return self.save_adblock(b)
+
+    @api_route("/api/agh", "GET")
+    def api_agh_get(self, m, p, b, q):
+        return self.send(200, aghome.agh_status())
+
+    @api_route("/api/agh", "PUT")
+    def api_agh_put(self, m, p, b, q):
+        """开关内置 AdGuard Home：开时面板广告拦截让位（记下原状态），关时恢复；没装时自动下载"""
+        if "enabled" not in b:
+            return self.send(400, {"message": "缺少 enabled"})
+        on = bool(b["enabled"])
+        if on and not aghome.agh_arch():
+            return self.send(400, {"message": f"AdGuard Home 没有当前 CPU 架构（{os.uname().machine}）的版本"})
+        if on == aghome.agh_enabled():
+            return self.send(200, {"message": "没有变化"})
+        prev = aghome.agh_set_enabled(on)
+        if (prev.get("adblock") or {}).get("enabled") != load()["adblock"].get("enabled"):
+            ab_compose(load())
+            ok, msg = reload_core(prev)
+            if not ok:
+                ab_compose(load())
+                return self.send(500, {"message": msg})
+            AB_CACHE.clear()
+        aghome.AGH_STATE.update(fails=0, next_start=0)
+        if not on:
+            aghome.agh_stop()
+            aghome.agh_sync_redirect()
+            return self.send(200, {"message": "已关闭 AdGuard Home，DNS 回到核心直接解析" +
+                                   ("，面板广告拦截已恢复" if load()["adblock"].get("enabled") else "")})
+        if not os.path.isfile(aghome.AGH_BIN):
+            aghome.agh_install_start(load().get("gh_proxy") or "")
+            return self.send(200, {"message": "已开启，正在下载 AdGuard Home，装好后自动接管 DNS"})
+        aghome.agh_start()
+        for _ in range(40):
+            if aghome.agh_serving():
+                break
+            time.sleep(0.25)
+        aghome.agh_sync_redirect()
+        return self.send(200, {"message": "已开启：局域网 DNS 先经 AdGuard Home 过滤，再交给核心分流解析" if aghome.agh_serving()
+                               else "已开启，AdGuard Home 正在启动"})
+
+    @api_route("/api/agh/install", "POST")
+    def api_agh_install(self, m, p, b, q):
+        if not aghome.agh_install_start(load().get("gh_proxy") or ""):
+            return self.send(409, {"message": "正在安装中，请稍候"})
+        return self.send(200, {"message": "已开始下载 AdGuard Home"})
+
+    @api_route("/api/agh/restart", "POST")
+    def api_agh_restart(self, m, p, b, q):
+        if not aghome.agh_enabled() or not os.path.isfile(aghome.AGH_BIN):
+            return self.send(400, {"message": "AdGuard Home 没有开启或没有安装"})
+        aghome.agh_stop()
+        aghome.AGH_STATE.update(fails=0, next_start=0)
+        aghome.agh_start()
+        for _ in range(40):
+            if aghome.agh_serving():
+                break
+            time.sleep(0.25)
+        aghome.agh_sync_redirect()
+        return self.send(200, {"message": "已重启" if aghome.agh_serving() else "已重启，AdGuard Home 还在启动"})
 
     @api_route("/api/adblock/update", "POST")
     def api_adblock_update_post(self, m, p, b, q):
@@ -21297,7 +21833,7 @@ from collections import deque
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from .errlog import log_err
-from . import entry, ruledup, share
+from . import aghome, entry, ruledup, share
 from .mihomo import dns_cfg
 from .base import MAX_BODY, upd_begin, upd_busy_msg
 from .data import load
@@ -21498,6 +22034,7 @@ class H(NodesAPI, SubsAPI, RulesAPI, SysAPI, BaseHTTPRequestHandler):
         if m == "GET" and p.startswith("/share/"):  # 订阅分享（v9.2.0）：凭令牌只读，客户端带不了面板密码 / 请求头
             return self.share_get(p[len("/share/"):], u.query)
         why = self.guard(m, p)
+        host = self.headers.get("Host") or ""
         if why:
             if self.pending_body():  # 被拒绝的请求不读它的 body，回应后直接关闭连接
                 self._want_close = True
@@ -21506,6 +22043,8 @@ class H(NodesAPI, SubsAPI, RulesAPI, SysAPI, BaseHTTPRequestHandler):
             if self.pending_body():
                 self._want_close = True
             return self.send(401, {"message": "未登录", "auth": True})
+        if p == "/agh" or p.startswith("/agh/"):  # 内置 AdGuard Home 的管理页（它只监听 127.0.0.1，经面板登录后反向代理）
+            return self.agh_proxy(m, u, host)
         if not self.read_body():
             return
         if m == "GET" and (p in ("/", "/index.html") or p.lstrip("/") in STATIC_TYPES):
@@ -21542,6 +22081,74 @@ class H(NodesAPI, SubsAPI, RulesAPI, SysAPI, BaseHTTPRequestHandler):
                 self.close_connection = True
                 return
             return self.send(500, {"message": "内部错误"})
+
+    HOP = {"connection", "keep-alive", "proxy-connection", "transfer-encoding", "te", "trailer", "upgrade", "host", "cookie",
+           "authorization", "x-shunt", "x-token", "x-password", "content-length"}
+
+    def agh_proxy(self, m, u, host):
+        """/agh/… → 127.0.0.1:3053/…。AdGuard Home 自身不设账号，靠这里把关：要面板登录；写操作还要同源（Origin / Referer）"""
+        import http.client
+        if not auth_request_ok(self.headers):
+            if self.pending_body():
+                self._want_close = True
+            if m in ("GET", "HEAD"):
+                self.send_response(302)
+                self.send_header("Location", "/")
+                self.send_header("Content-Length", "0")
+                self.sec_headers()
+                self.end_headers()
+                return
+            return self.send(401, {"message": "未登录"})
+        if m not in ("GET", "HEAD"):
+            src = self.headers.get("Origin") or self.headers.get("Referer") or ""
+            if not src or urlparse(src).netloc.lower() != host.lower():
+                if self.pending_body():
+                    self._want_close = True
+                return self.send(403, {"message": "跨站请求已拒绝"})
+        if not self.read_body():
+            return
+        if u.path == "/agh":
+            self.send_response(302)
+            self.send_header("Location", "/agh/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if not aghome.agh_running():
+            msg = "AdGuard Home 没有运行：在面板「广告拦截」页开启或安装后再打开" if aghome.agh_enabled() else "内置 AdGuard Home 没有开启"
+            return self.send(503, ("<!doctype html><meta charset=utf-8><div style='font:15px/1.7 system-ui;margin:40px auto;max-width:600px'>"
+                                   f"{msg}</div>").encode(), "text/html")
+        path = (u.path[4:] or "/") + (f"?{u.query}" if u.query else "")
+        hd = {k: v for k, v in self.headers.items() if k.lower() not in self.HOP}
+        hd["Host"] = f"127.0.0.1:{aghome.AGH_WEB_PORT}"
+        if "Origin" in hd:
+            hd["Origin"] = f"http://127.0.0.1:{aghome.AGH_WEB_PORT}"  # 它会核对 Origin 与 Host 是否一致
+        if "Referer" in hd:
+            hd.pop("Referer")
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", aghome.AGH_WEB_PORT, timeout=60)
+            conn.request(m, path, body=self._raw if self._raw or m not in ("GET", "HEAD") else None, headers=hd)
+            r = conn.getresponse()
+            body = r.read(64 << 20) if m != "HEAD" else b""
+        except Exception as e:
+            return self.send(502, {"message": f"连不上 AdGuard Home：{e}"})
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        self.send_response(r.status)
+        for k, v in r.getheaders():
+            kl = k.lower()
+            if kl in self.HOP or kl == "set-cookie":
+                continue
+            if kl == "location" and v.startswith("/"):
+                v = "/agh" + v
+            self.send_header(k, v)
+        if r.status >= 200 and r.status not in (204, 304):
+            self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if body:
+            self.wfile.write(body)
 
     def share_get(self, token, query):
         a = acl_cfg()
@@ -21757,7 +22364,7 @@ import ipaddress, os, re, signal, ssl, sys, threading, time
 
 from .svcmigrate import svc_migrate
 from .errlog import log_err
-from . import adblock, entry, failover, gguard, stats
+from . import adblock, aghome, entry, failover, gguard, stats
 from .base import CERT, KEY, PANEL_DIR, PORT
 from . import base
 from .data import load, update
@@ -21806,7 +22413,8 @@ def tp_env():
             f"LOCAL6='{','.join(local6)}'\\nIPV6={1 if d.get('ipv6') else 0}\\nTPROXY={1 if d.get('tproxy') else 0}\\n"
             f"MODE={d['proxy_mode']}\\nDNS_ALL={1 if dns_cfg(d)['block_bypass'] else 0}\\n"
             f"MSS={1 if (d.get('proxy_mode') in ('tproxy', 'tun') and (d.get('tun') or {}).get('mss_clamp')) else 0}"
-            + entry.tp_env_line(d))  # v9.2.0 入口旁路：没打开时为空，输出与以前一致
+            + entry.tp_env_line(d)  # v9.2.0 入口旁路：没打开时为空，输出与以前一致
+            + aghome.agh_tp_env_line(d))  # 内置 AdGuard Home 在服务时 53 重定向到它（DNS_PORT=5335），否则为空（默认 1053）
 
 
 def write_prep(path=None):
