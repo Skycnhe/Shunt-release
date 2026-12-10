@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.42"
+PANEL_VERSION = "9.2.44"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -390,7 +390,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.42"
+PANEL_VERSION = "9.2.44"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -1950,6 +1950,19 @@ def builtin_label(line):
     return "内置分流"
 
 
+def ad_rulesets(d):
+    """拦广告的规则集名（目标 REJECT 类、内容含 GEOSITE category-ads*，如预设 ads）：与「广告拦截」页同时开着时提示重复"""
+    out = []
+    for r in (d or {}).get("rulesets") or []:
+        if not isinstance(r, dict) or not isinstance(r.get("name"), str) or r.get("enabled") is False:
+            continue
+        if not str(r.get("target") or "").upper().startswith("REJECT"):
+            continue
+        if any(t == "GEOSITE" and str(v).startswith("category-ads") for t, v in rs_atoms(r)):
+            out.append(r["name"])
+    return out
+
+
 def conflicts(sections, d, policies, dc=None):
     """sections：[(来源, 标签, 规则)]（按生效顺序，rule_sections 产出）→ 冲突 / 重复列表与每个规则集的提示。
     同一 (类型, 值) 第一次出现的那条生效；后面同值的：目标不同 = 冲突，目标相同 = 重复"""
@@ -2001,6 +2014,9 @@ def conflicts(sections, d, policies, dc=None):
                 rs_hints.setdefault(name, []).append(f"{it['type']},{it['value']} 已被前面的{w['label']}命中（{w['target']}），这一部分不生效")
     for dup, orig in rs_alias(d, dc).items():
         rs_hints.setdefault(dup, []).append(f"与规则集「{orig}」地址、类型、格式都相同，生成配置时只保留「{orig}」")
+    if ((d or {}).get("adblock") or {}).get("enabled"):
+        for name in ad_rulesets(d):
+            rs_hints.setdefault(name, []).append("与「广告拦截」页重复：两边都在拦广告。这个规则集排在内置分流之前、管不到「广告拦截」的白名单，误拦时放行不了；建议删掉它，只用「广告拦截」页")
     return out, rs_hints
 '''
 _SRC['shunt.groups'] = '''"""策略组"""
@@ -19107,6 +19123,7 @@ import copy, json, os, threading, time
 from urllib.parse import parse_qs, quote
 
 from . import adblock
+from . import ruledup
 from .base import AB_DIR, AB_PRESETS, DNS_DEFAULT, DNS_LISTS, G_SEL, LOCK
 from .data import HISTORY_FILE, HISTORY_SKIP, load, migrate_names, read_json, save, update
 from .ruleutil import AB_SCOPES, complete_rule, norm_rule
@@ -19293,7 +19310,7 @@ class RulesAPI:
             prov = (core_json("/providers/rules") or {}).get("providers") or {}
             loaded = {k: v.get("ruleCount") for k, v in prov.items() if k.startswith("ad-")}
         return self.send(200, {**{k: v for k, v in d["adblock"].items() if k != "lists"}, "lists": lists,
-                               "presets": AB_PRESETS, "stats": rep, "updating": AB_STATE["updating"], "msg": AB_STATE["msg"],
+                               "presets": AB_PRESETS, "dup_rs": ruledup.ad_rulesets(d), "stats": rep, "updating": AB_STATE["updating"], "msg": AB_STATE["msg"],
                                "custom_hits": rep["lists"].get("custom", 0),
                                "custom_cn_hits": rep["lists"].get("customcn", 0), "custom_proxy_hits": rep["lists"].get("customproxy", 0),
                                "loaded": loaded})
