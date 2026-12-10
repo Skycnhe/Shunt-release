@@ -21,7 +21,7 @@ bin/SHA256SUMS 缺失时（旧版拿不到 GitHub 校验值时只按内置文件
 """
 import gzip, hashlib, json, os, platform, queue, sys, threading, time, urllib.request
 
-PANEL_VERSION = "11.7.32"
+PANEL_VERSION = "11.7.34"
 BASE = os.path.dirname(os.path.abspath(__file__))
 BIN = os.path.join(BASE, "shunt")
 SUMS = os.path.join(BASE, "bin", "SHA256SUMS")
