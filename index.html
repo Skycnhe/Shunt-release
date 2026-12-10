@@ -1961,14 +1961,14 @@ if(DSK){document.documentElement.classList.add('dsk');
 layoutAttrs();
 // 顶栏：核心状态 + 启停 + 实时数据
 const PM_TXT={tproxy:'TProxy',tun:'TUN',off:'已关闭'};
-let AD_TODAY=null; // 今日拦截数（/api/ping 每 15 秒带回）
-function renderAdChip(){const el=$('#h-ad');if(!el)return;const on=STATE.adblock_on!==false;
+let AD_TODAY=null,AD_SRC='panel'; // 今日拦截数（/api/ping 每 15 秒带回）；AdGuard Home 接管时 AD_SRC='agh'，数为它近 24 小时的拦截数
+function renderAdChip(){const el=$('#h-ad');if(!el)return;const agh=AD_SRC==='agh',on=agh||STATE.adblock_on!==false;
   el.querySelector('b').textContent=!on||AD_TODAY==null?'-':(+AD_TODAY||0).toLocaleString('zh-CN');
-  el.title=on?'今天拦截的广告请求（本地时间 0 点清零，与概览「今日拦截广告」一致），点击查看':'广告拦截未开启，点击去开启'}
+  el.title=agh?'AdGuard Home 近 24 小时拦截的请求（与概览「今日拦截广告」一致），点击查看':on?'今天拦截的广告请求（本地时间 0 点清零，与概览「今日拦截广告」一致），点击查看':'广告拦截未开启，点击去开启'}
 let STATE_VER=-1; // data.json 的版本（每次 save 自增），变化时才拉全量 /api/state
 async function loadState(){
   let v=null;
-  try{const pg=await api('/api/ping');v=pg.version;AD_TODAY=pg.ad_today}catch(e){/* 心跳失败则回退全量拉取 */}
+  try{const pg=await api('/api/ping');v=pg.version;AD_TODAY=pg.ad_today;AD_SRC=pg.ad_src||'panel'}catch(e){/* 心跳失败则回退全量拉取 */}
   renderAdChip();
   if(v!==null&&v===STATE_VER&&STATE.running!==undefined)return; // 配置无变化：顶栏运行状态由 1 秒实时流保持
   STATE=await api('/api/state');STATE_VER=v;
@@ -2045,7 +2045,10 @@ function spark(vals,col,empty){let pts=vals.map((v,i)=>[i,v]).filter(p=>p[1]!=nu
     <path d="${d} L${xy[xy.length-1][0].toFixed(1)},${H} L${xy[0][0].toFixed(1)},${H} Z" fill="url(#${id})"/><path d="${d}" fill="none" stroke="${col}" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/></svg>`}
 async function loadAdStat(){let a;try{a=await api('/api/adblock')}catch(e){return}
   const n=v=>(+v||0).toLocaleString('zh-CN'),rules=Object.entries(a.loaded||{}).filter(([k])=>k!=='ad-allow').reduce((s,[,v])=>s+(v||0),0);
-  if(a.enabled)setNum($('#s-ad'),n(a.stats.today));else{$('#s-ad').textContent='未开启';$('#s-ad')._nv=null}AD_TODAY=a.stats.today;STATE.adblock_on=a.enabled;renderAdChip();$('#s-ad2').textContent=a.enabled?'规则 '+n(rules)+' 条':'在“广告拦截”中开启';
+  const G=a.agh_blocked;STATE.adblock_on=a.enabled;
+  if(G){setNum($('#s-ad'),n(G.blocked));AD_TODAY=G.blocked;AD_SRC='agh';$('#s-ad2').textContent='AdGuard Home · 近 24 小时'+(G.queries?' · 拦截率 '+(G.blocked*100/G.queries).toFixed(1)+'%':'')}
+  else{if(a.enabled)setNum($('#s-ad'),n(a.stats.today));else{$('#s-ad').textContent='未开启';$('#s-ad')._nv=null}AD_TODAY=a.stats.today;AD_SRC='panel';$('#s-ad2').textContent=a.enabled?'规则 '+n(rules)+' 条':'在“广告拦截”中开启'}
+  renderAdChip();
   const on=$('#ovab-on');on.checked=a.enabled;on.disabled=!!a.updating;
   on.onchange=async e=>{const v=e.target.checked;try{toast('正在应用…');const j=await api('/api/adblock','PUT',{enabled:v});toast(/下载/.test(j.message||'')?j.message:'广告拦截已'+(v?'开启':'关闭'))}catch(x){toast(x.message)}loadAdStat()};
   const H=a.stats.hours||[],req=H.reduce((s,h)=>s+h.req,0),blk=H.reduce((s,h)=>s+h.blk,0),dv=H.filter(h=>h.dns!=null),

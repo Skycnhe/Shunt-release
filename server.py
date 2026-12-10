@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.47-preview.1076+5f2d7ee"
+PANEL_VERSION = "9.2.47-preview.1077+0df0d43"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -393,7 +393,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.47-preview.1076+5f2d7ee"
+PANEL_VERSION = "9.2.47-preview.1077+0df0d43"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -11267,6 +11267,7 @@ def agh_config_text(d):
     """首次生成的 AdGuardHome.yaml：之后由用户在 AdGuard Home 里改（列表、规则、客户端），面板只锁定上游与端口"""
     from .mihomo import lan_dns
     ab = d.get("adblock") or {}
+    was = agh_cfg(d).get("lists_was") or {}
     binds = ["0.0.0.0"] + (["::"] if d.get("ipv6") else [])
     gw = ""
     try:
@@ -11293,7 +11294,8 @@ def agh_config_text(d):
         lists = [{"name": "anti-AD", "url": "https://anti-ad.net/easylist.txt", "enabled": True},
                  {"name": "AdGuard DNS filter", "url": "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt", "enabled": True}]
     for i, x in enumerate(lists, 1):
-        L += [f"  - enabled: {'true' if x.get('enabled', True) else 'false'}", f"    url: {_agh_q(x['url'])}",
+        on = was.get(str(x.get("id")), x.get("enabled", True))  # 面板列表已因 AdGuard Home 停用：按停用前的开关迁移
+        L += [f"  - enabled: {'true' if on else 'false'}", f"    url: {_agh_q(x['url'])}",
               f"    name: {_agh_q(x.get('name') or x['url'])}", f"    id: {i}"]
     rules = agh_rule_lines(ab)
     L += ["whitelist_filters: []", "user_rules:" + ("" if rules else " []")] + [f"  - {_agh_q(r)}" for r in rules]
@@ -11337,6 +11339,25 @@ def agh_enforce():
         log_err("AdGuard Home", f"上游设置被改动，已改回核心 DNS：{', '.join(bad)}")
     AGH_STATE["enforced"] = time.time()
     return list(bad)
+
+
+_BLK = {"t": 0.0, "v": None}
+
+
+def agh_blocked(d=None):
+    """AdGuard Home 在服务时，它近 24 小时的拦截数 / 查询数（{"blocked", "queries"}，10 秒缓存）；否则 None。
+    顶栏和概览的「今日拦截广告」在 AdGuard Home 接管后改显示它（面板自己的广告拦截这时是关的）"""
+    if not agh_serving(d):
+        return None
+    if time.time() - _BLK["t"] < 10:
+        return _BLK["v"]
+    try:
+        s = agh_api("stats", timeout=2)
+        v = {"blocked": int(s.get("num_blocked_filtering") or 0), "queries": int(s.get("num_dns_queries") or 0)}
+    except Exception:
+        v = None
+    _BLK.update(t=time.time(), v=v)
+    return v
 
 
 def agh_stats():
@@ -11391,6 +11412,9 @@ def agh_tick():
             agh_stop()
         agh_sync_redirect(d)
         return
+    if "lists_was" not in agh_cfg(d):  # 上一版开启 AdGuard Home 时没关面板过滤列表：补一次
+        update(agh_park_lists)
+        d = load()
     if not os.path.isfile(AGH_BIN):
         agh_sync_redirect(d)
         return
@@ -11412,6 +11436,31 @@ def agh_tick():
 
 
 # ---------------------------------------------------------------- 开关与安装
+def agh_park_lists(d):
+    """AdGuard Home 接管后，面板「过滤列表」全部关掉（开关状态记在 agh.lists_was，关 AdGuard Home 时恢复）。
+    已停放过就不再动：之后用户自己打开的列表照常生效。返回是否改动"""
+    a = agh_cfg(d)
+    if "lists_was" in a:
+        return False
+    lists = [x for x in (d.get("adblock") or {}).get("lists") or [] if isinstance(x, dict) and x.get("id")]
+    a["lists_was"] = {str(x["id"]): bool(x.get("enabled", True)) for x in lists}
+    for x in lists:
+        x["enabled"] = False
+    d["agh"] = a
+    return True
+
+
+def agh_unpark_lists(d):
+    a = agh_cfg(d)
+    was = a.pop("lists_was", None)
+    if not isinstance(was, dict):
+        return
+    for x in (d.get("adblock") or {}).get("lists") or []:
+        if isinstance(x, dict) and str(x.get("id")) in was:
+            x["enabled"] = bool(was[str(x["id"])])
+    d["agh"] = a
+
+
 def agh_set_enabled(on):
     """开：记下面板广告拦截的原状态并关掉它；关：恢复。返回修改前的 data（给 reload_core 回滚）"""
     def fn(d):
@@ -11424,6 +11473,10 @@ def agh_set_enabled(on):
             ab["enabled"] = bool(a.pop("ab_was", False))
         a["enabled"] = bool(on)
         d["agh"] = a
+        if on:
+            agh_park_lists(d)
+        else:
+            agh_unpark_lists(d)
     return update(fn)
 
 
@@ -19648,7 +19701,7 @@ import json, os, threading, time
 from urllib.parse import urlparse
 
 from .errlog import log_err
-from . import adblock
+from . import adblock, aghome
 from .base import BUILTIN_POLICIES, LOCK, SVC, TPROXY_SH, CONF_DIR, wd_hold
 from .data import config_version, load, region_lb_set, safe
 from .links import reserved_names
@@ -19935,8 +19988,12 @@ def validate_groups(d):
 
 
 def ad_today():
-    """顶栏「广告拦截」：今天（本地自然日）拦截数，与概览「今日拦截广告」同一口径"""
-    return adblock.AD_STATS.today() if adblock.AD_STATS else 0
+    """顶栏「广告拦截」：今天（本地自然日）拦截数，与概览「今日拦截广告」同一口径。
+    AdGuard Home 接管时改为它近 24 小时的拦截数，返回 (数, 来源 "panel" | "agh")"""
+    a = aghome.agh_blocked()
+    if a is not None:
+        return a["blocked"], "agh"
+    return (adblock.AD_STATS.today() if adblock.AD_STATS else 0), "panel"
 
 
 def sb_group_view(groups, meta, fork=None, prio=()):
@@ -20850,7 +20907,7 @@ class RulesAPI:
             prov = (core_json("/providers/rules") or {}).get("providers") or {}
             loaded = {k: v.get("ruleCount") for k, v in prov.items() if k.startswith("ad-")}
         return self.send(200, {**{k: v for k, v in d["adblock"].items() if k != "lists"}, "lists": lists,
-                               "presets": AB_PRESETS, "dup_rs": ruledup.ad_rulesets(d), "agh": aghome.agh_enabled(d), "stats": rep, "updating": AB_STATE["updating"], "msg": AB_STATE["msg"],
+                               "presets": AB_PRESETS, "dup_rs": ruledup.ad_rulesets(d), "agh": aghome.agh_enabled(d), "agh_blocked": aghome.agh_blocked(d), "stats": rep, "updating": AB_STATE["updating"], "msg": AB_STATE["msg"],
                                "custom_hits": rep["lists"].get("custom", 0),
                                "custom_cn_hits": rep["lists"].get("customcn", 0), "custom_proxy_hits": rep["lists"].get("customproxy", 0),
                                "loaded": loaded})
@@ -21194,7 +21251,7 @@ class SysAPI:
         """轻量心跳：前端 15 秒轮询，version 变化时才拉全量 /api/state。
         version = 配置版本（data.json 每次 save 自增）+ 订阅节点名单版本（新订阅下载完、节点增删时地区组会变）"""
         return self.send(200, {"ok": True, "core": active_core(), "version": f"{config_version()}.{provider_rev()}",
-                               "ad_today": ad_today()})
+                               **dict(zip(("ad_today", "ad_src"), ad_today()))})
 
     @api_route("/api/config", "GET")
     def api_config_get(self, m, p, b, q):
