@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.44"
+PANEL_VERSION = "9.2.45-preview.1074+fb2f1fd"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -28,6 +28,7 @@ MODULES = [
     "hotswitch",
     "ruledup",
     "groups",
+    "lbsel",
     "mihomo",
     "validate",
     "core",
@@ -77,6 +78,7 @@ MODULES = [
     "svcmigrate",
     "static",
     "share",
+    "perf",
     "entry",
     "webapi_base",
     "webapi_nodes",
@@ -361,10 +363,10 @@ AB_PRESETS = [
     {"cat": "国外 · 隐私", "name": "Frogeye 一方追踪", "url": "https://hostfiles.frogeye.fr/firstparty-trackers.txt",
      "dsc": "伪装成网站子域名的追踪器"}]
 TUN_DEFAULT = {"stack": "auto", "device": "Meta", "auto_redirect": True, "strict_route": False,
-               "mtu": 9000, "quic_block": True, "mss_clamp": False}
+               "mtu": 9000, "quic_block": True, "mss_clamp": False, "multi_queue": False}  # multi_queue：v9.2.5 sing-box 1.15+ 多队列，默认关
 GROUPS_DEFAULT = {"type": "url-test", "lb": True, "rr": True, "auto": True, "strategy": "consistent-hashing", "interval": 60,
                   "tolerance": 50, "url": "https://www.gstatic.com/generate_204", "extra": True, "other": True, "lazy": True,
-                  "lgbm": False}
+                  "lgbm": False, "lb_low": True, "lb_ratio": 1.5, "lb_cap": 300, "lb_keep": 2}
 SCHED_DEFAULT = {"sub_update": "04:00", "core_restart": "", "geo_update": "", "latency": 0}
 DEFAULT = {"secret": "", "mode": "rule", "tproxy": True, "subs": [], "rules": [],
            "rulesets": [], "bypass": [], "tests": None, "sub_interval": 86400, "region_groups": True,
@@ -390,7 +392,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.44"
+PANEL_VERSION = "9.2.45-preview.1074+fb2f1fd"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -878,6 +880,7 @@ _HISTORY_LOCK = threading.Lock()  # history.json 读-改-写原子性（update �
 
 HISTORY_FILE = os.path.join(PANEL_DIR, "history.json")
 HISTORY_MAX = 10
+HISTORY_MAX_BYTES = 4 << 20  # v9.2.5：快照文件合计上限（订阅 / 规则很多时 10 份全量快照可达几十 MB），超过时从最旧的丢起，至少留 1 份
 HISTORY_SKIP = {"tests_rev", "sched_rev", "core", "secret", "devices", "https", "schema", "sysopt", "sysopt_orig", "sysopt_mods", "health", "health_cfg", "gh_token"}
 KEY_LABEL = {"subs": "订阅", "nodes": "节点", "rules": "自定义规则", "rulesets": "规则集", "dns": "DNS", "adblock": "广告拦截",
              "custom_groups": "自定义策略组", "groups_cfg": "地区分组", "region_groups": "地区分组", "proxy_mode": "代理方式",
@@ -886,11 +889,20 @@ KEY_LABEL = {"subs": "订阅", "nodes": "节点", "rules": "自定义规则", "r
              "log_limit": "日志上限", "gh_proxy": "GitHub 加速", "gh_token": "GitHub Token", "tproxy": "代理方式"}
 
 
+def history_list():
+    """配置快照列表（新的在前），只留格式正确的条目：文件损坏 / 手改坏时 /api/history 不再 500"""
+    h = read_json(HISTORY_FILE, [])
+    return [x for x in h if isinstance(x, dict) and isinstance(x.get("id"), str)] if isinstance(h, list) else []
+
+
 def history_push(prev, cur):
     keys = sorted(k for k in set(prev) | set(cur) if k not in HISTORY_SKIP and prev.get(k) != cur.get(k))
     if not keys:
         return
     h = read_json(HISTORY_FILE, [])
+    if not isinstance(h, list):  # 文件损坏 / 被改成别的格式：重新开始记，不让每次保存都报错
+        h = []
+    h = [x for x in h if isinstance(x, dict)]
     snap = {k: v for k, v in prev.items() if k not in HISTORY_SKIP}
     if h and h[0].get("data") == snap:
         return
@@ -900,7 +912,15 @@ def history_push(prev, cur):
         if lb not in labels:
             labels.append(lb)
     h.insert(0, {"id": secrets.token_hex(4), "t": int(time.time()), "changed": labels, "data": snap})
-    write_json(HISTORY_FILE, h[:HISTORY_MAX])
+    h = h[:HISTORY_MAX]
+    raw = json.dumps(h, ensure_ascii=False).encode()  # 与 write_json 同一格式；没超上限时只序列化这一次
+    if len(raw) > HISTORY_MAX_BYTES and len(h) > 1:
+        sizes = [len(json.dumps(x, ensure_ascii=False).encode()) + 1 for x in h]
+        while len(h) > 1 and sum(sizes) > HISTORY_MAX_BYTES:
+            h.pop()
+            sizes.pop()
+        raw = json.dumps(h, ensure_ascii=False).encode()
+    _atomic_write(HISTORY_FILE, raw, 0o600)
 
 
 def read_json(path, default):
@@ -1600,7 +1620,7 @@ def _parens_ok(name):
 
 def hot_rulesets(d):
     """生成开关的规则集名（打开了「切换不断连」时）。
-    v9.2.12：名字里括号不成对的（「AI)x」，名称校验允许）不生成开关——写进 AND 逻辑规则后 mihomo 报「missing '('」
+    v9.2.13：名字里括号不成对的（「AI)x」，名称校验允许）不生成开关——写进 AND 逻辑规则后 mihomo 报「missing '('」
     整份配置加载失败；这些规则集切换时照旧重新生成配置（与没打开时相同）"""
     if not hs_enabled(d):
         return []
@@ -1754,7 +1774,7 @@ def hs_api_post(b):
     return 200, {"mode": "restart" if sb and "无变化" not in m else "reload",
                  "message": f"「{name}」已切到{label}：{how}" + ("；打开「切换不断连」后切换不再重启" if not hs_enabled(load()) else "")}
 '''
-_SRC['shunt.ruledup'] = '''"""v9.2.9 规则去重 / 冲突提示 / 规则集预设
+_SRC['shunt.ruledup'] = '''"""v9.2.11 规则去重 / 冲突提示 / 规则集预设
 
 - 去重（dedup）：生成配置时，匹配部分完全相同（同类型同值、同 no-resolve / src 参数）的规则只保留第一条。
   规则从上往下匹配、先命中先生效，后面那条相同的规则永远轮不到，去掉它不改变任何连接的命中结果。
@@ -1887,7 +1907,7 @@ def rs_alias(d, dc=None):
 
 def alias_refs(rule, alias):
     """规则里的 RULE-SET,重复名 → RULE-SET,第一个（内容相同，命中结果不变）。
-    v9.2.12：按规则集的完整名字替换。以前用「名字里没有括号」的正则去找，规则集名带括号（「ads(副本)」，名称校验允许）时
+    v9.2.13：按规则集的完整名字替换。以前用「名字里没有括号」的正则去找，规则集名带括号（「ads(副本)」，名称校验允许）时
     替换不了：mihomo 报「rule set [ads(副本)] not found」整份配置加载失败，sing-box 把这条自定义规则当成不支持跳过"""
     if not alias or "RULE-SET" not in rule.upper():
         return rule
@@ -2122,14 +2142,16 @@ def sb_sub_outbounds(d):
     return out
 
 
-def provider_nodes(fresh=False):
-    """订阅（proxy-provider）里的节点名 {订阅名: [节点名]}：优先读运行中的核心，缓存到文件供核心未运行时生成配置"""
+def provider_nodes(fresh=False, d=None):
+    """订阅（proxy-provider）里的节点名 {订阅名: [节点名]}：优先读运行中的核心，缓存到文件供核心未运行时生成配置。
+    d：正在生成配置的那份设置（v9.2.30）。以前一律读磁盘上的 data.json 判断内核、取订阅列表：校验 / 试生成别的设置时
+    按磁盘上的内核取节点；没有 data.json 时（CI 的 corecheck）还会去写 /etc/mihomo-panel 而报权限错误"""
     now = time.time()
     if not fresh and PROV["data"] is not None and now - PROV["t"] < 60:
         return PROV["data"]
     data = None
-    if active_core() == "singbox":  # sing-box 的订阅由面板下载解析，节点名直接取缓存
-        data = sb_provider_nodes(load())
+    if active_core(d) == "singbox":  # sing-box 的订阅由面板下载解析，节点名直接取缓存
+        data = sb_provider_nodes(d or load())
         prov_set(now, data)
         return data
     j = None if os.environ.get("PANEL_OFFLINE") else core_json("/providers/proxies", timeout=3)
@@ -2151,7 +2173,7 @@ def provider_nodes(fresh=False):
                 continue
             data[name] = [x.get("name") for x in p["proxies"] if isinstance(x, dict) and x.get("name")]
         try:
-            subs = [s["name"] for s in load().get("subs") or []]
+            subs = [s["name"] for s in (d or load()).get("subs") or []]
         except Exception:
             subs = []
         for name in subs:  # 核心还没应用配置（只有 default provider）：订阅不在结果里，同样沿用上次的名单
@@ -2531,6 +2553,285 @@ def prio_groups(d):
     return {g["name"] for g in (d or {}).get("custom_groups") or []
             if isinstance(g, dict) and g.get("type") == "fallback" and g.get("priority") and isinstance(g.get("name"), str)}
 '''
+_SRC['shunt.lbsel'] = '''"""负载均衡组只用低延迟节点（低延迟筛选，v9.2.18 / v11.7.19）。
+
+内核自带的负载均衡只剔除「测速失败」的节点：mihomo load-balance 按 AliveForTestUrl 跳过不通的节点，
+reF1nd / MiChongs 的 loadbalance 同样只看健康检查是否通过，慢节点照样分到连接。这里由面板按测速结果决定成员。
+
+标准（unified-delay 口径：mihomo 默认开，魔改 sing-box 有 urltest_unified_delay，测的是经代理到 generate_204 的往返、不含握手）：
+  以组内最低延迟 base 为基准，门槛 th = min(max(base × 倍数, base + 50), base + 150, 绝对上限)；
+  ≤ th 算低延迟，超时算不可用。默认倍数 1.5、上限 300 ms、至少保留 2 个。
+  - base + 50：差 50 ms 以内属于测速抖动（与竞技组默认容差、sing-box urltest 默认容差一致），base 很低时不因倍数把 40 / 70 ms 这种差别当成慢；
+  - base + 150：沿用以前的 LB_TOL，比最快的慢 150 ms 以上一律不用；
+  - 300 ms：面板延迟颜色 / 信号格的「良好」上限（<300 绿色），Clash Verge Rev ≥400 标黄、metacubexd HTTP 测速 ≥500 记为高延迟。
+  不足「至少保留」个时补上最快的；可用（测通）的不足这个数、或全部超时时不动成员。
+
+防抖（不重新引入「成员频繁变化 → 重载断连」）：
+  - 成员按状态文件 lbsel.json 生成（每组排除名单 x），生成配置不读实时延迟：测速变化本身不会让配置变；
+  - 每 10 分钟（看门狗 refresh_regions 前）评估一次，每个节点每轮最多算一个新测速结果：
+    组外节点连续 2 轮 ≤ 门槛才加入，组内节点连续 2 轮超过门槛 × 1.2（20% 回差）或超时才移出；
+  - 因成员调整触发的重载至少隔 1 小时（LB_APPLY_MIN），没到时间时计数保留，到时间再一次性生效；
+  - 没被评估过的新节点照常在组里（不会因为没测过就被排除），订阅改名导致成员不足时整组不筛。
+"""
+import os
+import time
+
+from .base import PANEL_DIR
+from .data import read_json, write_json
+from .errlog import log_err
+
+LB_FLOOR = 50        # 与最低相差 ≤50 ms 一律算低延迟（测速抖动）
+LB_ADD = 150         # 比最低慢 150 ms 以上一律算高延迟（原 LB_TOL）
+LB_HYST = 1.2        # 组内节点超过门槛 20% 才算超标（回差）
+LB_STREAK = 2        # 连续 2 轮达标才加入、连续 2 轮超标才移出
+LB_APPLY_MIN = 3600  # 两次因成员调整的重载至少隔 1 小时
+LB_FRESH = 1200      # 只用 20 分钟内的测速结果
+LB_PROBE_AGE = 480   # 候选节点超过 8 分钟没有测速结果时由面板补测
+LB_PROBE_BUDGET = 45
+LB_DEFAULTS = {"lb_low": True, "lb_ratio": 1.5, "lb_cap": 300, "lb_keep": 2}
+LB_RATIO_RANGE = (1.1, 5.0)
+LB_CAP_RANGE = (0, 2000)    # 0 = 不设绝对上限
+LB_KEEP_RANGE = (1, 10)
+CANDS = {}  # {组名: [候选节点]}：最近一次生成配置时记下（lb_tick / reseed 用）
+
+
+def lb_cfg(gc):
+    """策略组设置里的低延迟筛选参数（越界 / 非数字时用默认值）"""
+    gc = gc or {}
+
+    def num(k, lo, hi, cast):
+        v = gc.get(k, LB_DEFAULTS[k])
+        try:
+            if isinstance(v, bool):
+                raise ValueError
+            v = cast(v)
+        except (TypeError, ValueError):
+            return LB_DEFAULTS[k]
+        return v if lo <= v <= hi else LB_DEFAULTS[k]
+    return {"on": bool(gc.get("lb_low", LB_DEFAULTS["lb_low"])),
+            "ratio": num("lb_ratio", LB_RATIO_RANGE[0], LB_RATIO_RANGE[1], float),
+            "cap": num("lb_cap", LB_CAP_RANGE[0], LB_CAP_RANGE[1], int),
+            "keep": num("lb_keep", LB_KEEP_RANGE[0], LB_KEEP_RANGE[1], int)}
+
+
+def lb_threshold(base, c):
+    """低延迟门槛（毫秒，浮点）"""
+    t = max(base * c["ratio"], base + LB_FLOOR)
+    t = min(t, base + LB_ADD)
+    if c["cap"] > 0:
+        t = min(t, float(c["cap"]))
+    return t
+
+
+def _state_file():
+    return os.path.join(PANEL_DIR, "lbsel.json")
+
+
+def lb_state():
+    """状态文件：{"x": {组: [排除的节点]}, "s": {组: {节点: [连续达标, 连续超标, 最后计入的测速时间]}}, "applied": 时间}；
+    文件不存在返回 None（首次运行：按旧版快照 lbsnap.json 复原以前的成员，升级后配置不变、不重载）"""
+    st = read_json(_state_file(), None)
+    if not isinstance(st, dict) or not isinstance(st.get("x"), dict):
+        return None
+    if not isinstance(st.get("s"), dict):
+        st["s"] = {}
+    if not isinstance(st.get("applied"), (int, float)) or isinstance(st.get("applied"), bool):
+        st["applied"] = 0
+    return st
+
+
+def lb_state_save(st):
+    try:
+        write_json(_state_file(), st)
+    except OSError as e:
+        log_err("负载均衡低延迟状态", e)
+
+
+def _snap_delays():
+    snap = read_json(os.path.join(PANEL_DIR, "lbsnap.json"), None)
+    if not isinstance(snap, dict):
+        return None
+    return {k: v for k, v in snap.items() if isinstance(v, int) and not isinstance(v, bool)}
+
+
+def lb_prev_x(st, g, cands, tol):
+    """组当前的排除名单。状态文件不存在时按旧版快照与旧算法（≤ 最低 + max(150, 容差)）复原，与升级前生成的成员一致"""
+    if st is not None:
+        return [n for n in (st["x"].get(g) or []) if isinstance(n, str)]
+    snap = _snap_delays()
+    if not snap:
+        return []
+    keep = set(_old_members(cands, snap, max(LB_ADD, int(tol or 0))))
+    return [n for n in cands if n not in keep]
+
+
+def _old_members(members, dl, tol):
+    ok = [m for m in members if (dl.get(m) or 0) > 0]
+    if len(ok) < 2:
+        return members
+    lo = min(dl[m] for m in ok)
+    keep = {m for m in ok if dl[m] <= lo + tol}
+    if len(keep) < 2:
+        keep = set(sorted(ok, key=lambda m: (dl[m], ok.index(m)))[:2])
+    return [m for m in members if m in keep]
+
+
+def lb_apply_all(cmap, gc):
+    """生成配置时：{负载均衡组: [候选节点]}（只含节点）→ {组: 实际成员}。只读状态文件，不读实时延迟，
+    测速变化本身不会让生成的配置变。同时记下候选（CANDS，整体替换：已消失的组不再评估）"""
+    cmap = {g: list(dict.fromkeys(v)) for g, v in cmap.items()}
+    CANDS.clear()
+    CANDS.update(cmap)
+    c = lb_cfg(gc)
+    if not c["on"]:
+        return cmap
+    st = lb_state()
+    tol = (gc or {}).get("tolerance")
+    out = {}
+    for g, cands in cmap.items():
+        if len(cands) < 2:
+            out[g] = cands
+            continue
+        x = set(lb_prev_x(st, g, cands, tol))
+        mem = [n for n in cands if n not in x]
+        # 订阅换名 / 节点大换血：排除名单已对不上、剩下的不足「至少保留」个时整组不筛（下一轮评估重新来）
+        out[g] = mem if len(mem) >= min(c["keep"], len(cands)) else cands
+    return out
+
+
+def _fresh(samples, n, now):
+    s = samples.get(n)
+    if not s or now - s[1] > LB_FRESH:
+        return None
+    return s
+
+
+def lb_eval(cands, x, streaks, samples, c, now):
+    """评估一个组：返回 (提议的排除名单, 新计数)。samples：{节点: (延迟, 测速时间)}，延迟 0 = 超时。
+    每个节点只计入比上次新的测速结果；连续 LB_STREAK 轮才改变去留"""
+    xs = set(x) & set(cands)
+    ok = {}
+    for n in cands:
+        s = _fresh(samples, n, now)
+        if s and s[0] > 0:
+            ok[n] = s[0]
+    ns = {}
+    for n in cands:
+        v = streaks.get(n)
+        good, bad, at = (v if isinstance(v, list) and len(v) == 3 else [0, 0, 0])
+        ns[n] = [good, bad, at]
+    if not ok or len(ok) < c["keep"]:
+        return sorted(xs, key=cands.index), ns  # 全部超时 / 测通的不足：成员不动
+    base = min(ok.values())
+    th = lb_threshold(base, c)
+    stay = th * LB_HYST
+    for n in cands:
+        good, bad, at = ns[n]
+        s = _fresh(samples, n, now)
+        if s and s[1] > at:
+            d = s[0]
+            if n in xs:
+                good = good + 1 if (0 < d <= th) else 0
+                bad = 0
+            else:
+                bad = bad + 1 if (d <= 0 or d > stay) else 0
+                good = 0
+            ns[n] = [good, bad, s[1]]
+    nx = set(xs)
+    for n in cands:
+        if n in xs and ns[n][0] >= LB_STREAK:
+            nx.discard(n)
+        elif n not in xs and ns[n][1] >= LB_STREAK:
+            nx.add(n)
+    live = [n for n in cands if n not in nx and n in ok]
+    if len(live) < c["keep"]:  # 至少保留 keep 个测通的：从被排除的里按延迟补最快的
+        for n in sorted((n for n in nx if n in ok), key=lambda n: (ok[n], cands.index(n))):
+            if len(live) >= c["keep"]:
+                break
+            nx.discard(n)
+            live.append(n)
+    return sorted(nx, key=cands.index), ns
+
+
+def lb_strict(cands, samples, c, now):
+    """不带迟滞的直接筛选（改了低延迟设置时立即生效用）：返回排除名单；测通的不足 keep 个时不排除"""
+    ok = {}
+    for n in cands:
+        s = _fresh(samples, n, now)
+        if s and s[0] > 0:
+            ok[n] = s[0]
+    if not ok or len(ok) < c["keep"]:
+        return []
+    th = lb_threshold(min(ok.values()), c)
+    keep = [n for n in cands if n in ok and ok[n] <= th]
+    if len(keep) < c["keep"]:
+        keep = sorted(ok, key=lambda n: (ok[n], cands.index(n)))[:c["keep"]]
+    ks = set(keep)
+    return [n for n in cands if n not in ks]
+
+
+def lb_tick(gc, samples_fn, probe_fn=None, now=None):
+    """定时评估（看门狗每 10 分钟、refresh_regions 之前）：更新计数，到时间且有变化时写入新的排除名单。
+    返回变化的组 {组: (加入, 移出)}（空 = 不需要重载）"""
+    c = lb_cfg(gc)
+    if not c["on"] or not CANDS:
+        return {}
+    now = now or time.time()
+    groups = {g: list(v) for g, v in CANDS.items() if len(v) >= 2}
+    samples = samples_fn()
+    if probe_fn:
+        stale = list(dict.fromkeys(n for v in groups.values() for n in v
+                                   if not samples.get(n) or now - samples[n][1] > LB_PROBE_AGE))
+        if stale:
+            probe_fn(stale)
+            samples = samples_fn()
+    st = lb_state()
+    tol = (gc or {}).get("tolerance")
+    old_x = {g: lb_prev_x(st, g, v, tol) for g, v in groups.items()}
+    streaks = (st or {}).get("s") or {}
+    new_x, new_s, changed = {}, {}, {}
+    for g, cands in groups.items():
+        nx, ns = lb_eval(cands, old_x[g], streaks.get(g) or {}, samples, c, now)
+        new_x[g], new_s[g] = nx, ns
+        if set(nx) != set(old_x[g]):
+            changed[g] = ([n for n in old_x[g] if n not in nx], [n for n in nx if n not in old_x[g]])
+    applied = (st or {}).get("applied") or 0
+    if changed and now - applied >= LB_APPLY_MIN:
+        for g, (added, removed) in changed.items():
+            for n in added + removed:
+                new_s[g][n] = [0, 0, new_s[g][n][2]]
+        out = {"x": new_x, "s": new_s, "applied": now}
+    else:
+        changed = {}
+        out = {"x": old_x, "s": new_s, "applied": applied}
+    lb_state_save(out)
+    return changed
+
+
+def lb_reseed(gc, samples, now=None):
+    """改了低延迟设置：按当前测速直接重算排除名单（不等迟滞），计作一次调整。还没生成过配置时清空名单"""
+    now = now or time.time()
+    c = lb_cfg(gc)
+    x = {g: lb_strict(v, samples, c, now) for g, v in CANDS.items() if len(v) >= 2} if c["on"] else {}
+    lb_state_save({"x": x, "s": {}, "applied": now})
+    return x
+
+
+def lb_status(gc):
+    """界面显示：{"on", "applied", "groups": {组: {"total", "excluded": [...]}}}"""
+    c = lb_cfg(gc)
+    st = lb_state()
+    tol = (gc or {}).get("tolerance")
+    grp = {}
+    for g, v in CANDS.items():
+        if len(v) < 2:
+            continue
+        x = lb_prev_x(st, g, v, tol) if c["on"] else []
+        if len(v) - len(x) < min(c["keep"], len(v)):
+            x = []
+        grp[g] = {"total": len(v), "excluded": x}
+    return {"on": c["on"], "applied": int((st or {}).get("applied") or 0), "groups": grp}
+'''
 _SRC['shunt.mihomo'] = '''"""生成配置"""
 import ipaddress, json, os, re, shlex, threading, time
 
@@ -2542,7 +2843,8 @@ from .base import (
 )
 from .data import LB_KINDS, auto_name, lb_name, region_label, rs_file, safe
 from . import gguard, hotswitch, landing, ruledup
-from .groups import LB_TOL, bw_resolve, clean_custom_group, gcfg, group_opts, lb_delays, lb_members, names_rx, pick_plan, region_plan, rx, rx_or, sub_orig_nodes, sub_removed
+from .groups import bw_resolve, clean_custom_group, gcfg, group_opts, names_rx, pick_plan, provider_nodes, region_plan, rx, rx_or, sub_orig_nodes, sub_removed
+from .lbsel import lb_apply_all
 from .ruleutil import AB_RULE_ONLY, DOMAIN_RX, LOGICAL_RX, adblock_providers, adblock_scopes, complete_rule, dns_policy_of, norm_rule, \\
     rule_policy_index, split_rule
 from .sb_common import active_core
@@ -2729,7 +3031,7 @@ def group_empty(g):
 
 
 def manual_groups(groups, proxies, cands):
-    """v9.2.6：🖐️ 手动选择 以前只列节点，地区竞技 / 哈希 / 轮询、🚀 带宽择优、⚡ 全局自动选择和自定义策略组都选不到。
+    """v9.2.8：🖐️ 手动选择 以前只列节点，地区竞技 / 哈希 / 轮询、🚀 带宽择优、⚡ 全局自动选择和自定义策略组都选不到。
     现在把这些组按 cands 的顺序排在节点前面。跳过：不存在 / 已被禁用（没生成）的组、空组、
     以及成员里（递归，含链式代理节点的前置 dialer-proxy）会回到 🖐️ 手动选择 的组——否则成环，内核拒绝加载。
     直接改 groups 里的 🖐️ 手动选择；返回加入的组名"""
@@ -2801,7 +3103,6 @@ def build_config(d, strict=False):
     # 地区分组：「<旗> <地区>竞技」(url-test，选延迟最低) + 「⚖️ <地区>哈希」(load-balance，一致性哈希)
     # + 「⚖️ <地区>轮询」(load-balance，round-robin：每条新连接换下一个节点，多线程下载叠加带宽)
     autos, lbs, rrs = [], [], []
-    lbd = lb_delays()
     for rname, flt, exc, matched, total, unknown in region_plan(d, pool, use):
         label = region_label(rname)[1]
         variants = [(auto_name(rname), race, autos, None)]
@@ -2809,10 +3110,7 @@ def build_config(d, strict=False):
             variants += [(lb_name(rname, st), "load-balance", rrs if st == "round-robin" else lbs, {"strategy": st})
                          for st, _ in LB_KINDS if gc["rr" if st == "round-robin" else "lb"]]
         for gname, t, bucket, ex in variants:
-            mem = matched
-            if t == "load-balance" and matched:  # 负载均衡只用健康且延迟 ≤ 最低 + 容差的节点（订阅源节点由 mihomo 自带健康检查剔除失效者）
-                mem = lb_members(matched, lbd, max(LB_TOL, int(gc.get("tolerance") or 0)))
-            g = with_src(dict({"name": gname}, **group_opts(t, gc, ex)), mem)
+            g = with_src(dict({"name": gname}, **group_opts(t, gc, ex)), matched)  # 负载均衡组的低延迟筛选在最后统一做（lb_mihomo）
             if use:
                 if flt:
                     g["filter"] = flt
@@ -2907,6 +3205,8 @@ def build_config(d, strict=False):
         groups.append(g)
     if have:
         manual_groups(groups, proxies, rnames + ([G_BW] if bw_on(d) else []) + [G_AUTO] + cnames)
+    if active_core(d) != "singbox":  # sing-box 下由 sb_group_outbounds 按展开后的成员筛
+        lb_mihomo(groups, set(names), gc, d)
     policies = {g["name"] for g in groups} | BUILTIN_POLICIES | set(names)
     extra = {}
     if any(p.get("dialer-proxy") for p in proxies):  # 落地的前置节点被删 / 改名时去掉，免得整份配置加载失败
@@ -2959,7 +3259,7 @@ def build_rule_providers(d, dc):
     """rule-providers 段：规则集 + 广告拦截 + DNS 防绕过 → (rule-providers, 广告拦截 providers, 广告拦截 rules)。
     mihomo_rules 与 sing-box 轻量路径（sb_rule_need）共用，后者不再为取规则集需求表而跑完整 build_config。"""
     rule_providers = {}
-    alias = ruledup.rs_alias(d, dc)  # v9.2.9：同一地址的规则集只保留第一个
+    alias = ruledup.rs_alias(d, dc)  # v9.2.11：同一地址的规则集只保留第一个
     for r in d.get("rulesets", []):
         if r["name"] in alias:
             continue
@@ -2995,7 +3295,7 @@ QUIC_RULE = "AND,((NETWORK,UDP),(DST-PORT,443),(NOT,((OR,((GEOSITE,cn),(GEOIP,CN
 
 def mihomo_rules(d, policies, dc):
     """规则集、TUN 绕过、广告拦截、防绕过 DNS、自定义规则与内置分流规则 → (rule-providers, rules, 广告拦截 providers)。
-    v9.2.9：匹配部分完全相同的规则只保留第一条（后面的本来就不会命中，见 ruledup.dedup）"""
+    v9.2.11：匹配部分完全相同的规则只保留第一条（后面的本来就不会命中，见 ruledup.dedup）"""
     rule_providers, secs, ab_prov = rule_sections(d, policies, dc)
     return rule_providers, ruledup.dedup([x for _, _, x in secs])[0], ab_prov
 
@@ -3030,7 +3330,7 @@ def rule_sections(d, policies, dc):
                  f"AND,(({LAN_IN}),(DST-PORT,443),(RULE-SET,dns-bypass-ip,no-resolve)),REJECT",
                  f"AND,(({LAN_IN}),(RULE-SET,dns-bypass-domain)),REJECT"]
     gem = [f"DOMAIN-SUFFIX,{x},{G_GG}" for x in gguard.GEMINI] if gguard.enabled(d) else []
-    # v9.2.9：规则集覆盖 Gemini 域名（AI / Google 分类）且目标不是 🔍 Google 时，Gemini 规则提到规则集前面，
+    # v9.2.11：规则集覆盖 Gemini 域名（AI / Google 分类）且目标不是 🔍 Google 时，Gemini 规则提到规则集前面，
     # 否则 Gemini 跟着规则集走、同一会话被拆到两个出口。没有这样的规则集时位置与以前相同（内置那份去重后不重复）
     gem_first = gem if gem and ruledup.gemini_first(d, policies) else []
     # NTP（UDP 123）始终直连：time.android.com 等是 Google 的 IP，以前会分到 Google 组走节点，
@@ -3059,13 +3359,13 @@ def rule_sections(d, policies, dc):
 
 
 def rules_check(d):
-    """v9.2.9 规则页提示：预设列表、静态冲突 / 重复（ruledup.conflicts）、每个规则集的重叠提示、生成配置时去掉的重复规则"""
+    """v9.2.11 规则页提示：预设列表、静态冲突 / 重复（ruledup.conflicts）、每个规则集的重叠提示、生成配置时去掉的重复规则"""
     pol = rule_policy_names(d)
     dc = dns_cfg(d)
     _, secs, _ = rule_sections(d, pol, dc)
     items, hints = ruledup.conflicts(secs, d, pol, dc)
     presets = [{k: p[k] for k in ("id", "name", "url", "behavior", "format", "target", "note", "split_note")} for p in ruledup.PRESETS]
-    # v9.2.11：rs_alias 同地址被合并的规则集 → 保留的那个（mihomo 下合并掉的没有 rule-provider，规则数看保留者）
+    # v9.2.12：rs_alias 同地址被合并的规则集 → 保留的那个（mihomo 下合并掉的没有 rule-provider，规则数看保留者）
     return {"presets": presets, "conflicts": items, "rs_hints": hints, "dedup": ruledup.dedup([x for _, _, x in secs])[1],
             "rs_alias": ruledup.rs_alias(d, dc)}
 
@@ -3204,6 +3504,7 @@ def tun_params(d):
         "mtu": max(1280, min(9000, mtu)),
         "quic_block": bool(tc.get("quic_block", True)),
         "mss_clamp": bool(tc.get("mss_clamp", False)),
+        "multi_queue": tc.get("multi_queue") is True,  # 老 data.json 没有这个字段：按关闭处理
     }
 
 
@@ -3219,9 +3520,11 @@ def mihomo_tun(d):
 
 
 def mh_tun_stack(stack, path=None):
-    """mihomo 实际要写的协议栈：没有 sing-tun 自有协议栈，「默认」按 mixed；内核没编译 gVisor（-v 的 Use tags 里没有 with_gvisor）时
+    """mihomo 实际要写的协议栈：没有 sing-tun 自有协议栈，「默认」按 system（v9.2.5 起；以前按 mixed。旁路由 ARM 小板上实测 system 更快，
+    且不依赖 gVisor。显式选了 mixed / gvisor 的照旧）；内核没编译 gVisor（-v 的 Use tags 里没有 with_gvisor）时
     gvisor / mixed 启动即报错、TUN 起不来，改用 system"""
-    stack = "mixed" if stack == "auto" else stack
+    if stack == "auto" or stack not in TUN_STACKS:
+        return "system"
     if stack in ("gvisor", "mixed") and not mh_has_gvisor(path):
         return "system"
     return stack
@@ -3469,6 +3772,49 @@ def validate_dns(dc, d):
     if not dc.get("default"):
         errs.append("默认 DNS 不能为空")
     return errs
+
+
+def lb_mihomo(groups, node_set, gc, d=None):
+    """负载均衡组（地区哈希 / 轮询与自定义 load-balance）只用低延迟节点（v9.2.18，见 lbsel）：
+    手动节点直接从 proxies 去掉；订阅节点不能写进 proxies，按原名精确追加到 exclude-filter。
+    成员只取决于 lbsel.json 的排除名单，测速变化本身不会让配置变（refresh_regions 不会因此反复重载）"""
+    pn = provider_nodes(d=d)
+    cmap, parts = {}, {}
+    for g in groups:
+        if g.get("type") != "load-balance":
+            continue
+        man = [m for m in g.get("proxies") or [] if m in node_set]
+        subs = []
+        if g.get("use"):
+            f, ex = g.get("filter") or "", g.get("exclude-filter") or ""
+            fr = [rx(x) for x in f.split("`")] if f else None  # mihomo：反引号分隔的多条正则，命中任一条
+            er = [rx(x) for x in ex.split("`")] if ex else []
+            seen = set(man)
+            for u in g["use"]:
+                for n in pn.get(u) or []:
+                    if n in seen or (fr is not None and not any(r and r.search(n) for r in fr)) or any(r and r.search(n) for r in er):
+                        continue
+                    seen.add(n)
+                    subs.append(n)
+        cmap[g["name"]] = man + subs
+        parts[g["name"]] = (set(man), subs)
+    res = lb_apply_all(cmap, gc)
+    for g in groups:
+        if g.get("name") not in parts:
+            continue
+        keep = set(res[g["name"]])
+        man, subs = parts[g["name"]]
+        if g.get("proxies"):
+            pl = [m for m in g["proxies"] if m not in man or m in keep]
+            if pl:
+                g["proxies"] = pl
+            elif g.get("use"):
+                g.pop("proxies")  # 留下的都是订阅节点
+            else:
+                g["proxies"] = ["COMPATIBLE"]
+        drop = [n for n in subs if n not in keep]
+        if drop:
+            g["exclude-filter"] = rx_or(g.get("exclude-filter") or "", names_rx(drop))
 
 
 def rule_policy_names(d):
@@ -3855,7 +4201,7 @@ from .base import CONF_DIR, LOCK, wd_hold
 from .errlog import log_err
 from .corehttp import core, core_json
 from .data import config_version, load, read_json, save
-from .groups import PROV, lb_snap_get, lb_snap_refresh, lb_snap_set, provider_nodes
+from .groups import PROV, provider_nodes
 from .mihomo import build_config, check_config, migrate_ruleset_cache, write_config
 from .sb_common import SB_CONF, active_core
 from .sb_config import build_singbox, check_sb_config, sb_fetch_missing, sb_hot_reload, sb_log_error, sb_rule_need, sb_running_current, sb_sync_assets, write_sb_config
@@ -4108,8 +4454,6 @@ def _reload_core(prev, force=False):
     clean_stale_tmp()
     tmp = None
     unchanged = False
-    old_snap = lb_snap_get()
-    lb_snap_refresh()  # 真正重载时才按最新测速刷新负载均衡成员（见 groups.lb_delays）
     try:
         for i in range(RELOAD_TRIES):
             last = i == RELOAD_TRIES - 1
@@ -4132,18 +4476,17 @@ def _reload_core(prev, force=False):
                 if not ok:
                     if prev is not None:
                         _revert_data(prev, applied)
-                    lb_snap_set(old_snap)  # 正式配置没换：快照也退回
                     return False, "配置校验失败，已撤销本次修改：" + err
                 if config_version() != ver and not last:
                     os.remove(tmp)  # 校验期间 data.json 被改过：这份配置已过时，丢掉重来
                     tmp = None
                     continue
-                if sb and not force and sb_running_current() and (
-                        _same_file(tmp, final) or (old_snap is not None and _same_except_lb(tmp, final))):
+                # v9.2.18：负载均衡成员改由 lbsel.json 的排除名单决定（生成配置不读实时延迟），只差负载均衡成员说明
+                # 低延迟筛选确实调整了成员（每小时至多一次、带迟滞），照常重载；以前的「只差成员不重载」快照逻辑已不需要
+                if sb and not force and sb_running_current() and _same_file(tmp, final):
                     os.remove(tmp)  # 不替换：保留原文件的修改时间，sb_running_current 下次还能判断
                     tmp = None
                     unchanged = True
-                    lb_snap_set(old_snap)  # 只差负载均衡成员（测速变了）：不为它断开全部连接，快照退回磁盘上配置所用的那份
                     break
                 os.replace(tmp, final)
                 tmp = None
@@ -4181,21 +4524,6 @@ def _reload_core(prev, force=False):
         core("PUT", "/configs?force=true", {"path": final}, timeout=30)
         return False, "mihomo 重载失败，已撤销本次修改：" + (text[:300] or str(code))
     return True, text or "配置已重载"
-
-
-def _same_except_lb(a, b):
-    """两份 sing-box 配置只差负载均衡组（loadbalance）的成员"""
-    def norm(fp):
-        with open(fp, encoding="utf-8") as f:
-            c = json.load(f)
-        for o in c.get("outbounds") or []:
-            if isinstance(o, dict) and o.get("type") == "loadbalance":
-                o.pop("outbounds", None)
-        return c
-    try:
-        return norm(a) == norm(b)
-    except (OSError, ValueError, AttributeError):
-        return False
 
 
 def _same_file(a, b):
@@ -4484,9 +4812,9 @@ def group_nodes(group):
 
 
 def manual_nodes(pg):
-    """🖐️ 手动选择里的节点。v9.2.6 起这个组也含策略组（排在节点前），健康检查 / 全部节点测速 / 带宽择优
+    """🖐️ 手动选择里的节点。v9.2.8 起这个组也含策略组（排在节点前），健康检查 / 全部节点测速 / 带宽择优
     只要节点：按 /proxies 的类型去掉策略组。核心没应答时退回组的 all（去掉 DIRECT 等内置出站）。
-    v9.2.7：mihomo 的 /proxies 不列订阅（proxy-provider）里的节点，以前按「在 /proxies 里且不是组」取，订阅节点全被丢掉
+    v9.2.9：mihomo 的 /proxies 不列订阅（proxy-provider）里的节点，以前按「在 /proxies 里且不是组」取，订阅节点全被丢掉
     （只剩手动节点：健康检查 / 带宽择优报「手动选择组里没有节点」，手动节点不通就误报全部节点超时）。
     现在从组的 all 里只去掉 /proxies 认得的策略组和内置出站，不在 /proxies 里的成员按节点算"""
     allm = [m for m in ((pg.get("all") if isinstance(pg, dict) else None) or []) if isinstance(m, str) and m not in BUILTIN_POLICIES]
@@ -5750,14 +6078,14 @@ class SBRules:
         if typ == "RULE-SET":
             if val not in self.rule_sets:
                 return None
-            # v9.2.9：classical 规则集里的 GEOSITE 分类（sing-box 规则集文件里放不下）在这里一并引用，规则内多个 rule_set 是「或」
+            # v9.2.11：classical 规则集里的 GEOSITE 分类（sing-box 规则集文件里放不下）在这里一并引用，规则内多个 rule_set 是「或」
             tags = [val] + [self.use_geo("geosite", g) for g in self.rule_sets[val].get("geo") or ()]
             return {"rule_set": tags, "rule_set_ip_cidr_match_source": True} if src else {"rule_set": tags}
         if typ == "IN-TYPE":
             want = {"TPROXY": "tproxy-in", "TUN": "tun-in", "MIXED": "mixed-in", "HTTP": "mixed-in", "SOCKS5": "mixed-in"}
             tags = sorted({want[x] for x in val.upper().split("/") if want.get(x) in self.inbounds})
             return {"inbound": tags} if tags else False
-        if typ == "PROCESS-NAME-WILDCARD":  # v9.2.9：sing-box 没有进程名通配，按路径最后一段转成正则（* 任意串、? 单个字符，不跨目录）
+        if typ == "PROCESS-NAME-WILDCARD":  # v9.2.11：sing-box 没有进程名通配，按路径最后一段转成正则（* 任意串、? 单个字符，不跨目录）
             return {"process_path_regex": ["(?:^|[/\\\\\\\\])" + "".join(
                 "[^/\\\\\\\\]*" if c == "*" else "[^/\\\\\\\\]" if c == "?" else re.escape(c) for c in val) + "$"]}
         if typ in ("PROCESS-NAME", "PROCESS-PATH"):
@@ -6032,7 +6360,7 @@ def sb_dns(d, cfg, policies, rs, alias, v6, race=False):
             return {"rule_set": [rs.use_geo("geosite", n) for n in names]}
         if kind == "rule-set":
             have = [n for n in names if n in rs.rule_sets]
-            # v9.2.9：classical 规则集里的 GEOSITE 分类一并引用（与路由规则一致）
+            # v9.2.11：classical 规则集里的 GEOSITE 分类一并引用（与路由规则一致）
             have += [rs.use_geo("geosite", g) for n in list(have) for g in rs.rule_sets[n].get("geo") or ()]
             return {"rule_set": list(dict.fromkeys(have))} if have else None
         c = {}
@@ -6179,7 +6507,8 @@ from .base import (
 from .errlog import log_err
 from . import hotswitch, ruledup
 from .data import _atomic_write, auto_name, lb_dropped_names, lb_names, lb_old_name, load, rs_file, safe, write_json
-from .groups import bw_resolve, clean_custom_group, gcfg, pick_plan, prio_groups, prov_set, rx, sub_orig_nodes, LB_TOL, lb_delays, lb_members
+from .groups import bw_resolve, clean_custom_group, gcfg, pick_plan, prio_groups, prov_set, rx, sub_orig_nodes
+from .lbsel import lb_apply_all
 from .mihomo import BUILTIN_GEO, mh_has_gvisor, RS_SB_EXTS, build_config, build_rule_providers, dns_cfg, migrate_ruleset_cache, policy_parts, tun_params, write_atomic, write_config
 from .corehttp import core_json
 from .sb_common import CORE_PID, SB_BIN, SB_CONF, SB_DIR, SB_RULE_DIR, SB_STATE, active_core
@@ -6200,7 +6529,6 @@ def build_singbox(d):
     cfg = build_config(d)
     v6 = bool(d.get("ipv6"))
     gc = gcfg(d)
-    gc["_lbd"] = lb_delays()
     gc["_prio"] = prio_groups(d)
     warn = []
     outbounds, node_names, prov_names = sb_node_outbounds(d, cfg, sub_out, warn)
@@ -6521,6 +6849,8 @@ def sb_group_outbounds(cfg, gc, node_names, prov_names, warn, picks=None, fork=F
         warn.append(f"sing-box 没有{what}，已按自动测速运行：" + "、".join(lb_custom[:6]) + ("…" if len(lb_custom) > 6 else ""))
     all_sub = [n for v in prov_names.values() for n in v]
     known = set(node_names) | set(all_sub) | gnames
+    node_set = set(node_names) | set(all_sub)
+    lb_outs = []  # [(出站, 候选节点)]：负载均衡组的低延迟筛选在全部生成后统一做（lbsel）
     for g in groups:
         members = []
         for m in g.get("proxies") or []:
@@ -6550,11 +6880,11 @@ def sb_group_outbounds(cfg, gc, node_names, prov_names, warn, picks=None, fork=F
         elif g["type"] == "fallback" and g["name"] in prio:  # 默认选第一个（主用）；面板 failover.fo_loop 按顺序探活后切换
             o = {"type": "selector", "tag": g["name"], "outbounds": members, "default": members[0], "interrupt_exist_connections": False}
         elif g["type"] == "load-balance" and fork:  # 魔改版：多节点聚合，按策略把连接分摊到组内各节点，自动跳过不健康的节点
-            members = lb_members(members, gc.get("_lbd") or {}, max(LB_TOL, int(gc.get("tolerance") or 0)))
             o = {"type": "loadbalance", "tag": g["name"], "outbounds": members,
                  "strategy": g.get("strategy") or gc.get("strategy") or "consistent-hashing",
                  "url": g.get("url") or gc["url"], "interval": f"{max(int(g.get('interval') or gc['interval']), 30)}s"}
             sb_idle(o, not g.get("lazy", True))
+            lb_outs.append((o, [m for m in members if m in node_set]))
         else:
             o = {"type": "urltest", "tag": g["name"], "outbounds": members, "url": g.get("url") or gc["url"],
                  "interval": f"{max(int(g.get('interval') or gc['interval']), 30)}s",
@@ -6562,7 +6892,12 @@ def sb_group_outbounds(cfg, gc, node_names, prov_names, warn, picks=None, fork=F
                  "interrupt_exist_connections": False}
             sb_idle(o, g["type"] == "url-test" and not g.get("lazy", True))
         outbounds.append(o)
-    # v9.2.6：🖐️ 手动选择 里的策略组（mihomo.manual_groups 加的）在 sing-box 下按订阅展开后没有成员（只剩 DIRECT 占位）时去掉
+    # 负载均衡只用低延迟节点（v9.2.18）：成员只取决于 lbsel.json 的排除名单，测速变化本身不会让配置变
+    res = lb_apply_all({o["tag"]: c for o, c in lb_outs}, gc)
+    for o, c in lb_outs:
+        keep, cs = set(res[o["tag"]]), set(c)
+        o["outbounds"] = [m for m in o["outbounds"] if m not in cs or m in keep]
+    # v9.2.8：🖐️ 手动选择 里的策略组（mihomo.manual_groups 加的）在 sing-box 下按订阅展开后没有成员（只剩 DIRECT 占位）时去掉
     empty = {o["tag"] for o in outbounds if o["outbounds"] == ["DIRECT"] and o["tag"] != G_MANUAL}
     for o in outbounds:
         if o["tag"] == G_MANUAL and empty & set(o["outbounds"]):
@@ -6586,6 +6921,13 @@ def sb_inbounds(d, v6, warn=None):
         if tp["stack"] in ("gvisor", "mixed") and tun.get("stack") != tp["stack"] and warn is not None:
             warn.append(f"当前 sing-box 内核没有编译 gVisor，TUN 协议栈 {tp['stack']} 已自动改用"
                         + ("默认（sing-tun 自有协议栈）" if "stack" not in tun else " system"))
+        if tp["multi_queue"]:
+            # v9.2.5 多队列（IFF_MULTI_QUEUE）：只在用 sing-tun 自有协议栈（不写 stack）时有效，且要 Linux、多核、1.15+ 内核
+            ok, why = sb_multi_queue_ok()
+            if ok and "stack" not in tun:
+                tun["multi_queue"] = True
+            elif warn is not None:
+                warn.append("TUN 多队列未启用：" + (why if not ok else "只在协议栈为「默认」（sing-tun 自有栈）时生效"))
         inbounds.append(tun)
     return inbounds
 
@@ -6638,7 +6980,7 @@ def sb_rule_need(d):
     dc = dns_cfg(d)
     need = sb_rule_sets({"rule-providers": build_rule_providers(d, dc)[0]}, [])
     need.update(sb_geo_rule_sets(d, dc))
-    for rsd in list(need.values()):  # v9.2.9：classical 规则集里的 GEOSITE 分类（与 SBRules 引用规则集时加入的一致）
+    for rsd in list(need.values()):  # v9.2.11：classical 规则集里的 GEOSITE 分类（与 SBRules 引用规则集时加入的一致）
         for g in rsd.get("geo") or ():
             tag, entry = geo_srs_entry("geosite", g)
             need.setdefault(tag, entry)
@@ -6681,7 +7023,7 @@ def sb_rule_sets(cfg, warn):
                 rule_sets[name] = {"kind": "convert", "url": url, "behavior": prov.get("behavior", "domain"),
                                    "format": prov.get("format", "yaml"), "path": f"rs-{rs_file(name)}.json"}
                 geo = _geo_note(os.path.join(SB_RULE_DIR, rule_sets[name]["path"])) if prov.get("behavior") == "classical" else []
-                if geo:  # v9.2.9：规则集里的 GEOSITE 分类，引用它时一并引用 geosite-*.srs
+                if geo:  # v9.2.11：规则集里的 GEOSITE 分类，引用它时一并引用 geosite-*.srs
                     rule_sets[name]["geo"] = geo
     return rule_sets
 
@@ -6825,7 +7167,7 @@ def _geo_note(path):
 def _rule_lines_to_source(text, behavior, fmt, skipped=None, geos=None):
     """mihomo 规则集文本（yaml payload / text）→ sing-box source 规则集。
     skipped：传入列表时收集转换不了、被跳过的 classical 条目（以前 GEOSITE / GEOIP / 逻辑规则静默丢掉）。
-    geos：传入列表时收集 classical 里单独一条的 GEOSITE,分类（v9.2.9）——sing-box 规则集文件里不能引用别的规则集，
+    geos：传入列表时收集 classical 里单独一条的 GEOSITE,分类（v9.2.11）——sing-box 规则集文件里不能引用别的规则集，
     改由引用这个规则集的路由 / DNS 规则同时引用 geosite-分类.srs（同一条规则里多个 rule_set 是「或」，命中范围与 mihomo 相同）"""
     raw = text_lines(text)  # \\r\\n / \\n / 单独 \\r 换行一视同仁，去掉 BOM
     lines = [trim_line(l) for l in raw]  # 首尾空白和控制字符（YAML 交给 yaml_lite，保留缩进）
@@ -6936,7 +7278,7 @@ ASSETS_WAIT = 150  # 并发下载规则集整体最多等这么多秒
 
 def sb_sync_assets(d, force=False, need=None, wait=None, geo_force=False):
     """下载 / 转换 sing-box 需要的规则集文件；返回失败列表。wait：整体最多等多少秒（默认 ASSETS_WAIT）。
-    geo_force：这一轮转换出的规则集里引用的 geosite-*.srs 已有也重新下载（单个规则集「更新」用，v9.2.11）"""
+    geo_force：这一轮转换出的规则集里引用的 geosite-*.srs 已有也重新下载（单个规则集「更新」用，v9.2.12）"""
     migrate_ruleset_cache(d)  # 旧版文件名的规则集文件先改名，免得按新文件名全部重新下载
     if need is None:
         need = sb_rule_need(d)
@@ -7010,7 +7352,7 @@ def sb_sync_assets(d, force=False, need=None, wait=None, geo_force=False):
     late.set()
     with bad_lock:  # 返回快照：超时线程之后的结果不影响这里
         out = list(bad) + [f"{tag}：下载超时" for (tag, _), t in zip(items, ths) if t.is_alive()]
-    # v9.2.9：这一轮刚转换出的规则集里有 GEOSITE 分类的，对应的 geosite-*.srs 还没有就接着下载（否则要等下一次保存 / 更新）
+    # v9.2.11：这一轮刚转换出的规则集里有 GEOSITE 分类的，对应的 geosite-*.srs 还没有就接着下载（否则要等下一次保存 / 更新）
     extra = {}
     for tag, rsd in items:
         if rsd.get("kind") == "convert":
@@ -7025,7 +7367,7 @@ def sb_sync_assets(d, force=False, need=None, wait=None, geo_force=False):
 
 
 def sb_update_ruleset(d, name):
-    """规则集页「更新」（PUT /providers/rules/<名>）→ (HTTP 状态, 失败列表)。v9.2.11：
+    """规则集页「更新」（PUT /providers/rules/<名>）→ (HTTP 状态, 失败列表)。v9.2.12：
     - 同地址被合并的规则集（ruledup.rs_alias）更新实际生效的那个；以前它不在需求表里，什么也没下载却回「已更新」；
     - 规则集里引用的 GEOSITE 分类（如预设 ads 的 category-ads-all）对应的 geosite-*.srs 一并重新下载：
       这类规则集的内容几乎全在分类里，只重下 1 行的 yaml 等于没更新；
@@ -7362,6 +7704,36 @@ def sb_dns_race_ok(path=None):
     return _cap_cached(_DNSRACE, path, False, probe)
 
 
+def sb_kernel_mq(release=None):
+    """Linux 内核支不支持 TUN 多队列（IFF_MULTI_QUEUE，3.8 起）；读不出版本号按支持"""
+    if release is None:
+        try:
+            release = os.uname().release
+        except AttributeError:
+            return False
+    m = re.match(r"(\\d+)\\.(\\d+)", release or "")
+    return not m or (int(m.group(1)), int(m.group(2))) >= (3, 8)
+
+
+def sb_multi_queue_ok(path=None):
+    """TUN 多队列能不能开 → (能否, 不能的原因)。条件：Linux（3.8+ 内核）、可用 CPU 多于 1 核、sing-box 1.15+（sing-tun 自有协议栈）"""
+    import sys as _sys
+    if not _sys.platform.startswith("linux"):
+        return False, "只支持 Linux"
+    if not sb_kernel_mq():
+        return False, "系统内核太旧（需要 3.8 及以上）"
+    try:
+        from .sysopt import cpu_list
+        n = len(cpu_list())
+    except Exception:
+        n = os.cpu_count() or 1
+    if n <= 1:
+        return False, "只有 1 个 CPU 核心，多队列没有收益（单核设备已禁用）"
+    if not sb_tun_native(path):
+        return False, "需要 sing-box 1.15 及以上（sing-tun 自有协议栈）"
+    return True, ""
+
+
 def sb_tun_stack(stack, path=None):
     """sing-box 实际要写的协议栈：没编译 gVisor 时 gvisor / mixed（UDP 走 gVisor）会在启动时报
     「gVisor is not included in this build」退出（sing-box check 不建协议栈、校验照样通过）。1.15+ 官方构建默认都不带 gVisor
@@ -7432,13 +7804,12 @@ def sb_fake_providers(d, px=None):
 
 def sb_fake_rule_providers(d):
     """规则集 providers 信息（前端规则集页用；sing-box 的 clash_api 不提供规则集信息）。
-    v9.2.10：ruleCount 以前固定写 0，规则集更新后也显示 0。现在用转换后的 source 文件计数（sb_rule_count）；
+    v9.2.12（与正式版 v9.2.10 相同）：ruleCount 以前固定写 0，规则集更新后也显示 0。现在用转换后的 source 文件计数（sb_rule_count）；
     .srs（二进制）、还没下载、读不出时为 None（前端显示「-」）。同地址合并掉的规则集按保留的那个统计。
     classical 规则集里的 GEOSITE 分类带 geo 列表（前端提示「含 geosite 分类」：这部分在 geosite-*.srs 里，不计入条目数）"""
-    from .ruledup import rs_alias
     out = {}
     need = sb_rule_need(d)
-    alias = rs_alias(d, dns_cfg(d))
+    alias = ruledup.rs_alias(d, dns_cfg(d))
     for r in d.get("rulesets") or []:
         rsd = need.get(r["name"]) or need.get(alias.get(r["name"], ""))
         path = os.path.join(SB_RULE_DIR, rsd["path"]) if rsd and rsd.get("path") else ""
@@ -8276,6 +8647,10 @@ from .base import BASE, DATA_FILE, PANEL_VERSION
 BACKUP_DIR = os.path.join(os.path.dirname(os.path.abspath(DATA_FILE)), "backups")
 # 保留最近多少个备份
 KEEP_N = 10
+# v9.2.5：备份目录合计上限与剩余空间底线（小板子的 eMMC / TF 卡常常只有几百 MB 可用）：
+# 超过合计上限时从最旧的删起（最新的一份和正要恢复的那份始终保留）；剩余空间低于底线时自动备份直接跳过，不把存储写满
+BACKUP_MAX_TOTAL = 48 << 20
+BACKUP_MIN_FREE = 24 << 20
 
 # 打包进备份的文件（相对于 BASE / DATA_FILE 所在目录）
 _FILES = [
@@ -8314,16 +8689,20 @@ def _parse_name(name):
     return m.group(1) if m else None
 
 
-def create(version=None, auto=False, keep=None):
+def create(version=None, auto=False, keep=None, force=False):
     """创建备份。返回 (ok, name_or_message)。
 
     version: 打上的版本号，默认当前 PANEL_VERSION。
     auto: 是否自动备份（更新前调用），失败不抛异常。
     keep: 清理旧备份时必须保留的文件名（恢复时保住正要恢复的那个）。
+    force: 不检查剩余空间底线（恢复前的防呆备份：空间紧张时也不该拦住回滚，真写不下照样报错中止）。
     """
     version = version or PANEL_VERSION
     try:
         _ensure_dir()
+        free = _free_bytes()
+        if not force and free is not None and free < BACKUP_MIN_FREE:
+            return False, "存储剩余 %d MB，低于 %d MB，跳过备份（清理日志或旧备份后再试）" % (free >> 20, BACKUP_MIN_FREE >> 20)
         name = _backup_name(version)
         path = os.path.join(BACKUP_DIR, name)
         # 同名极小概率冲突（同一秒两次），加后缀
@@ -8397,11 +8776,31 @@ def delete(name):
         return False, str(e)
 
 
-def cleanup(keep=KEEP_N, protect=None):
-    """只保留最近 keep 个，删除最旧的（protect 指定的文件不删）。"""
+def _free_bytes():
+    try:
+        st = os.statvfs(BACKUP_DIR)
+        return st.f_bavail * st.f_frsize
+    except (OSError, AttributeError):
+        return None
+
+
+def cleanup(keep=KEEP_N, protect=None, max_total=None):
+    """只保留最近 keep 个、合计不超过 max_total 字节（默认 BACKUP_MAX_TOTAL），删除最旧的。
+    protect 指定的文件和最新的一份始终保留（哪怕它一个就超过上限）。"""
+    max_total = BACKUP_MAX_TOTAL if max_total is None else max_total
     allb = list()
     items = [it for it in allb if it["name"] != protect]
-    for it in items[keep - (len(allb) - len(items)):]:
+    drop = items[keep - (len(allb) - len(items)):]
+    kept = [it for it in allb if it not in drop]
+    total = sum(it["size"] for it in kept)
+    for it in reversed(kept):  # 从最旧的删起
+        if total <= max_total:
+            break
+        if it["name"] == protect or it is allb[0]:
+            continue
+        drop.append(it)
+        total -= it["size"]
+    for it in drop:
         try:
             os.unlink(os.path.join(BACKUP_DIR, it["name"]))
         except OSError:
@@ -8450,7 +8849,7 @@ def restore(name, check_data=None, apply_data=None):
                     except ValueError as e:
                         return False, "备份里的设置无效，未恢复（当前设置未改动）：%s" % e
                 # 防呆：先备份当前。已有 10 个备份时新备份会挤掉最旧的一个——恰好是要恢复的这个时以前会把它删掉
-                ok, cur = create(keep=name)
+                ok, cur = create(keep=name, force=True)
                 if not ok:
                     return False, "备份当前版本失败，中止恢复：%s" % cur
                 # 搬文件
@@ -11027,7 +11426,7 @@ def check_nodes():
         return
     if not isinstance(res, dict):
         return
-    members = manual_nodes(pg)  # 手动选择里的策略组（v9.2.6 起）不算节点
+    members = manual_nodes(pg)  # 手动选择里的策略组（v9.2.8 起）不算节点
     keep = set(members)
     all_down = not any(v for k, v in res.items() if (not keep or k in keep) and isinstance(v, int) and v > 0)
     st = load_notified()
@@ -11900,9 +12299,11 @@ _SRC['shunt.failover'] = '''"""主备故障转移（v9.2.0）：故障转移组�
   （interrupt_exist_connections: false），之后的新连接走新成员。
   探测按顺序、找到第一个通的就停：主用正常时每轮只测主用一个，开销和 urltest 差不多。全部不通时保持当前选择。
 """
-import json, threading, time, urllib.parse
+import json, os, threading, time, urllib.parse
+from collections import deque
 
 from .errlog import log_err
+from .base import PANEL_DIR
 
 MIN_IV = 30
 _FO_STATE = {}  # 组名 → {"t": 上次检查, "now": 当前选中, "alive": 选中的成员, "tested": {成员: 毫秒 / 0}, "switched": 时间}
@@ -11969,7 +12370,9 @@ def check_group(name, members, url):
         code, _ = core("PUT", f"/proxies/{urllib.parse.quote(name, safe='')}", {"name": pick}, timeout=5)
         switched = code < 300
         if switched:
-            print(time.strftime("%F %T"), f"[failover] {name}：{now} → {pick}" + ("（主用恢复，切回）" if members and pick == members[0] else "（前面的成员不通）"), flush=True)
+            why = "主用恢复，切回" if members and pick == members[0] else "前面的成员不通"
+            print(time.strftime("%F %T"), f"[failover] {name}：{now} → {pick}（{why}）", flush=True)
+            fo_record("switch", group=name, src=now, dst=pick, why="主备优先（面板切换）：" + why)
             now = pick
     with _FO_LOCK:
         st = _FO_STATE.setdefault(name, {})
@@ -12007,6 +12410,10 @@ def fo_loop():
             tick()
         except Exception as e:
             log_err("故障转移组", e)
+        try:
+            fo_watch_tick()
+        except Exception as e:
+            log_err("故障切换记录", e)
         time.sleep(10)
 
 
@@ -12038,6 +12445,173 @@ def fo_api_post(b):
         sw, pick = check_group(name, members, url)
         res[name] = {"switched": sw, "now": pick}
     return 200, {"results": res, "message": "已检查 " + "、".join(res)}
+
+
+# ---------------------------------------------------------------- v9.2.5：节点连续失败与切换记录
+# 只记录、不切换：mihomo 的 fallback / url-test 组、sing-box 的 urltest 组由内核自己切，sing-box 的「主备优先」组由上面的 check_group 切。
+# 这里每 FO_WATCH_IV 秒读一次 /proxies：组的当前选中（now）变了记一条「切换」；节点最近一次测速（history 最后一条）连续失败
+# FO_FAIL_N 次记一条「连续失败」，之后恢复记一条「恢复」。最近 FO_EV_MAX（v9.2.7 起 5）条存在 failover_events.json（面板重启后照常显示）。
+FO_EV_FILE = os.path.join(PANEL_DIR, "failover_events.json")
+FO_EV_MAX = 5  # v9.2.7：只保留最新 5 条（以前 50 条）；新事件写入时挤掉更早的，读到超过 5 条的旧文件时裁剪并写回
+FO_FAIL_N = 3
+FO_WATCH_IV = 30
+FO_AUTO_TYPES = ("Fallback", "URLTest")  # clash API 里的组类型（mihomo 与 sing-box 一样）；Selector 是用户手动选的，不算故障切换
+_FO_EV = {"q": None}
+_FO_EV_LOCK = threading.Lock()
+_FO_WATCH = {"now": {}, "seen": {}, "fail": {}, "t": 0.0}  # 组 → 当前选中；节点 → 最后一条测速的时间；节点 → 连续失败次数
+
+
+def _fo_events():
+    """事件队列（第一次用时从文件读；调用方持有 _FO_EV_LOCK）"""
+    if _FO_EV["q"] is None:
+        from .data import read_json, write_json
+        raw = read_json(FO_EV_FILE, [])
+        good = [e for e in raw if isinstance(e, dict)] if isinstance(raw, list) else []
+        _FO_EV["q"] = deque(good[:FO_EV_MAX], maxlen=FO_EV_MAX)  # 文件里新的在前：只留最前面 FO_EV_MAX 条
+        if isinstance(raw, list) and len(raw) > FO_EV_MAX:
+            # 9.2.5 / 9.2.6 预览存了最多 50 条：读到时裁剪并写回，文件里也只剩最新 FO_EV_MAX 条
+            try:
+                write_json(FO_EV_FILE, list(_FO_EV["q"]))
+            except OSError as e:
+                log_err("故障切换记录", e)
+    return _FO_EV["q"]
+
+
+def fo_record(kind, **kw):
+    """记一条事件：kind = switch / fail / recover；新的在前"""
+    from .data import write_json
+    ev = {"t": int(time.time()), "kind": kind}
+    ev.update({k: str(v)[:120] if isinstance(v, str) else v for k, v in kw.items()})
+    with _FO_EV_LOCK:
+        q = _fo_events()
+        q.appendleft(ev)
+        snap = list(q)
+        try:
+            write_json(FO_EV_FILE, snap)
+        except OSError as e:
+            log_err("故障切换记录", e)
+    return ev
+
+
+def fo_events(limit=FO_EV_MAX):
+    with _FO_EV_LOCK:
+        return list(_fo_events())[:max(0, int(limit))]
+
+
+def fo_clear():
+    from .data import write_json
+    with _FO_EV_LOCK:
+        _fo_events().clear()
+        try:
+            write_json(FO_EV_FILE, [])
+        except OSError as e:
+            log_err("故障切换记录", e)
+
+
+def _fo_last(p):
+    """节点最近一次测速 → (时间串, 延迟)；没有记录返回 (None, None)"""
+    h = p.get("history") if isinstance(p, dict) else None
+    if not isinstance(h, list) or not h or not isinstance(h[-1], dict):
+        return None, None
+    try:
+        return str(h[-1].get("time") or ""), int(h[-1].get("delay") or 0)
+    except (TypeError, ValueError):
+        return str(h[-1].get("time") or ""), 0
+
+
+def fo_watch(px, guess_reset=True):
+    """比较一份 /proxies 与上一份，记下切换 / 连续失败 / 恢复。返回本轮新记的事件。px 为 None（内核没运行）时不改状态。
+    guess_reset=False（sing-box，v9.2.9）：不按「大部分节点没了测速记录」猜内核重启——sing-box 测速失败本来就删记录，
+    节点不多且全部不通时以前被当成重启、一条失败都不记；sing-box 的重启 / 重载由 fo_watch_tick 按进程号和重载标记判断"""
+    if not isinstance(px, dict):
+        return []
+    st, out = _FO_WATCH, []
+    first = not st["now"] and not st["seen"]
+    if not first and guess_reset and fo_reset_like(px, st["seen"]):
+        # 内核重启 / 热重载（mihomo PUT /configs 会重建全部节点）后测速记录全部清空、组回到默认选中：
+        # 以前有记录的节点大多变成没记录，按「重新开始」处理，不把每个节点都记成失败、也不把组的复位记成切换
+        first = True
+    now_map, seen, fail = {}, {}, {}
+    for name, p in px.items():
+        if not isinstance(p, dict):
+            continue
+        t = p.get("type")
+        if t in FO_AUTO_TYPES:
+            cur = str(p.get("now") or "")
+            now_map[name] = cur
+            old = st["now"].get(name)
+            if old and cur and old != cur and not first:
+                ot, od = _fo_last(px.get(old) or {})
+                why = ("原节点不通" if od == 0 and ot is not None else
+                       "按顺序取第一个可用的节点" if t == "Fallback" else "自动测速选了延迟更低的节点")
+                out.append(fo_record("switch", group=name, src=old, dst=cur, why=why))
+            continue
+        if isinstance(p.get("all"), list):  # 其他策略组
+            continue
+        tm, dl = _fo_last(p)
+        prev_t, cnt = st["seen"].get(name), st["fail"].get(name, 0)
+        if tm is None:
+            # sing-box 测速失败时直接删掉这个节点的 history：以前有过记录、现在没有，每轮按失败一次计（从没测过的节点不算）
+            if prev_t is not None and not first:
+                cnt += 1
+                seen[name] = ""
+            fail[name] = cnt
+        else:
+            seen[name] = tm
+            if tm != prev_t and not first:
+                cnt = cnt + 1 if dl == 0 else 0
+                if dl > 0 and st["fail"].get(name, 0) >= FO_FAIL_N:
+                    out.append(fo_record("recover", node=name, delay=dl))
+            elif first:
+                cnt = 1 if dl == 0 else 0
+            fail[name] = cnt
+        if cnt == FO_FAIL_N and st["fail"].get(name, 0) < FO_FAIL_N:
+            out.append(fo_record("fail", node=name, count=cnt))
+    # 每轮按当前 /proxies 重建三张表：删掉的节点 / 组不会一直留在内存里
+    st.update(now=now_map, seen=seen, fail={k: v for k, v in fail.items() if v}, t=time.time())
+    return out
+
+
+def fo_reset_like(px, seen):
+    """这份 /proxies 像不像内核刚重启：以前有过测速记录的节点里，至少 3 个且 80% 以上现在没有记录"""
+    had = [n for n, t in seen.items() if t]
+    if len(had) < 3:
+        return False
+    gone = sum(1 for n in had if not ((px.get(n) or {}).get("history") if isinstance(px.get(n), dict) else None))
+    return gone >= 0.8 * len(had)
+
+
+def fo_watch_tick(force=False):
+    """fo_loop 每 10 秒调一次，实际每 FO_WATCH_IV 秒读一次 /proxies；全节点测速时跳过（大批测速结果不算故障）"""
+    from .base import mass_testing
+    from .corehttp import core_json
+    if not force and time.time() - _FO_WATCH["t"] < FO_WATCH_IV:
+        return []
+    if mass_testing():
+        return []
+    from .sb_config import core_pid
+    from .sb_common import SB_STATE, active_core
+    pid = core_pid()
+    sb = active_core() == "singbox"
+    rel = SB_STATE.get("reload_ok") if sb else None  # sing-box 热重载（SIGHUP）成功的标记：进程号不变，但测速记录全部清空
+    if pid != _FO_WATCH.get("pid") or rel != _FO_WATCH.get("reload"):  # 内核换了进程（重启 / 切换内核）或 sing-box 重载过：重新建基线
+        _FO_WATCH.update(now={}, seen={}, fail={}, pid=pid, reload=rel)
+    j = core_json("/proxies", timeout=5)
+    if j is None:
+        _FO_WATCH["t"] = time.time()
+        return []
+    return fo_watch(j.get("proxies"), guess_reset=not sb)
+
+
+def fo_events_api(q=None):
+    """GET /api/failover/events：最近的事件 + 哪些组由谁负责切换"""
+    from .data import load
+    from .sb_common import active_core
+    d = load()
+    core = active_core(d)
+    auto = [g.get("name") for g in d.get("custom_groups") or [] if isinstance(g, dict) and g.get("type") in ("fallback", "url-test")]
+    return 200, {"events": fo_events(), "core": core, "fail_n": FO_FAIL_N, "interval": FO_WATCH_IV, "max": FO_EV_MAX, "auto_groups": auto,
+                 "panel_groups": [n for n, *_ in plan(d)]}
 '''
 _SRC['shunt.gguard'] = '''"""Google 专用组（预览）：Google / YouTube / Gemini / Play 只走名字里不带中国 / 中转等字样的节点。
 
@@ -12078,7 +12652,7 @@ def orig_names(d):
                 return None
             out |= {str(p.get("name") or "") for p in c["nodes"]}
         else:
-            pn = provider_nodes()
+            pn = provider_nodes(d=d)  # 按正在生成的设置取（v9.2.32），不读磁盘上的 data.json
             if s["name"] not in pn:
                 return None
             out |= set(pn[s["name"]] or [])
@@ -12208,7 +12782,9 @@ from .corehttp import core, core_json
 from .sb_common import active_core
 from .sb_config import sb_fake_providers
 from .sysopt import proxy_opener
-from .nodeprobe import fill_group
+from .nodeprobe import fill_group, probe_nodes
+from .groups import gcfg
+from .lbsel import LB_PROBE_BUDGET, lb_tick
 from .notify import WD, check_nodes, core_alive, load_notified, notify, watchdog_tick
 # 核心只在内存里保存最近几次测速记录：重载配置、重启、切换内核后全部清空，订阅节点的记录又分散在
 # /proxies 与 /providers/proxies 两处，前端轮询时就会「一会有一会没有」。面板把每个节点最近一次的
@@ -12554,12 +13130,44 @@ def check_subs():
         write_json(NOTIFY_FILE, st)
 
 
+def lb_samples():
+    """面板缓存的各节点最近一次测速 {节点: (延迟, 面板记下它的时间)}，延迟 0 = 超时（负载均衡低延迟筛选用）"""
+    with _DELAY_LOCK:
+        data = DELAYS["data"] if DELAYS["data"] is not None else (read_json(DELAY_FILE, {}) or {})
+        return {n: (v["d"], int(v.get("at") or 0)) for n, v in data.items()
+                if isinstance(v, dict) and isinstance(v.get("d"), int) and not isinstance(v.get("d"), bool)}
+
+
+def lb_check():
+    """负载均衡低延迟筛选的定时评估（v9.2.18）：先从核心取最新测速，8 分钟内没测过的候选节点补测一次，
+    再按迟滞规则更新 lbsel.json。成员有调整时紧接着的 refresh_regions 发现配置变了、重载一次"""
+    if not core_alive():
+        return {}
+
+    def samples():
+        proxies_merged()
+        return lb_samples()
+    ch = lb_tick(gcfg(load()), samples, lambda names: probe_nodes(names, LB_PROBE_BUDGET))
+    for g, (added, removed) in ch.items():
+        print(time.strftime("%F %T"), f"[负载均衡] {g} 低延迟成员调整：加入 {len(added)} 个 {added[:5]}，移出 {len(removed)} 个 {removed[:5]}", flush=True)
+    return ch
+
+
+def regions_tick():
+    """看门狗每 10 分钟：负载均衡低延迟评估 → 地区分组 / 配置核对（有变化才重载）"""
+    try:
+        lb_check()
+    except Exception as e:
+        log_err("负载均衡低延迟筛选", e)
+    return refresh_regions()
+
+
 def monitor_loop():
     n = 0
     while True:
         time.sleep(WD_INTERVAL)
         n += 1
-        for fn, every in ((watchdog_tick, 1), (check_nodes, 20), (check_subs, 120), (refresh_regions, 20)):
+        for fn, every in ((watchdog_tick, 1), (check_nodes, 20), (check_subs, 120), (regions_tick, 20)):
             if n % every == 0 or (fn is check_subs and n == 2):
                 try:
                     if fn is watchdog_tick or WD["status"] in ("ok", "off"):
@@ -15291,7 +15899,7 @@ def mh_update_subs(names):
 
 
 # ---------- 订阅更新：「定时更新订阅」（每天定点）与「订阅自动更新」（按间隔）共用一个任务 ----------
-# v9.2.4 及以前两套调度各管各的：sing-box 下同一轮里自动更新先下载 + 重载一次，紧接着定时任务再下载 + 重载一次；
+# v9.2.5 及以前两套调度各管各的：sing-box 下同一轮里自动更新先下载 + 重载一次，紧接着定时任务再下载 + 重载一次；
 # 自动更新不加锁，与手动「立即执行」/ 订阅页「更新」能同时拉同一个订阅、同时重载；自动更新失败不重试、不恢复选择组。
 # 现在：一把锁（SUB_LOCK）串行，同一轮的来源合并成一次下载、一次 refresh_regions（最多一次重载），
 # 30 分钟内刚成功更新过的订阅定时任务不再重复拉取；锁被占时定时 / 自动更新留在待办里下一轮再试，不丢弃
@@ -15536,7 +16144,7 @@ def run_task(name):
                 res = json.loads(r2) if c2 == 200 else {}
             except Exception:
                 res = {}
-            members = manual_nodes(pg)  # 手动选择里的策略组（v9.2.6 起）不算节点
+            members = manual_nodes(pg)  # 手动选择里的策略组（v9.2.8 起）不算节点
             keep = set(members)
             res = {k: v for k, v in res.items() if (not keep or k in keep) and isinstance(v, int) and not isinstance(v, bool) and v > 0} if isinstance(res, dict) else {}
             if c2 == 200 and active_core() == "singbox":
@@ -17194,8 +17802,9 @@ def _sig(path):
         return None
 
 
-def _sub_nodes(s):
-    """一个订阅的节点（mihomo 格式的字典）：sing-box 下用面板缓存；否则解析 mihomo 下载的 ./providers/<名>.yaml"""
+def _sub_nodes(s, keep_sb=False):
+    """一个订阅的节点（mihomo 格式的字典）：sing-box 下用面板缓存；否则解析 mihomo 下载的 ./providers/<名>.yaml。
+    keep_sb：保留 sing-box JSON 订阅的原样出站（_sb，分享不了，但性能体检要看它的加密方式）"""
     from .groups import sub_cache_path, sub_removed
     gone = set(sub_removed(s))
     paths = [sub_cache_path(s["name"]), os.path.join(CONF_DIR, "providers", safe(s["name"]) + ".yaml")]
@@ -17222,10 +17831,15 @@ def _sub_nodes(s):
         # v9.2.4：sing-box JSON 订阅的节点只有原样的 sing-box 出站（_sb），没有 server / port，类型名也是 sing-box 的
         # （shadowsocks、socks…）：以前照样列为可选节点，选了以后 base64 分享里没有它，Clash 配置里写成 type: shadowsocks，
         # 客户端报 unsupport proxy type 整份加载失败。这类节点分享不了，不再列出
-        nodes = [p for p in nodes if isinstance(p, dict) and not p.get("_sb")]
+        nodes = [p for p in nodes if isinstance(p, dict) and (keep_sb or not p.get("_sb"))]
         if nodes:
             return [p for p in nodes if str(p.get("name") or "") not in gone]
     return []
+
+
+def share_nodes_raw(s):
+    """一个订阅的全部节点（含 sing-box 原样出站），只读：调用方不要修改返回的字典（与分享列表共用缓存）"""
+    return _sub_nodes(s, keep_sb=True)
 
 
 def sub_proxies(d):
@@ -17574,6 +18188,405 @@ def share_api_post(b):
     except LookupError as e:
         return 404, {"message": str(e)}
     return 200, {"message": res.get("msg", ""), "shares": share_view(load())}
+'''
+_SRC['shunt.perf'] = '''# SPDX-License-Identifier: GPL-3.0-or-later
+"""板子性能体检（v9.2.5）：测速时看内核进程 CPU、CPU 核数与 AES 硬件加速、主网口协商速率，判断瓶颈在 CPU、网口还是节点；
+无 AES 加速时列出用 AES 类加密的节点；TUN 协议栈手动对比的引导；按设备汇总当前连接的流量与所用节点。
+
+- 全部只读：不改任何设置、不切节点、不重启内核。
+- /proc、/sys 读不到（非 Linux、容器限制、内核没运行）时对应项返回 None / 「未知」，接口照常 200，不让面板报错。
+- 采样：两次读 /proc/<pid>/stat、/proc/stat、网口计数器，间隔 PF_GAP 秒；PF_TTL 秒内的并发请求共用同一份结果
+  （测速时前端每 1.5 秒轮询，多个浏览器同时打开也只采样一次）。
+- 模块里的顶层名字都带 pf_ 前缀（server.py 把所有模块摊平到一个命名空间）。
+"""
+import os, re, sys, threading, time
+
+from . import sysopt as _so
+
+PF_GAP = 0.5
+PF_TTL = 1.0
+PF_LOCK = threading.Lock()
+PF_LAST = {"t": 0.0, "v": None}
+PF_AES_RX = re.compile(r"aes", re.I)
+
+
+def pf_read(path):
+    """读小文件；读不到返回 None（rfile 读不到返回空串，与「文件为空」分不清）"""
+    try:
+        with open(path) as f:
+            return f.read()
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+
+
+def pf_cpuinfo(text=None):
+    """CPU 型号、核数、有没有 AES 硬件加速。aes：True / False / None（读不到 /proc/cpuinfo，或其中没有 flags / Features 行）"""
+    if text is None:
+        text = pf_read(os.path.join(_so.PROC, "cpuinfo"))
+    try:
+        cores = len(_so.cpu_list())
+    except Exception:
+        cores = os.cpu_count() or 1
+    model, feats, seen = "", set(), False
+    for ln in (text or "").splitlines():
+        k, _, v = ln.partition(":")
+        k = k.strip().lower()
+        if k in ("flags", "features"):  # x86：flags；ARM（32 / 64 位）：Features
+            seen = True
+            feats.update(v.split())
+        elif not model and k in ("model name", "hardware", "model", "cpu model", "processor") and v.strip() and not v.strip().isdigit():
+            model = v.strip()
+    aes = ("aes" in feats) if seen else None
+    try:
+        arch = os.uname().machine
+    except AttributeError:
+        arch = sys.platform
+    return {"cores": max(1, cores), "aes": aes, "model": model[:80], "arch": arch}
+
+
+def pf_cpu_times(text=None):
+    """{"cpu": (忙, 总), "cpu0": …}：/proc/stat 的 jiffies。读不到返回 {}"""
+    if text is None:
+        text = pf_read(os.path.join(_so.PROC, "stat"))
+    out = {}
+    for ln in (text or "").splitlines():
+        if not ln.startswith("cpu"):
+            continue
+        f = ln.split()
+        try:
+            v = [int(x) for x in f[1:9]]  # user nice system idle iowait irq softirq steal（guest 已含在 user 里）
+        except ValueError:
+            continue
+        if len(v) < 4:
+            continue
+        idle = v[3] + (v[4] if len(v) > 4 else 0)
+        out[f[0]] = (sum(v) - idle, sum(v))
+    return out
+
+
+def pf_proc_ticks(pid):
+    """进程累计 CPU 时间（utime + stime，单位 jiffies）；进程不存在 / 读不到返回 None"""
+    if not pid:
+        return None
+    s = pf_read(os.path.join(_so.PROC, str(int(pid)), "stat"))
+    if not s or ")" not in s:
+        return None
+    f = s.rsplit(")", 1)[1].split()
+    try:
+        return int(f[11]) + int(f[12])
+    except (IndexError, ValueError):
+        return None
+
+
+def pf_iface():
+    """主网口：IPv4 默认路由走的网卡，没有时取第一块物理网卡；都没有返回空串"""
+    try:
+        r = _so.route_ifaces() or _so.net_ifaces()
+    except Exception:
+        r = []
+    return r[0] if r else ""
+
+
+def pf_link_speed(ifc):
+    """网口协商速率（Mbps）：/sys/class/net/<if>/speed。读不到 / -1（未连接、虚拟网卡、WiFi）返回 None"""
+    if not ifc or "/" in ifc:
+        return None
+    s = pf_read(os.path.join(_so.SYS_ROOT, "class", "net", ifc, "speed"))
+    try:
+        v = int((s or "").strip())
+    except ValueError:
+        return None
+    return v if v > 0 else None
+
+
+def pf_nic_bytes(ifc):
+    if not ifc or "/" in ifc:
+        return None
+    base = os.path.join(_so.SYS_ROOT, "class", "net", ifc, "statistics")
+    try:
+        return int(pf_read(os.path.join(base, "rx_bytes")) or ""), int(pf_read(os.path.join(base, "tx_bytes")) or "")
+    except ValueError:
+        return None
+
+
+def pf_core_pid():
+    try:
+        from .sb_config import core_pid
+        return core_pid()
+    except Exception:
+        return 0
+
+
+def pf_snap(pid, ifc):
+    return {"t": time.monotonic(), "proc": pf_proc_ticks(pid), "cpu": pf_cpu_times(), "nic": pf_nic_bytes(ifc)}
+
+
+def pf_delta(a, b, hz=None):
+    """两次采样 → 内核进程 CPU（% 单核）、整机 CPU 忙（%）、最忙的一个核（%）、网口收 / 发速率（Mbps）"""
+    dt = max(b["t"] - a["t"], 1e-3)
+    hz = hz or pf_clk_tck()
+    out = {"core_pct": None, "cpu_pct": None, "cpu_max": None, "rx_mbps": None, "tx_mbps": None}
+    if a["proc"] is not None and b["proc"] is not None and b["proc"] >= a["proc"]:
+        out["core_pct"] = round((b["proc"] - a["proc"]) / hz / dt * 100, 1)
+    per = []
+    for k, (busy1, tot1) in b["cpu"].items():
+        if k not in a["cpu"]:
+            continue
+        busy0, tot0 = a["cpu"][k]
+        dtot = tot1 - tot0
+        if dtot <= 0:
+            continue
+        pct = round(max(0, min(100, (busy1 - busy0) / dtot * 100)), 1)
+        if k == "cpu":
+            out["cpu_pct"] = pct
+        else:
+            per.append(pct)
+    if per:
+        out["cpu_max"] = max(per)
+    elif out["cpu_pct"] is not None:
+        out["cpu_max"] = out["cpu_pct"]
+    if a["nic"] and b["nic"]:
+        rx, tx = b["nic"][0] - a["nic"][0], b["nic"][1] - a["nic"][1]
+        if rx >= 0 and tx >= 0:  # 计数器回绕 / 网卡重建时跳过
+            out["rx_mbps"], out["tx_mbps"] = round(rx * 8 / dt / 1e6, 1), round(tx * 8 / dt / 1e6, 1)
+    return out
+
+
+def pf_clk_tck():
+    try:
+        return os.sysconf("SC_CLK_TCK") or 100
+    except (AttributeError, ValueError, OSError):
+        return 100
+
+
+def pf_judge(m, testing=False):
+    """瓶颈判断 → (代码, 说明)。代码：nic 网口封顶 / cpu CPU 打满 / cpu_one 单核打满 / node 节点或线路 / idle 没有负载 / unknown 读不到"""
+    cores = m.get("cores") or 1
+    link, peak = m.get("link_mbps"), max(m.get("rx_mbps") or 0, m.get("tx_mbps") or 0)
+    cpu, cmax, core = m.get("cpu_pct"), m.get("cpu_max"), m.get("core_pct")
+    if cpu is None and core is None and m.get("rx_mbps") is None:
+        return "unknown", "读不到 /proc 和网口计数器（非 Linux 或容器限制），无法判断"
+    aes_tip = "；这块板子没有 AES 硬件加速，节点改用 chacha20-poly1305 / Reality 能明显省 CPU" if m.get("aes") is False else ""
+    if link and peak >= link * 0.85:
+        return "nic", f"网口封顶：{m.get('iface') or '网口'} 协商速率 {link} Mbps，当前已跑到 {peak:g} Mbps。换千兆 / 2.5G 网口或网线（看是否协商成百兆）才能更快"
+    if (cpu is not None and cpu >= 90) or (core is not None and core >= 90 * cores):
+        return "cpu", f"CPU 打满：整机 {cpu if cpu is not None else '-'}%，内核进程 {core if core is not None else '-'}%（{cores} 核，满载 {100 * cores}%）" + aes_tip
+    if cores > 1 and cmax is not None and cmax >= 95:
+        return "cpu_one", f"单个核心打满（{cmax:g}%），其余核心有空闲：多为单条连接的加解密或网卡中断集中在一个核。可在 设置 → 系统优化 打开「多核网络分流（RPS）」" + aes_tip
+    if not testing and peak < 5:
+        return "idle", "当前没有明显流量：点上面的「测速」或在局域网设备上跑一次测速，测速过程中再看"
+    return "node", "CPU 和网口都没跑满：瓶颈在节点 / 线路（或测速源），换节点、换时段或用带宽择优比较"
+
+
+def pf_measure():
+    """采样一次（带 TTL 缓存与锁：并发请求不重复 sleep）"""
+    with PF_LOCK:
+        now = time.monotonic()
+        if PF_LAST["v"] is not None and now - PF_LAST["t"] < PF_TTL:
+            return dict(PF_LAST["v"])
+        pid, ifc = pf_core_pid(), pf_iface()
+        a = pf_snap(pid, ifc)
+        time.sleep(PF_GAP)
+        b = pf_snap(pid, ifc)
+        v = pf_delta(a, b)
+        v.update(pid=pid or 0, iface=ifc, link_mbps=pf_link_speed(ifc), running=bool(pid) and a["proc"] is not None)
+        PF_LAST.update(t=time.monotonic(), v=v)
+        return dict(v)
+
+
+def pf_speed_live():
+    """测速页正在测的实时速度（没在测返回 None）"""
+    try:
+        from . import speedtest
+        j = speedtest.JOB
+        if j.get("running"):
+            return {"kind": j.get("kind"), "phase": j.get("phase"), "mbps": j.get("mbps")}
+    except Exception:
+        pass
+    return None
+
+
+def pf_status():
+    """GET /api/perf：体检结果（读不到的项为 None）"""
+    info = pf_cpuinfo()
+    try:
+        m = pf_measure()
+    except Exception as e:  # 采样本身不该失败；万一失败也不让面板 500
+        from .errlog import log_err
+        log_err("性能体检", e)
+        m = {"core_pct": None, "cpu_pct": None, "cpu_max": None, "rx_mbps": None, "tx_mbps": None, "pid": 0, "iface": "",
+             "link_mbps": None, "running": False}
+    m.update(info)
+    live = pf_speed_live()
+    code, msg = pf_judge(m, testing=bool(live and live.get("phase") == "download"))
+    m.update(verdict=code, verdict_msg=msg, speed=live, linux=sys.platform.startswith("linux"))
+    return m
+
+
+# ---------------------------------------------------------------- 加密方式提示
+def pf_cipher_of(p):
+    """节点的加密方式（只看 Shadowsocks / VMess 显式写的；TLS / Reality / QUIC 类由 TLS 协商，Go 在没有 AES 加速时自己优先 ChaCha20）"""
+    if not isinstance(p, dict):
+        return ""
+    sb = p.get("_sb") if isinstance(p.get("_sb"), dict) else None
+    if sb:  # sing-box JSON 订阅的原样出站
+        t = sb.get("type")
+        c = sb.get("method") if t == "shadowsocks" else sb.get("security") if t == "vmess" else ""
+    else:
+        t = p.get("type")
+        c = p.get("cipher") if t in ("ss", "vmess") else ""
+    return str(c or "").strip().lower()
+
+
+def pf_is_aes(cipher):
+    return bool(cipher) and bool(PF_AES_RX.search(cipher))
+
+
+def pf_aes_nodes(d=None, limit=200):
+    """用 AES 类加密的节点：[{name, sub, cipher}]（手动节点 sub 为空）。读不到订阅缓存的订阅跳过"""
+    from .data import load
+    from .share import share_nodes_raw
+    d = d or load()
+    out = []
+    for n in d.get("nodes") or []:
+        p = n.get("proxy") if isinstance(n, dict) else None
+        c = pf_cipher_of(p)
+        if pf_is_aes(c):
+            out.append({"name": str(p.get("name") or ""), "sub": "", "cipher": c})
+    for s in d.get("subs") or []:
+        if not isinstance(s, dict) or not s.get("name"):
+            continue
+        try:
+            nodes = share_nodes_raw(s)
+        except Exception:
+            continue
+        for p in nodes:
+            c = pf_cipher_of(p)
+            if pf_is_aes(c):
+                out.append({"name": str(p.get("name") or (p.get("_sb") or {}).get("tag") or ""), "sub": s["name"], "cipher": c})
+    return out[:limit], len(out)
+
+
+def pf_cipher_status(d=None):
+    """GET /api/perf/cipher：有 AES 加速时不列（AES-GCM 本来就快）；aes 读不到时照常列出，由用户判断"""
+    info = pf_cpuinfo()
+    if info["aes"] is True:
+        return {"aes": True, "nodes": [], "total": 0, "message": "CPU 有 AES 硬件加速，AES-GCM 节点不用换"}
+    nodes, total = pf_aes_nodes(d)
+    tip = ("CPU 没有 AES 硬件加速：下面这些节点用 AES 加密，加解密全靠 CPU 软件计算，速度会被 CPU 卡住。"
+           "可以让机场 / 自建服务端换成 chacha20-ietf-poly1305（SS 2022 用 2022-blake3-chacha20-poly1305）或 VLESS Reality。只是提示，面板不会改节点"
+           if info["aes"] is False else "读不到 CPU 是否有 AES 加速（/proc/cpuinfo 不可读），下面是用 AES 加密的节点，供参考")
+    return {"aes": info["aes"], "nodes": nodes, "total": total, "message": tip if total else (
+        "没有发现用 AES 加密的 Shadowsocks / VMess 节点" if info["aes"] is False else tip)}
+
+
+# ---------------------------------------------------------------- TUN 协议栈对比（只读引导）
+def pf_ab_guide(d=None):
+    """当前内核可选的协议栈和按顺序手动对比的步骤。不自动切换：见 CHANGELOG v9.2.5 的说明"""
+    from .data import load
+    from .mihomo import mh_bin, mh_has_gvisor
+    from .sb_common import active_core
+    d = d or load()
+    core = active_core(d)
+    tun = d.get("tun") if isinstance(d.get("tun"), dict) else {}
+    cur = tun.get("stack") or "auto"
+    stacks = []
+    try:
+        if core == "singbox":
+            from .sb_config import sb_has_gvisor, sb_tun_native
+            if sb_tun_native():
+                stacks.append({"v": "auto", "label": "默认（sing-tun 自有栈）"})
+            stacks.append({"v": "system", "label": "system"})
+            if sb_has_gvisor():
+                stacks += [{"v": "mixed", "label": "mixed"}, {"v": "gvisor", "label": "gvisor"}]
+        else:
+            stacks.append({"v": "system", "label": "system（默认）"})
+            if mh_has_gvisor(mh_bin(core)):
+                stacks += [{"v": "mixed", "label": "mixed"}, {"v": "gvisor", "label": "gvisor"}]
+    except Exception:
+        stacks = stacks or [{"v": "system", "label": "system"}]
+    return {"core": core, "proxy_mode": d.get("proxy_mode"), "stack": cur, "auto_redirect": bool(tun.get("auto_redirect", True)),
+            "stacks": stacks}
+
+
+# ---------------------------------------------------------------- 按设备的实时流量
+PF_DEV_LOCK = threading.Lock()
+# 上一次的连接快照：ts 快照时间、c {连接 id: (上传, 下载)}（算速率用）、out 上次的汇总结果（同一份快照直接复用）
+PF_DEV_PREV = {"ts": 0.0, "c": {}, "out": None, "ok": False}
+PF_DEV_MAX = 200
+
+
+def pf_dev_aggregate(conns, prev, dt):
+    """连接列表 → 每个源 IP 的 {ip, conns, up, down, up_rate, down_rate, node, nodes}；同时返回本轮的 {id: (上传, 下载)}"""
+    devs, cur = {}, {}
+    for x in conns or []:
+        if not isinstance(x, dict):
+            continue
+        md = x.get("metadata") or {}
+        ip = str(md.get("sourceIP") or "") or "?"
+        try:
+            up, dn = int(x.get("upload") or 0), int(x.get("download") or 0)
+        except (TypeError, ValueError):
+            up = dn = 0
+        cid = x.get("id")
+        if cid is not None:
+            cur[cid] = (up, dn)
+        pu, pd = prev.get(cid, (up, dn)) if cid is not None else (up, dn)
+        ru, rd = max(0, up - pu), max(0, dn - pd)
+        ch = x.get("chains") or ["DIRECT"]
+        node = str(ch[0]) if isinstance(ch, list) and ch else "DIRECT"
+        e = devs.setdefault(ip, {"ip": ip, "conns": 0, "up": 0, "down": 0, "up_rate": 0.0, "down_rate": 0.0, "_n": {}})
+        e["conns"] += 1
+        e["up"] += up
+        e["down"] += dn
+        e["up_rate"] += ru / dt if dt else 0
+        e["down_rate"] += rd / dt if dt else 0
+        nb = e["_n"].setdefault(node, [0, 0])
+        nb[0] += 1
+        nb[1] += up + dn + (ru + rd) * 1000  # 正在跑流量的节点排前面
+    out = []
+    for e in devs.values():
+        ns = sorted(e.pop("_n").items(), key=lambda kv: (-kv[1][1], -kv[1][0], kv[0]))
+        e["node"] = ns[0][0] if ns else ""
+        e["nodes"] = [{"name": k, "conns": v[0]} for k, v in ns[:5]]
+        e["up_rate"], e["down_rate"] = int(e["up_rate"]), int(e["down_rate"])
+        out.append(e)
+    out.sort(key=lambda e: (-(e["down_rate"] + e["up_rate"]), -(e["down"] + e["up"]), e["ip"]))
+    return out, cur
+
+
+def pf_devtraffic():
+    """GET /api/devtraffic：按源 IP 汇总当前连接（与连接页共用 2 秒快照）。内核没运行时 running=False、devices=[]。
+    速率 = 两份快照之间的字节差 / 快照时间差：同一份快照（2 秒 TTL 内的重复请求、多个浏览器同时打开）直接复用上次结果，速率不会忽然归零"""
+    from . import core as pf_core_mod
+    c = pf_core_mod.conns_snapshot(timeout=5)
+    if not isinstance(c, dict):
+        with PF_DEV_LOCK:
+            PF_DEV_PREV.update(ts=0.0, c={}, out=None, ok=False)
+        return {"running": False, "devices": [], "total": 0, "rate_ok": False, "message": "内核没在运行或控制接口无响应"}
+    snap = pf_core_mod._CONN_SNAP.get("v")
+    ts = snap[0] if snap and snap[1] is c else time.time()
+    with PF_DEV_LOCK:
+        if PF_DEV_PREV["out"] is not None and PF_DEV_PREV["ts"] == ts:
+            devs, ok = PF_DEV_PREV["out"], PF_DEV_PREV["ok"]
+        else:
+            gap = ts - PF_DEV_PREV["ts"]
+            dt = gap if PF_DEV_PREV["ts"] and 0 < gap < 60 else 0
+            devs, cur = pf_dev_aggregate(c.get("connections") or [], PF_DEV_PREV["c"] if dt else {}, dt)
+            ok = bool(dt)
+            # 只保留本轮还在的连接：已关闭连接的记录随之丢弃，不会越积越多
+            PF_DEV_PREV.update(ts=ts, c=cur, out=devs, ok=ok)
+        devs = [dict(e) for e in devs]
+    total = len(devs)
+    devs = devs[:PF_DEV_MAX]
+    try:
+        from .devices import device_map
+        names = device_map([e["ip"] for e in devs if e["ip"] != "?"])
+    except Exception:
+        names = {}
+    for e in devs:
+        e["name"] = (names.get(e["ip"]) or {}).get("name", "")
+    return {"running": True, "devices": devs, "total": total, "rate_ok": ok}
 '''
 _SRC['shunt.entry'] = '''"""直连不进内核（入口旁路，v9.2.0，默认关）+ 关闭连接时清掉系统连接跟踪。
 
@@ -18624,7 +19637,8 @@ from .core import conns_snapshot, refresh_regions, reload_core
 from .sb_common import active_core
 from .sb_config import sb_is_fork
 from .core_update import LGBM_FILE, lgbm_fetch_reload
-from .latency import RETEST, proxies_merged, px_slim
+from .latency import RETEST, lb_samples, proxies_merged, px_slim
+from .lbsel import LB_CAP_RANGE, LB_KEEP_RANGE, LB_RATIO_RANGE, lb_reseed, lb_status
 from .stats import arp_table
 from .ruletest import is_ip
 from .live import LIVE, memory_once
@@ -18632,6 +19646,8 @@ from .lbtopo import lb_topo_now
 from .devices import device_map, read_leases
 from .update_guard import group_meta, rename_policy
 from .webapi_base import api_route, validate_groups, sb_group_view
+
+LB_KEYS = ("lb_low", "lb_ratio", "lb_cap", "lb_keep")
 
 
 class NodesAPI:
@@ -18655,11 +19671,13 @@ class NodesAPI:
         return self.send(200, {"cfg": gcfg(d), "region_groups": d["region_groups"], "custom": d["custom_groups"],
                                "regions": regions, "groups": gnames, "manual": names, "nodes": all_node_names(d),
                                "meta": meta, "core": active_core(d), "fork": sb and sb_is_fork(), "types": GROUP_TYPES, "strategies": LB_STRATEGIES,
-                               "region_names": [r[0] for r in REGIONS], "primary": PRIMARY_REGIONS, "selector": sel})
+                               "region_names": [r[0] for r in REGIONS], "primary": PRIMARY_REGIONS, "selector": sel,
+                               "lb": lb_status(gcfg(d))})
 
     def save_groups_cfg(self, b):
         gc = gcfg(load())
-        for k in ("lb", "rr", "extra", "other", "lazy", "lgbm"):
+        lb_old = [gc.get(k) for k in LB_KEYS]
+        for k in ("lb", "rr", "extra", "other", "lazy", "lgbm", "lb_low"):
             if k in b:
                 gc[k] = bool(b[k])
         try:
@@ -18669,6 +19687,21 @@ class NodesAPI:
                 gc["tolerance"] = int(b["tolerance"])
         except (TypeError, ValueError):
             return self.send(400, {"message": "测速间隔 / 容差必须是数字"})
+        try:  # v9.2.18 负载均衡低延迟筛选：倍数 / 绝对上限（0 = 不限）/ 至少保留
+            if "lb_ratio" in b:
+                gc["lb_ratio"] = round(float(b["lb_ratio"]), 2)
+            if "lb_cap" in b:
+                gc["lb_cap"] = int(b["lb_cap"])
+            if "lb_keep" in b:
+                gc["lb_keep"] = int(b["lb_keep"])
+        except (TypeError, ValueError, OverflowError):
+            return self.send(400, {"message": "低延迟筛选的倍数 / 上限 / 保留数必须是数字"})
+        if not LB_RATIO_RANGE[0] <= gc["lb_ratio"] <= LB_RATIO_RANGE[1]:
+            return self.send(400, {"message": f"低延迟倍数应在 {LB_RATIO_RANGE[0]}–{LB_RATIO_RANGE[1]} 之间"})
+        if not LB_CAP_RANGE[0] <= gc["lb_cap"] <= LB_CAP_RANGE[1]:
+            return self.send(400, {"message": f"延迟上限应在 {LB_CAP_RANGE[0]}–{LB_CAP_RANGE[1]} ms 之间（0 = 不限）"})
+        if not LB_KEEP_RANGE[0] <= gc["lb_keep"] <= LB_KEEP_RANGE[1]:
+            return self.send(400, {"message": f"至少保留的节点数应在 {LB_KEEP_RANGE[0]}–{LB_KEEP_RANGE[1]} 之间"})
         if not 30 <= gc["interval"] <= 86400:
             return self.send(400, {"message": "测速间隔应在 30–86400 秒之间"})
         if not 0 <= gc["tolerance"] <= 1000:
@@ -18689,6 +19722,8 @@ class NodesAPI:
         if errs:
             return self.send(400, {"message": "；".join(errs[:3])})
         prev = update(fn)
+        if [gc.get(k) for k in LB_KEYS] != lb_old:
+            lb_reseed(gc, lb_samples())  # 改了低延迟筛选：按当前测速立即重算成员，不等两轮评估
         ok, msg = reload_core(prev)
         if ok and gc["lgbm"] and active_core() == "smart" and not os.path.isfile(LGBM_FILE):
             threading.Thread(target=lgbm_fetch_reload, daemon=True).start()
@@ -19125,7 +20160,7 @@ from urllib.parse import parse_qs, quote
 from . import adblock
 from . import ruledup
 from .base import AB_DIR, AB_PRESETS, DNS_DEFAULT, DNS_LISTS, G_SEL, LOCK
-from .data import HISTORY_FILE, HISTORY_SKIP, load, migrate_names, read_json, save, update
+from .data import HISTORY_SKIP, history_list, load, migrate_names, save, update
 from .ruleutil import AB_SCOPES, complete_rule, norm_rule
 from .mihomo import bad_rule_policies, dns_cfg, rule_policy_names, rules_check, validate_dns
 from .core import reload_core
@@ -19264,7 +20299,7 @@ class RulesAPI:
 
     @api_route("/api/rules/check", "GET")
     def api_rules_check(self, m, p, b, q):
-        """v9.2.9：规则集预设、规则冲突 / 重复提示（只做能静态判断的同类型同值，不改用户选的目标）"""
+        """v9.2.11：规则集预设、规则冲突 / 重复提示（只做能静态判断的同类型同值，不改用户选的目标）"""
         return self.send(200, rules_check(load()))
 
     @api_route("/api/rules", "PUT")
@@ -19346,15 +20381,28 @@ class RulesAPI:
 
     @api_route("/api/history", "GET")
     def api_history_get(self, m, p, b, q):
-        h = read_json(HISTORY_FILE, [])
-        return self.send(200, [{"id": x["id"], "t": x["t"], "changed": x["changed"]} for x in h])
+        return self.send(200, [{"id": x["id"], "t": x.get("t") or 0, "changed": x.get("changed") or []} for x in history_list()])
 
     @api_route("/api/history", "POST")
     def api_history_post(self, m, p, b, q):
-        h = {x["id"]: x for x in read_json(HISTORY_FILE, [])}
+        h = {x["id"]: x for x in history_list()}
         snap = h.get(str(b.get("id") or ""))
         if not snap:
             return self.send(404, {"message": "快照不存在"})
+        return self._history_apply(snap)
+
+    @api_route("/api/history/undo", "POST")
+    def api_history_undo(self, m, p, b, q):
+        """v9.2.5 一键回到上一份：恢复最新的一份快照（= 最近一次修改之前的设置）。恢复本身也会把当前设置记成新快照，再点一次就是重做"""
+        h = history_list()
+        if not h:
+            return self.send(404, {"message": "还没有快照：修改过设置后才有可以回到的上一份"})
+        return self._history_apply(h[0])
+
+    def _history_apply(self, snap):
+
+        if not isinstance(snap.get("data"), dict):
+            return self.send(400, {"message": "快照内容损坏，无法恢复"})
 
         def apply_snap(d):
             d.update({k: v for k, v in snap["data"].items() if k not in HISTORY_SKIP})
@@ -19392,7 +20440,7 @@ import copy, os, re, ssl, threading, time
 from urllib.parse import parse_qs
 
 from .errlog import log_err
-from . import base, entry, failover, hotswitch, landing, share, stats, warp
+from . import base, entry, failover, hotswitch, landing, perf, share, stats, warp
 from . import gguard
 from .base import (
     CERT, DEFAULT_EXCLUDE, DNS_DEFAULT, KEY, LOCK, MIHOMO_BIN, PANEL_VERSION, PROXY_MODES, SMART_BIN, TUN_STACKS, UPD_STATE, upd_begin,
@@ -19405,7 +20453,7 @@ from .mihomo import dns_cfg, mh_bin, mh_has_gvisor, safe_dev
 from .core import reload_core
 from .corehttp import core
 from .sb_common import CORES, SB_STATE, active_core, core_conf_path
-from .sb_config import build_singbox, sb_has_gvisor, sb_is_fork, sb_tun_native, tun_stack_tip, sb_version
+from .sb_config import build_singbox, sb_has_gvisor, sb_is_fork, sb_multi_queue_ok, sb_tun_native, tun_stack_tip, sb_version
 from .sb_switch import core_switch_job
 from .panel_update import CHANNELS, self_rollback, self_update
 from .core_update import (
@@ -19427,6 +20475,17 @@ from .webapi_base import (
     _SVC_LOCK, SVC_JOB, SVC_NAMES, tp_apply, _svc_job, _svc_status, api_route, mask_secret, unmask, state_subs, config_view, ad_today,
     state_groups, state_nodes, rs_caches_sync, rs_drop_removed, sub_caches_sync, sub_refetch, RESTORE_KEYS, renames_note, probe_data
 )
+
+
+def _tun_mq_state(d):
+    """v9.2.5 TUN 多队列开关能不能用：只在 sing-box 下显示；不能用时给出原因（单核、非 Linux、内核 < 1.15）"""
+    if active_core(d) != "singbox":
+        return {"ok": False, "why": "mihomo 没有这个选项", "show": False}
+    try:
+        ok, why = sb_multi_queue_ok()
+    except Exception as e:
+        ok, why = False, str(e)[:80]
+    return {"ok": ok, "why": why, "show": True}
 
 
 def _wd_paused():
@@ -19461,7 +20520,7 @@ class SysAPI:
         def fn(d):
             d["proxy_mode"], d["tproxy"] = mode, mode == "tproxy"
             t = d["tun"]
-            for k in ("stack", "auto_redirect", "strict_route", "quic_block", "mss_clamp"):
+            for k in ("stack", "auto_redirect", "strict_route", "quic_block", "mss_clamp", "multi_queue"):
                 if k in tun_in:
                     t[k] = tun_in[k] if k == "stack" else bool(tun_in[k])
             if "device" in tun_in:
@@ -19509,6 +20568,7 @@ class SysAPI:
                "panel_version": PANEL_VERSION, "update_channel": "preview" if d.get("update_channel") == "preview" else "stable", "core": active_core(d), "sb_fork": sb_is_fork(),
                "tun_gvisor": sb_has_gvisor() if active_core(d) == "singbox" else mh_has_gvisor(mh_bin(active_core(d))),
                "tun_native": active_core(d) == "singbox" and sb_tun_native(),
+               "tun_mq": _tun_mq_state(d),
                "wd": {"status": WD["status"], "last_check": WD["last_check"], "events": list(WD["events"]),
                       "counts": wd_counts(), "max": WD_EVENTS_MAX,
                       # now / interval：前端据此判断「上次检查」是否过久（看门狗线程停了），不依赖浏览器时钟
@@ -19790,6 +20850,33 @@ class SysAPI:
     @api_route("/api/failover", "POST")
     def api_failover_post(self, m, p, b, q):
         return self.send(*failover.fo_api_post(b if isinstance(b, dict) else {}))
+
+    @api_route("/api/failover/events", "GET")
+    def api_failover_events(self, m, p, b, q):
+        """v9.2.5：节点连续失败 / 故障切换记录（只记录，切换仍由内核 fallback / url-test 组与「主备优先」负责）"""
+        return self.send(*failover.fo_events_api())
+
+    @api_route("/api/failover/events", "DELETE")
+    def api_failover_events_clear(self, m, p, b, q):
+        failover.fo_clear()
+        return self.send(200, {"message": "已清空故障切换记录"})
+
+    # ---- v9.2.5：板子性能体检 / 加密方式提示 / 协议栈对比引导 / 按设备实时流量（全部只读）
+    @api_route("/api/perf", "GET")
+    def api_perf_get(self, m, p, b, q):
+        return self.send(200, perf.pf_status())
+
+    @api_route("/api/perf/cipher", "GET")
+    def api_perf_cipher(self, m, p, b, q):
+        return self.send(200, perf.pf_cipher_status())
+
+    @api_route("/api/perf/ab", "GET")
+    def api_perf_ab(self, m, p, b, q):
+        return self.send(200, perf.pf_ab_guide())
+
+    @api_route("/api/devtraffic", "GET")
+    def api_devtraffic_get(self, m, p, b, q):
+        return self.send(200, perf.pf_devtraffic())
 
     @api_route("/api/switch", "GET")
     def api_switch_get(self, m, p, b, q):
@@ -20588,7 +21675,7 @@ class H(NodesAPI, SubsAPI, RulesAPI, SysAPI, BaseHTTPRequestHandler):
             if sub == "/upgrade":
                 return self.send(400, {"message": "请在 设置 → 核心 → 内核更新 里更新 sing-box"})
         if p.startswith("/api/core/providers/rules/") and m == "PUT":
-            # v9.2.11：同地址被合并的规则集（配置里没有它的 rule-provider）更新实际生效的那个；以前 mihomo 回 404 resource not found
+            # v9.2.12：同地址被合并的规则集（配置里没有它的 rule-provider）更新实际生效的那个；以前 mihomo 回 404 resource not found
             nm = unquote(p[len("/api/core/providers/rules/"):])
             d0 = load()
             real = ruledup.rs_alias(d0, dns_cfg(d0)).get(nm)

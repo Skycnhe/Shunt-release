@@ -1,6 +1,6 @@
 <p align="center"><img src="icon.svg" width="96" alt="Shunt"></p>
 
-<h1 align="center">Shunt 分流</h1>
+<h1 align="center">Shunt 分流 · shunt-preview</h1>
 
 <p align="center">Alpine 旁路由一键透明代理 + Web 管理面板，支持 mihomo / mihomo Smart / sing-box（官方与 reF1nd / MiChongs 魔改版）内核</p>
 
@@ -9,6 +9,8 @@
 Shunt 装在 **Alpine Linux 旁路由**（软路由、PVE / ESXi 虚拟机、LXC 容器、旧电脑、ARM 小板子都行）上。局域网设备把 **网关和 DNS** 指向旁路由即可分流：国内直连、国外走代理，手机、电视、游戏机不用逐台装客户端。订阅、节点、策略组、规则、DNS、内核和面板更新都在网页里完成。
 
 > Shunt 只负责分流和管理，**不提供节点**。第一次用请准备好自己的订阅链接或节点链接。
+
+> ⚠️ 这是**预览分支** `shunt-preview`（v9.2.7）：放最新测试版本，可能有问题。日常使用建议装正式分支 [`shunt`](https://github.com/Skycnhe/Shunt-release/tree/shunt)（v9.2.5）。
 
 ![概览](docs/img/hero-overview.webp)
 
@@ -19,7 +21,7 @@ Shunt 装在 **Alpine Linux 旁路由**（软路由、PVE / ESXi 虚拟机、LXC
 | 正式版 | **v9.2.5** | [`shunt`](https://github.com/Skycnhe/Shunt-release/tree/shunt)（默认） | 稳定版，有 Docker 镜像和离线包 |
 | 预览版 | **v9.2.7** | [`shunt-preview`](https://github.com/Skycnhe/Shunt-release/tree/shunt-preview) | 最新改动，版本号形如 `9.2.7-preview.N+提交号`；无 Docker / 离线包 |
 
-- 本页是 **`shunt`** 分支的说明，本分支的改动见 [CHANGELOG.md](CHANGELOG.md)。
+- 本页是 **`shunt-preview`** 分支的说明，本分支的改动见 [CHANGELOG.md](CHANGELOG.md)。
 - 两个通道在面板「设置 → 备份与更新 → 面板更新」里随时切换，订阅和设置保留。
 - 预览版比正式版多：🩺 板子性能体检、AES 加密提示、🧪 TUN 协议栈对比（手动）、📱 设备实时流量、🔁 故障切换记录（只保留最新 5 条）、配置快照「↩ 回到上一份」、sing-box TUN 多队列 multi_queue、mihomo TUN「默认」改用 system。
 - 另有只用 sing-box 的 [`shunt-singbox`](https://github.com/Skycnhe/Shunt-release/tree/shunt-singbox) / [`shunt-singbox-preview`](https://github.com/Skycnhe/Shunt-release/tree/shunt-singbox-preview) 分支，说明见各自分支。
