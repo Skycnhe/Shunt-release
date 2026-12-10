@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.47-preview.1075+000f138"
+PANEL_VERSION = "9.2.47-preview.1076+5f2d7ee"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -393,7 +393,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.47-preview.1075+000f138"
+PANEL_VERSION = "9.2.47-preview.1076+5f2d7ee"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -11538,6 +11538,23 @@ def agh_status():
     elif on and inst:
         out["log"] = agh_log_tail(8)
     return out
+
+
+def agh_fix_test(raw):
+    """AdGuard Home「测试上游」用 A 查询保留域名 test.，要求返回空答案；核心开着 Fake-IP，任何域名都给一个 198.18.x.x，
+    它就报「wrong response / 通过语法检查但测试失败」。这只说明核心在用 Fake-IP，连接是通的：把核心 DNS 的这一条改成 OK。
+    其他上游、其他错误（连不上、超时）原样返回"""
+    try:
+        obj = json.loads(raw)
+    except Exception:
+        return raw
+    if not isinstance(obj, dict):
+        return raw
+    hit = False
+    for k, v in obj.items():
+        if AGH_UPSTREAM in k and isinstance(v, str) and "wrong response" in v:
+            obj[k], hit = "OK", True
+    return json.dumps(obj).encode() if hit else raw
 '''
 _SRC['shunt.notify'] = '''"""Telegram 通知"""
 import json, os, signal, socket, threading, time, urllib.request, urllib.error
@@ -16905,6 +16922,17 @@ def _scrub(s):
     return s
 
 
+def self_ips():
+    """旁路由本机的全部地址（含 127.0.0.1 / ::1）"""
+    out = {"127.0.0.1", "::1"}
+    try:
+        _, txt = sh("ip -o addr show 2>/dev/null", timeout=5)
+        out.update(m.group(1) for m in re.finditer(r"\\binet6?\\s+([0-9a-fA-F.:]+)/", txt or ""))
+    except Exception:
+        pass
+    return out
+
+
 def dns_bypass_devices(conns=None):
     """检测 DNS 绕过面板的设备。
 
@@ -16919,13 +16947,14 @@ def dns_bypass_devices(conns=None):
         conns = conns_snapshot(timeout=5)
     if not conns:
         return {}
+    own = self_ips()
     devs = {}
     for x in conns.get("connections") or []:
         md = x.get("metadata") or {}
         sniff = (md.get("sniffHost") or "").strip().lower()
         dip = (md.get("destinationIP") or "").strip()
         sip = (md.get("sourceIP") or "").strip()
-        if not sniff or not dip or not sip:
+        if not sniff or not dip or not sip or sip in own:  # 旁路由自己（面板 / AdGuard Home 下载列表等）不走局域网 DNS，不算设备绕过
             continue
         try:
             ip = ipaddress.ip_address(dip)
@@ -22124,11 +22153,16 @@ class H(NodesAPI, SubsAPI, RulesAPI, SysAPI, BaseHTTPRequestHandler):
             hd["Origin"] = f"http://127.0.0.1:{aghome.AGH_WEB_PORT}"  # 它会核对 Origin 与 Host 是否一致
         if "Referer" in hd:
             hd.pop("Referer")
+        fix_test = u.path.rstrip("/") == "/agh/control/test_upstream_dns"
+        if fix_test:  # 要改写它的结果：不要压缩
+            hd = {k: v for k, v in hd.items() if k.lower() != "accept-encoding"}
         try:
             conn = http.client.HTTPConnection("127.0.0.1", aghome.AGH_WEB_PORT, timeout=60)
             conn.request(m, path, body=self._raw if self._raw or m not in ("GET", "HEAD") else None, headers=hd)
             r = conn.getresponse()
             body = r.read(64 << 20) if m != "HEAD" else b""
+            if fix_test and r.status == 200 and body:
+                body = aghome.agh_fix_test(body)
         except Exception as e:
             return self.send(502, {"message": f"连不上 AdGuard Home：{e}"})
         finally:
