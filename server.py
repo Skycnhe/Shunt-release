@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.40"
+PANEL_VERSION = "9.2.42"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -390,7 +390,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.40"
+PANEL_VERSION = "9.2.42"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -19379,7 +19379,7 @@ from . import base, entry, failover, hotswitch, landing, share, stats, warp
 from . import gguard
 from .base import (
     CERT, DEFAULT_EXCLUDE, DNS_DEFAULT, KEY, LOCK, MIHOMO_BIN, PANEL_VERSION, PROXY_MODES, SMART_BIN, TUN_STACKS, UPD_STATE, upd_begin,
-    upd_busy_msg, WD_INTERVAL
+    upd_busy_msg, WD_HOLD, WD_INTERVAL
 )
 from .data import config_version, load, migrate_names, normalize, save, update
 from .links import q1
@@ -19410,6 +19410,15 @@ from .webapi_base import (
     _SVC_LOCK, SVC_JOB, SVC_NAMES, tp_apply, _svc_job, _svc_status, api_route, mask_secret, unmask, state_subs, config_view, ad_today,
     state_groups, state_nodes, rs_caches_sync, rs_drop_removed, sub_caches_sync, sub_refetch, RESTORE_KEYS, renames_note, probe_data
 )
+
+
+def _wd_paused():
+    """看门狗这会儿为什么不检查（内核更新中 / 面板正在重启或重载核心）：前端据此不把「很久没检查」标红"""
+    if CORE_UPD["busy"]:
+        return "内核更新中"
+    if time.time() < WD_HOLD["until"]:
+        return WD_HOLD["why"] or "核心重启 / 重载中"
+    return ""
 
 
 class SysAPI:
@@ -19486,7 +19495,7 @@ class SysAPI:
                "wd": {"status": WD["status"], "last_check": WD["last_check"], "events": list(WD["events"]),
                       "counts": wd_counts(), "max": WD_EVENTS_MAX,
                       # now / interval：前端据此判断「上次检查」是否过久（看门狗线程停了），不依赖浏览器时钟
-                      "now": int(time.time()), "interval": WD_INTERVAL}}
+                      "now": int(time.time()), "interval": WD_INTERVAL, "paused": _wd_paused()}}
         for k in ("mode", "subs", "rules", "rulesets", "bypass", "tests", "sub_interval", "ipv6", "https", "watchdog", "tg_token",
                   "tg_chat", "proxy_mode", "tun", "log_limit", "schedule", "devices", "sniffer", "gh_proxy"):
             out[k] = d.get(k)
