@@ -1478,7 +1478,7 @@ function renderAB(){const a=AB;$('#ab-on').checked=a.enabled;$('#ab-on').onchang
   $('#ab-total').textContent=a.enabled?total.toLocaleString('zh-CN',{hour12:false}):'未开启';$('#ab-today').textContent=a.stats.today.toLocaleString('zh-CN',{hour12:false});
   $('#ab-nlist').textContent=a.lists.filter(l=>l.enabled).length+' / '+a.lists.length;
   $('#ab-last').textContent=ago(Math.max(0,...a.lists.map(l=>l.updated||0)));
-  $('#ab-msg').innerHTML=a.updating?'<span class="warn">● 正在更新…</span>':esc(a.msg||'');document.querySelectorAll('#ab-upd,.abhd').forEach(b=>b.disabled=a.updating);
+  $('#ab-msg').innerHTML=(a.updating?'<span class="warn">● 正在更新…</span>':esc(a.msg||''))+(a.enabled&&a.dup_rs?.length?`<div class="warn small">⚠ 规则集里的「${esc(a.dup_rs.join('、'))}」也在拦广告，和这里重复；它管不到这里的白名单，建议在规则页删掉它</div>`:'');document.querySelectorAll('#ab-upd,.abhd').forEach(b=>b.disabled=a.updating);
   $('#ab-lists').innerHTML=a.lists.map((l,i)=>{const ld=a.loaded['ad-'+l.id];
     return `<tr><td><label class="sw sm"><input type="checkbox" ${l.enabled?'checked':''} onchange="abToggle(${i},this.checked)"><span></span></label></td>
     <td class="w" style="min-width:150px"><b style="font-weight:600">${esc(l.name)}</b><div class="mut" style="font-size:11px;max-width:300px">${esc(l.url)}</div></td>
