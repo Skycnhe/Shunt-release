@@ -131,8 +131,7 @@ jobs:
             # 预览版：版本号与 publish.sh --preview 一致（<版本>-preview.<提交数>+<短哈希>），发 CHANGELOG 里这次新增的条目
             case "$V" in
               *-preview.*) PV=$V ;;
-              *) if [ -f shunt/base.py ]; then PV="$V-preview.$(git rev-list --count HEAD)+$(git rev-parse --short=7 HEAD)"
-                 else echo "版本 v$V 不是预览版本号（正式发布同步到预览分支），跳过"; exit 0; fi ;;
+              *) PV="$V-preview.$(git rev-list --count HEAD)+$(git rev-parse --short=7 HEAD)" ;;
             esac
             if [ "$EVENT" = push ]; then
               B="${BEFORE:-}"
