@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.55"
+PANEL_VERSION = "9.2.56"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -394,7 +394,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.55"
+PANEL_VERSION = "9.2.56"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -3562,11 +3562,12 @@ def build_config(d, strict=False):
             _bw_g = with_src({"name": G_BW, "type": "select"}, names)
     else:
         _bw_g = with_src({"name": G_BW, "type": "select"}, names)
-    # 🚀 节点选择 只包含：各地区竞技 → 各地区负载均衡 → 🖐️ 手动选择 → 🚀 带宽择优 → ⚡ 全局自动选择 → 🏠 直连
+    # 🚀 节点选择 只包含：各地区竞技 → 各地区负载均衡 → 节点聚合 → 🖐️ 手动选择 → 🚀 带宽择优 → ⚡ 全局自动选择 → 🏠 直连
+    # 聚合必须进节点选择（v9.2.56 修）：以前只进了分流组候选（side）与手动选择，用户在节点选择里找不到、没法选中使用
     have = bool(use or names)
     direct_g = {"name": G_DIRECT, "type": "select", "proxies": ["DIRECT"]}
     if have:
-        groups = [{"name": G_SEL, "type": "select", "proxies": rnames + [G_MANUAL, G_BW] + warpn + [G_AUTO, G_DIRECT]}] + region_groups + [
+        groups = [{"name": G_SEL, "type": "select", "proxies": rnames + anames + [G_MANUAL, G_BW] + warpn + [G_AUTO, G_DIRECT]}] + region_groups + [
             with_src({"name": G_MANUAL, "type": "select"}, names),
             _bw_g,  # 带宽择优：默认与手动选择同成员，面板按实测带宽设选中；指定节点时只含指定节点
             with_src(dict({"name": G_AUTO}, **group_opts(race, gc)), pool), direct_g]
@@ -19127,10 +19128,12 @@ def group_kind(n, custom=()):
 
 def group_meta(d, cfg):
     cn = {g["name"] for g in d.get("custom_groups") or []}
+    agg = {a["name"] for a in d.get("aggregates") or [] if isinstance(a, dict) and a.get("name")}
     meta = {}
     for g in cfg["proxy-groups"]:
         n = g["name"]
-        meta[n] = {"kind": group_kind(n, cn), "type": g["type"], "strategy": g.get("strategy", ""), "filter": g.get("filter", ""),
+        # 聚合 kind 单独标（v9.2.56）：名字以「竞技」结尾的聚合也不能被节点页当地区竞技组隐藏
+        meta[n] = {"kind": "aggregate" if n in agg else group_kind(n, cn), "type": g["type"], "strategy": g.get("strategy", ""), "filter": g.get("filter", ""),
                    "subs": bool(g.get("use")), "icon": g.get("icon", "")}
     return meta
 

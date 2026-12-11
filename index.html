@@ -473,7 +473,7 @@ function saveOpen(){localStorage.setItem('mp_gopen',JSON.stringify(GOPEN))}
 function toggleG(i){const g=GL[i];GOPEN[g]=!gOpen(g);saveOpen();document.getElementById('gc'+i)?.classList.toggle('open',GOPEN[g])}
 function setAllOpen(v){GL.forEach(g=>GOPEN[g]=v);saveOpen();document.querySelectorAll('.gcard').forEach(e=>e.classList.toggle('open',v))}
 function gTag(g){const p=PROXIES[g],m=(STATE.group_meta||{})[g]||{};
-return `<span class="tag ${GTC[p.type]||''}">${esc(GT[p.type]||p.type)}</span>`+(m.kind==='custom'?'<span class="tag k-cus">自定义</span>':'')}
+return `<span class="tag ${GTC[p.type]||''}">${esc(GT[p.type]||p.type)}</span>`+(m.kind==='custom'?'<span class="tag k-cus">自定义</span>':m.kind==='aggregate'?'<span class="tag k-cus">⛓ 聚合</span>':'')}
 function renderGroups(){
 GL=groupOrder();GALL=[];const DS=new Set(); 
 const key=n=>{const d=lastDelay(n);return d===undefined?1e9-1:d<=0?1e9:d};
