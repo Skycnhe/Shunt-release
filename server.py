@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.47-preview.1078+6c02532"
+PANEL_VERSION = "9.2.47-preview.1079+591b89e"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -393,7 +393,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.47-preview.1078+6c02532"
+PANEL_VERSION = "9.2.47-preview.1079+591b89e"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -5862,6 +5862,8 @@ def sb_outbound(p, tag):
     o = {"tag": tag, "server": str(p.get("server") or ""), "server_port": int(p.get("port") or 0)}
     if not o["server"] or not o["server_port"]:
         raise ValueError("缺少服务器或端口")
+    if not 0 < o["server_port"] < 65536:  # 订阅里端口写错（70000 / -1）：以前原样写进配置，sing-box 解析 uint16 失败，整份配置都用不了
+        raise ValueError(f"端口无效：{o['server_port']}")
     if t == "wireguard":  # sing-box 1.11 起 WireGuard 是 endpoint（build_singbox 把它挪到 endpoints），可像出站一样被策略组引用
         addr = [a for a in (str(p.get("ip") or "").split("/")[0], str(p.get("ipv6") or "").split("/")[0]) if a]
         if not addr or not p.get("private-key") or not p.get("public-key"):
@@ -11258,21 +11260,31 @@ AGH_APP_ALLOW = ["@@||tnc*.zijieapi.com^$important", "@@||tnc*.snssdk.com^$impor
                  "@@||sf1-ttcdn-tos.pstatp.com^$important", "@@||pull.yximgs.com^$important", "@@||pcdn.yximgs.com^$important"]
 
 
+def _agh_conv(x):
+    """面板自定义规则的一行（非 ABP 写法）→ AdGuard 规则主体（||域名^ 含子域 / |域名^ 仅该域名），按面板自己的解析器理解：
+    「0.0.0.0 a.com b.com」hosts 写法（面板说明里写着支持）、「a.com # 注释」行内注释、中文域名（转 punycode）。
+    以前一律拼成 ||原文^：hosts 行变成「||0.0.0.0 a.com^」、带注释的变成「||a.com # 注释^」，AdGuard Home 里都不生效（迁移后静默丢失）"""
+    from .adblock import parse_filter  # 只在生成配置时用：不拖慢面板启动
+    bs, be = parse_filter(x, plain_suffix=True)[:2]
+    if not bs and not be:  # 面板也认不出的（保存时会被拒绝，不该出现）：按以前的方式
+        return [f"||{x.lstrip('+.').lstrip('*.').strip()}^"]
+    return [f"||{h}^" for h in sorted(bs)] + [f"|{h}^" for h in sorted(be)]
+
+
 def agh_rule_lines(ab):
     """面板黑白名单 → AdGuard 规则：白名单用 $important 保证优先（与面板「白名单优先」一致），黑名单 ||域名^"""
     out = []
-    dom = lambda x: str(x).strip().lstrip("+.").lstrip("*.").strip()
     for x in list(ab.get("white") or []) + AB_VIDEO_ALLOW + AGH_APP_ALLOW:
         x = str(x).strip()
         if not x or x.startswith(("!", "#")):
             continue
-        out.append(x if x.startswith("@@") else f"@@||{dom(x)}^$important")
+        out += [x] if x.startswith("@@") else [f"@@{r}$important" for r in _agh_conv(x)]
     for key in ("black", "black_cn", "black_proxy"):
         for x in ab.get(key) or []:
             x = str(x).strip()
             if not x or x.startswith(("!", "#")):
                 continue
-            out.append(x if x.startswith(("||", "@@", "/", "|")) else f"||{dom(x)}^")
+            out += [x] if x.startswith(("||", "@@", "/", "|")) else _agh_conv(x)
     return list(dict.fromkeys(out))
 
 
@@ -11346,7 +11358,10 @@ AGH_LOCKED = {"upstream_dns": [AGH_UPSTREAM], "bootstrap_dns": [AGH_UPSTREAM], "
 def agh_enforce():
     """把上游锁回核心 DNS（用户在 AdGuard Home 里改了上游、限速或缓存时改回来）；返回改了哪些"""
     info = agh_api("dns_info")
-    bad = {k: v for k, v in AGH_LOCKED.items() if info.get(k) != v and not (k == "upstream_dns_file" and not info.get(k))}
+    # 没有 upstream_dns_file、fallback_dns 为 null 都等于锁定值（与 sbp 线 Go Enforce 一致）：以前把 null 当成被改动，
+    # 每 5 分钟 POST 一次 dns_config，AdGuard Home 每次都重启 DNS 模块
+    bad = {k: v for k, v in AGH_LOCKED.items() if info.get(k) != v
+           and not (k == "upstream_dns_file" and not info.get(k)) and not (k == "fallback_dns" and info.get(k) is None)}
     if bad:
         agh_api("dns_config", bad)
         log_err("AdGuard Home", f"上游设置被改动，已改回核心 DNS：{', '.join(bad)}")
@@ -11693,7 +11708,7 @@ def tg_send(text, d=None):
             except Exception:
                 return False, str(e)
         except Exception as e:
-            err = str(e)
+            err = str(e).replace(str(d["tg_token"]), "***")  # 有的异常文字带 URL（含 bot token）：不进界面 / 日志
     return False, "发送失败：" + err
 
 
@@ -17973,7 +17988,7 @@ def acl_cfg():
         d = load()
         env = {h.strip().lower() for h in os.environ.get("PANEL_ALLOW_HOSTS", "").split(",") if h.strip()}
         ACL.update(t=time.time(), public=bool(d.get("allow_public")) or os.environ.get("PANEL_ALLOW_PUBLIC") == "1",
-                   hosts={str(h).strip().lower() for h in d.get("allow_hosts") or [] if str(h).strip()} | env)
+                   hosts={norm_host(h) for h in list(d.get("allow_hosts") or []) + list(env)} - {""})
     return ACL
 
 
@@ -17992,6 +18007,16 @@ def host_name(host):
     if h.startswith("["):
         return h[1:h.find("]")] if "]" in h else h[1:]
     return h.rsplit(":", 1)[0] if h.count(":") == 1 else h
+
+
+def norm_host(s):
+    """允许列表里的域名：去掉协议、路径、端口和末尾的点，与 host_ok 比较的形式一致。
+    以前原样保存，照着地址栏写成 nas.example.com:8443 或 https://nas.example.com/ 就永远对不上，加了也打不开"""
+    h = str(s).strip().lower()
+    if "://" in h:
+        h = h.split("://", 1)[1]
+    h = h.split("/", 1)[0].split("?", 1)[0]
+    return host_name(h).rstrip(".")
 
 
 def host_ok(host):
@@ -18015,7 +18040,6 @@ data.json 里只存 PBKDF2 哈希（panel_password）；会话令牌 = 过期时
 不落盘、面板重启后仍有效，改密码 / 关闭密码后旧会话全部失效。
 """
 import hashlib, hmac, secrets, threading, time
-from http.cookies import SimpleCookie
 
 from .data import load, update
 from .access import acl_cfg
@@ -18107,12 +18131,16 @@ def cookie_token(headers):
     raw = headers.get("Cookie") or ""
     if COOKIE not in raw:
         return ""
-    try:
-        c = SimpleCookie()
-        c.load(raw)
-    except Exception:
-        return ""
-    return c[COOKIE].value if COOKIE in c else ""
+    # 逐段解析：同一 IP 上别的网页（路由器后台等）设的 Cookie 含空格 / JSON 时，SimpleCookie 会整串放弃，
+    # 导致已登录也一直被要求重新登录；与 Go 的 r.Cookie 一样只跳过坏的那段
+    for part in raw.split(";"):
+        k, sep, v = part.strip().partition("=")
+        if sep and k.strip() == COOKIE:
+            v = v.strip()
+            if len(v) >= 2 and v[0] == v[-1] == '"':
+                v = v[1:-1]
+            return v
+    return ""
 
 
 def header_password(headers):
@@ -22528,6 +22556,7 @@ from .migrate import snapshot_selections, startup_migrate
 from .https import Server, gen_cert, https_ready
 from .update_guard import ROLLBACK_NOTE
 from .auth import auth_on, exposure_warning, set_password
+from .access import norm_host
 from .webapi import H
 def tp_env():
     """供 tproxy.sh eval：绕过列表、IPv6 开关、本机 IPv6 网段（值均经过正则过滤）"""
@@ -22679,13 +22708,18 @@ def main():
         if not args:
             print("当前允许的域名：", ", ".join(load().get("allow_hosts") or []) or "（无，IP 和 .lan/.local 等局域网域名始终允许）")
             sys.exit(0)
-        h = args[0].strip().lower()
+        raw = args[0].strip()
+        neg = raw.startswith("-")
+        h = norm_host(raw.lstrip("-"))  # 写成 nas.example.com:8443、https://nas.example.com/ 也只存域名本身
+        if not h:
+            print("域名格式不正确", file=sys.stderr)
+            sys.exit(1)
 
         def _ah(x):
-            cur = [y for y in x.get("allow_hosts") or [] if y != h.lstrip("-")]
-            x["allow_hosts"] = cur if h.startswith("-") else cur + [h]
+            cur = [y for y in x.get("allow_hosts") or [] if norm_host(y) != h]
+            x["allow_hosts"] = cur if neg else cur + [h]
         update(_ah)
-        print(("已删除 " if h.startswith("-") else "已允许 ") + h.lstrip("-"))
+        print(("已删除 " if neg else "已允许 ") + h)
         sys.exit(0)
     if "--snapshot" in sys.argv:  # install.sh 升级前调用：记下各组当前选择，新配置生效后由面板恢复
         print("saved" if snapshot_selections() is not None else "skip")

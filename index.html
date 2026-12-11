@@ -2045,11 +2045,12 @@ function spark(vals,col,empty){let pts=vals.map((v,i)=>[i,v]).filter(p=>p[1]!=nu
     <path d="${d} L${xy[xy.length-1][0].toFixed(1)},${H} L${xy[0][0].toFixed(1)},${H} Z" fill="url(#${id})"/><path d="${d}" fill="none" stroke="${col}" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/></svg>`}
 async function loadAdStat(){let a;try{a=await api('/api/adblock')}catch(e){return}
   const n=v=>(+v||0).toLocaleString('zh-CN'),rules=Object.entries(a.loaded||{}).filter(([k])=>k!=='ad-allow').reduce((s,[,v])=>s+(v||0),0);
-  const G=a.agh_blocked;STATE.adblock_on=a.enabled;
+  const G=a.agh_blocked,aghOn=!!a.agh&&!a.enabled;STATE.adblock_on=a.enabled;
   if(G){setNum($('#s-ad'),n(G.blocked));AD_TODAY=G.blocked;AD_SRC='agh';$('#s-ad2').textContent='AdGuard Home · 近 24 小时'+(G.queries?' · 拦截率 '+(G.blocked*100/G.queries).toFixed(1)+'%':'')}
-  else{if(a.enabled)setNum($('#s-ad'),n(a.stats.today));else{$('#s-ad').textContent='未开启';$('#s-ad')._nv=null}AD_TODAY=a.stats.today;AD_SRC='panel';$('#s-ad2').textContent=a.enabled?'规则 '+n(rules)+' 条':'在“广告拦截”中开启'}
+  else{if(a.enabled)setNum($('#s-ad'),n(a.stats.today));else{$('#s-ad').textContent=aghOn?'-':'未开启';$('#s-ad')._nv=null}AD_TODAY=a.stats.today;AD_SRC='panel';$('#s-ad2').textContent=a.enabled?'规则 '+n(rules)+' 条':aghOn?'AdGuard Home 启动中或暂时读不到统计':'在“广告拦截”中开启'}
   renderAdChip();
-  const on=$('#ovab-on');on.checked=a.enabled;on.disabled=!!a.updating;
+  // AdGuard Home 接管时面板过滤列表是关的，后端也拒绝再打开：开关置灰并说明，不再显示成可点的「关」、点了才报错
+  const on=$('#ovab-on');on.checked=a.enabled;on.disabled=!!a.updating||aghOn;on.parentNode.title=aghOn?'广告拦截已交给内置 AdGuard Home，点「管理」查看':'';
   on.onchange=async e=>{const v=e.target.checked;try{toast('正在应用…');const j=await api('/api/adblock','PUT',{enabled:v});toast(/下载/.test(j.message||'')?j.message:'广告拦截已'+(v?'开启':'关闭'))}catch(x){toast(x.message)}loadAdStat()};
   const H=a.stats.hours||[],req=H.reduce((s,h)=>s+h.req,0),blk=H.reduce((s,h)=>s+h.blk,0),dv=H.filter(h=>h.dns!=null),
     D=a.stats.dns||{},dns=D.avg!=null?Math.round(D.avg):dv.length?Math.round(dv.reduce((s,h)=>s+h.dns,0)/dv.length):null,
@@ -2059,8 +2060,8 @@ async function loadAdStat(){let a;try{a=await api('/api/adblock')}catch(e){retur
   $('#ovab-body').innerHTML=`<div class="dft">
     <div class="card dfc"><div class="k row"><span class="sp">平均解析耗时</span><span class="mut" style="font-size:11.5px" title="${esc(dsub)}">${esc(dsub)}</span></div><div class="v">${dns==null?'-':dns+'<small>ms</small>'}</div>${spark(dser,cssv('--ok'),'等待首次检测（约 10 秒）')}</div>
     <div class="card dfc"><div class="k">连接请求</div><div class="v">${n(req)}</div>${spark(H.map(h=>h.req),cssv('--pri'))}</div>
-    <div class="card dfc"><div class="k row"><span class="sp">已拦截</span><span style="color:${O}">${a.enabled?pct:'未开启'}</span></div><div class="v" style="color:${O}">${n(blk)}</div>${spark(H.map(h=>h.blk),O)}</div>
-    <div class="card dfc dfrank"><div class="k">被拦截域名排行</div><div class="dtop">${top.length?top.map(([d,c])=>`<div class="dti" title="${esc(d)}：${n(c)} 次"><div class="row"><span class="sp w">${esc(d)}</span><b>${n(c)}</b></div><div class="dtb"><i style="width:${Math.max(3,c/tmx*100)}%"></i></div></div>`).join(''):'<div class="mut small" style="margin-top:8px">'+(a.enabled?'今天还没有拦截记录':'广告拦截未开启')+'</div>'}</div></div>
+    <div class="card dfc"><div class="k row"><span class="sp">已拦截</span><span style="color:${O}">${a.enabled?pct:aghOn?'AdGuard Home 接管':'未开启'}</span></div><div class="v" style="color:${O}">${n(blk)}</div>${spark(H.map(h=>h.blk),O)}</div>
+    <div class="card dfc dfrank"><div class="k">被拦截域名排行</div><div class="dtop">${top.length?top.map(([d,c])=>`<div class="dti" title="${esc(d)}：${n(c)} 次"><div class="row"><span class="sp w">${esc(d)}</span><b>${n(c)}</b></div><div class="dtb"><i style="width:${Math.max(3,c/tmx*100)}%"></i></div></div>`).join(''):'<div class="mut small" style="margin-top:8px">'+(a.enabled?'今天还没有拦截记录':aghOn?'广告拦截已交给 AdGuard Home，面板过滤列表已关闭':'广告拦截未开启')+'</div>'}</div></div>
   </div>${a.dns&&a.enabled?'<div class="mut small" style="margin-top:8px">已开启 DNS 层拦截：直接返回 NXDOMAIN 的请求不经过连接，不计入拦截次数</div>':''}`;
   renderDnsQ(a.stats.dnsq)}
 function renderMode(){document.querySelectorAll('#mode button').forEach(b=>{b.classList.toggle('on',b.dataset.m===STATE.mode);
@@ -2106,6 +2107,7 @@ function toggleIpMask(){IPMASK=!IPMASK;localStorage.setItem('ipmask',IPMASK?'1':
 
 // 概览「DNS 查询结果」：最近 100 条查询里缓存命中 / 上游应答 / 查无此名的占比（sing-box debug 日志统计）
 function renderDnsQ(q){q=q||{};const el=$('#ovdns-body');if(!el)return;const T=q.total||0;
+  {const sb=$('#ovdns-sub');if(sb&&(!T||(q.core&&q.core!=='singbox')))sb.textContent='最近 100 条查询'}  // 没有记录时恢复默认说明，不留着上次的「最近 N 条查询」和下面「还没有记录」矛盾
   if(q.core&&q.core!=='singbox'){el.innerHTML='<div class="mut small" style="margin-top:12px">mihomo 内核的日志不区分缓存命中，切换到 sing-box 内核后在这里显示</div>';return}
   if(!T){el.innerHTML='<div class="mut small" style="margin-top:12px">还没有 DNS 查询记录（核心运行后自动统计）</div>';return}
   $('#ovdns-sub').textContent=`最近 ${T} 条查询`;
@@ -2281,11 +2283,12 @@ function renderPolicies(){const sel=GL.filter(g=>g!=='GLOBAL'&&PROXIES[g].type==
 const LB_MAIN=['🚀 节点选择','📹 YouTube','🔍 Google','📲 Telegram','🤖 AI 服务','🎬 Netflix','🐟 漏网之鱼','🛡️ Google 专用'];
 const LB_TIP='负载均衡（轮询 / 哈希）把连接分到组内多个节点：单线程下载只走其中一个，出口 IP 也会变。日常主出口建议用竞技组';
 function lbConfirm(g,n){return !(PROXIES[n]?.type==='LoadBalance'&&LB_MAIN.includes(g))||confirm(`把「${g}」指向「${n}」？\n\n${LB_TIP}。`)}
-async function pickName(i,n){const g=GL[i],p=PROXIES[g];if(!p)return;if(!lbConfirm(g,n))return;
-  if(p.type==='LoadBalance'){toast('负载均衡组按策略自动分配连接，不能手动指定节点');return}
-  if(!['Selector','URLTest','Fallback','Smart'].includes(p.type)){toast('该组不支持手动切换');return}
+// 取消确认 / 不能切换 / 切换失败时重画「策略选择」下拉框：以前下拉框停在没切成功的选项上，与实际不符
+async function pickName(i,n){const g=GL[i],p=PROXIES[g];if(!p)return;if(!lbConfirm(g,n))return renderPolicies();
+  if(p.type==='LoadBalance'){toast('负载均衡组按策略自动分配连接，不能手动指定节点');return renderPolicies()}
+  if(!['Selector','URLTest','Fallback','Smart'].includes(p.type)){toast('该组不支持手动切换');return renderPolicies()}
   try{await core('/proxies/'+encodeURIComponent(g),'PUT',{name:n});
-    toast(p.type==='Selector'?`${g} → ${n}`:`${g} 已固定为 ${n}（点 📌 取消固定恢复自动）`);loadProxies()}catch(e){toast(e.message)}}
+    toast(p.type==='Selector'?`${g} → ${n}`:`${g} 已固定为 ${n}（点 📌 取消固定恢复自动）`);loadProxies()}catch(e){toast(e.message);renderPolicies()}}
 function pick(i,j){pickName(i,GALL[i][j])}
 async function unfix(i){try{await core('/proxies/'+encodeURIComponent(GL[i]),'DELETE');toast('已取消固定，恢复自动选择');loadProxies()}catch(e){toast(e.message)}}
 async function testGroup(i,btn){btn.disabled=true;btn.classList.add('busy');btn.textContent='测速中…';
@@ -2476,7 +2479,7 @@ async function panelLogin(){const name=$('#pl-name').value.trim(),host=$('#pl-ho
   if((STATE.subs||[]).some(s=>s.name===name)&&!confirm(`已有名为「${name}」的订阅，继续会用面板的订阅地址覆盖它。确定？`))return;
   const b=$('#pl-btn');if(b.disabled)return;b.disabled=true;
   try{toast('正在登录面板…');const j=await api('/api/subs/panel-login','POST',{name,host,email,password:pw});toast(j.message);$('#pl-pw').value='';setTimeout(loadSubs,1500)}catch(e){toast(e.message)}finally{b.disabled=false}}
-async function delSub(n){if(!confirm('删除订阅 '+decodeURIComponent(n)+'？'))return;try{await api('/api/subs','DELETE',{name:decodeURIComponent(n)});toast('已删除');loadSubs()}catch(e){toast(e.message)}}
+async function delSub(n){if(!confirm('删除订阅 '+decodeURIComponent(n)+'？'))return;try{await api('/api/subs','DELETE',{name:decodeURIComponent(n)});toast('已删除');if(EDIT_SUB===decodeURIComponent(n))resetSubForm();loadSubs()}catch(e){toast(e.message)}}  // 删掉正在编辑的订阅：表单复位，否则「保存修改」会把它加回来
 async function renderNodes(){let px={};try{px=await loadPX()}catch(e){}
   $('#mynodes').innerHTML=(STATE.nodes||[]).map(n=>{const q=px[n.name]||{},h=q.history||[];const d=q._d!==undefined?q._d:h.length?h[h.length-1].delay:undefined;
     return `<tr><td class="w">${esc(n.name)}</td><td>${esc(n.type)}</td><td class="w">${esc(n.server)}:${esc(n.port)}</td><td class="${dcls(d)}">${dtxt(d)}</td>
@@ -3392,7 +3395,8 @@ async function delBackup(name){
 let TP=null,TPO=null,TPC=new Set(),TPS={},TPT=0,TPB=false;
 const TP_ST={'round-robin':'轮询','consistent-hashing':'一致性哈希','sticky-sessions':'粘性会话'};
 const tpSpd=b=>fmt(b)+'/s';
-async function loadTopo(){if(TPB)return;TPB=true;try{TP=await api('/api/lbtopo')}catch(e){TPB=false;if(!TP)$('#tp-list').innerHTML=`<div class="card mut small" style="padding:16px 18px">${esc(e.message)}</div>`;return}TPB=false;
+// 请求失败（核心重启中、面板重载）也要续上定时器：以前直接 return，拓扑页从此不再刷新，要切走再切回来才恢复
+async function loadTopo(){if(TPB)return;TPB=true;try{TP=await api('/api/lbtopo')}catch(e){TPB=false;if(!TP)$('#tp-list').innerHTML=`<div class="card mut small" style="padding:16px 18px">${esc(e.message)}</div>`;clearTimeout(TPT);TPT=setTimeout(tpTick,5000);return}TPB=false;
   if(!TPO)TPO=new Set();
   const names=new Set((TP.groups||[]).map(g=>g.name));
   for(const n of [...TPO])if(!names.has(n))TPO.delete(n);  // 已不在用的组从展开集里删掉

@@ -306,7 +306,12 @@ echo
 echo "========= Shunt 分流 · 安装完成 ========="
 echo " 面板地址: ${SCHEME}://${IP:-本机IP}:${PORT}"
 [ "$SCHEME" = https ] && echo " （自签名证书，浏览器提示不安全时选择继续访问）"
-echo " 面板不需要密码，默认只允许局域网访问"
+# 覆盖安装 / 升级时保留了已设置的面板密码：以前照样提示「不需要密码」
+if grep -q '"panel_password": *"pbkdf2' /etc/mihomo-panel/data.json 2>/dev/null; then
+  echo " 面板已设置密码（沿用原来的密码登录），默认只允许局域网访问"
+else
+  echo " 面板不需要密码，默认只允许局域网访问"
+fi
 echo " 客户端把 网关 和 DNS 都设为 ${IP:-本机IP} 即可走透明代理"
 echo " 代理方式（TProxy / TUN / 关闭）、DNS、广告拦截都在面板“设置 / 广告拦截”里配置"
 echo " 配置自检: sh /opt/mihomo-panel/selftest.sh"
