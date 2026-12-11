@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.47-preview.1079+591b89e"
+PANEL_VERSION = "9.2.49-preview.1083+9f7bce5"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -393,7 +393,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.47-preview.1079+591b89e"
+PANEL_VERSION = "9.2.49-preview.1083+9f7bce5"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -1882,12 +1882,18 @@ def _rs_sig(r):
 
 
 def dns_rs_refs(dc):
-    """DNS 策略（nameserver-policy）里 rule-set:a,b 引用的规则集名"""
+    """DNS 策略（nameserver-policy）里 rule-set:a,b 与 Fake-IP 过滤里 rule-set:x 引用的规则集名。
+    Fake-IP 过滤的以前没算进来：它引用的规则集和前面某个同地址时被合并掉，mihomo 报「not found rule-set」整份配置加载失败，
+    sing-box 下这一条静默失效"""
     out = set()
     for pe in (dc or {}).get("policies") or []:
-        m = str(pe.get("match") or "")
+        m = str(pe.get("match") or "") if isinstance(pe, dict) else ""
         if m.lower().startswith("rule-set:"):
             out |= {x.strip() for x in m[9:].split(",") if x.strip()}
+    for x in (dc or {}).get("fake_filter") or []:
+        x = str(x).strip()
+        if x.lower().startswith("rule-set:") and x[9:].strip():
+            out.add(x[9:].strip())
     return out
 
 
@@ -3221,7 +3227,7 @@ def build_config(d, strict=False):
     dc = dns_cfg(d)
     rule_providers, rules, ab_prov = mihomo_rules(d, policies, dc)
     v6 = bool(d.get("ipv6"))
-    dns = mihomo_dns(d, dc, policies, ab_prov, groups)
+    dns = mihomo_dns(d, dc, policies, ab_prov, groups, rule_providers)
     hosts = mihomo_hosts(dc)
     tun = mihomo_tun(d)
     if active_core(d) == "smart" and gcfg(d).get("lgbm"):  # 模型放在 -d 目录（/etc/mihomo/Model.bin），内核每 72 小时自动更新
@@ -3397,8 +3403,8 @@ def with_ecs(server, ecs=CN_ECS):
     return head + "#" + (frag + "&" if frag else "") + "ecs=" + ecs
 
 
-def mihomo_dns(d, dc, policies, ab_prov, groups=()):
-    """dns 段：防泄露布局 + nameserver-policy"""
+def mihomo_dns(d, dc, policies, ab_prov, groups=(), providers=None):
+    """dns 段：防泄露布局 + nameserver-policy。providers：rule-providers（给了就去掉 Fake-IP 过滤里引用不存在规则集的条目）"""
     v6 = bool(d.get("ipv6"))
     lbs, dex = lb_groups(groups), dns_exit(groups)
     fx = lambda xs: [dns_no_lb(fix_dns_policy(x, policies), lbs, dex) for x in xs]
@@ -3425,7 +3431,10 @@ def mihomo_dns(d, dc, policies, ab_prov, groups=()):
     }
     if mode == "fake-ip":
         dns["fake-ip-range"] = "198.18.0.1/16"
-        ff = [x for x in dc["fake_filter"] if x.strip()]
+        # rule-set:x 引用的规则集已删除 / 改名时跳过这一条（与 sing-box 一致）：mihomo 遇到不存在的规则集报
+        # 「not found rule-set」，整份配置加载失败、保存回滚，Fake-IP 过滤连同其他设置一起改不了
+        ff = [x for x in dc["fake_filter"] if x.strip() and not (
+            providers is not None and x.lower().startswith("rule-set:") and x[9:].strip() not in providers)]
         dns["fake-ip-filter"] = ff + [x for x in LAN_DNS_SUFFIX if x not in ff]
         if v6:
             dns["fake-ip-range6"] = "fdfe:dcba:9876::1/64"
@@ -7084,13 +7093,15 @@ def sb_rule_set_defs(rule_sets, warn):
 
 
 def sb_prune_rules(lst, missing):
-    """去掉引用了缺失规则集的规则（逻辑规则里有一条缺失就整条去掉）"""
+    """去掉引用了缺失规则集的规则。逻辑规则：and 里有一条缺失就整条去掉（条件变宽会误命中）；
+    or 只去掉缺失的那几条，剩下的照常生效，全缺才整条去掉。以前 or 也整条去掉：Fake-IP 过滤名单里写了一个还没下载
+    （或不存在）的 geosite: / rule-set:，名单里所有域名（含局域网后缀）连同按国内 / 国外分流的那条一起消失，整条过滤失效"""
     out = []
     for r in lst:
         r = dict(r)
         if r.get("type") == "logical":
             subs = sb_prune_rules(r["rules"], missing)
-            if len(subs) != len(r["rules"]):
+            if not subs or (len(subs) != len(r["rules"]) and r.get("mode") != "or"):
                 continue
             r["rules"] = subs
         elif "rule_set" in r:
@@ -8488,8 +8499,29 @@ def fetch_raw(f, gh, commit=None, sha=None, algo="git", raw=None):
     raise IOError(f"下载 {f} 失败：" + "；".join(errs))  # 每条线路的失败原因都列出，便于判断是代理还是直连的问题
 
 
+ADDED = ".added"  # .backup 里的清单：上次更新新增的文件（更新前本地没有）。回滚时删掉，不留新版独有的文件（与 Go 一致）
+
+
+def backup_added(bak):
+    """读 .backup/.added：只认部署清单里那种安全的相对路径"""
+    try:
+        with open(os.path.join(bak, ADDED), encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return []
+    return [x for x in (ln.strip() for ln in lines)
+            if x and re.fullmatch(r"[\\w.\\-]+(/[\\w.\\-]+)*", x) and ".." not in x.split("/") and not x.startswith(".")]
+
+
+def _rm_quiet(p):
+    try:
+        os.remove(p)
+    except OSError:
+        pass
+
+
 def self_rollback():
-    """把 .backup 里的文件（上次更新前的版本）全部放回去"""
+    """把 .backup 里的文件（上次更新前的版本）全部放回去，并删掉上次更新新增的文件"""
     bak = os.path.join(BASE, ".backup")
     if not os.path.isfile(os.path.join(bak, "server.py")):
         return False, "没有可回滚的备份"
@@ -8499,11 +8531,56 @@ def self_rollback():
         for root, _, names in os.walk(bak):
             for n in names:
                 src = os.path.join(root, n)
-                shutil.copy2(src, local_file(os.path.relpath(src, bak)))
+                rel = os.path.relpath(src, bak)
+                if rel == ADDED:
+                    continue
+                dst = local_file(rel)
+                try:  # 先拷成 .rb 再改名：中途失败不留下半截文件，也不留下 .rb
+                    shutil.copy2(src, dst + ".rb")
+                    os.replace(dst + ".rb", dst)
+                except OSError:
+                    _rm_quiet(dst + ".rb")
+                    raise
+        for f in backup_added(bak):  # 上次更新新增的文件：旧版本没有，删掉
+            if not os.path.exists(os.path.join(bak, f)):
+                _rm_quiet(local_file(f))
         restart_self()
+    except OSError as e:
+        return False, f"回滚失败：{e}"
     finally:
         UPD_STATE["busy"] = False
     return True, "已回滚到更新前的版本，面板正在重启"
+
+
+def clean_update_residue(now=None):
+    """面板启动时清理上次在线更新 / 回滚中途被打断（断电、进程被杀）留下的临时文件：.update 暂存目录、
+    部署文件旁的 .new / .rb。.backup（唯一的回滚备份）保留。更新守护脚本还在跑（正在检查或回滚）时不动，
+    超过 10 分钟的守护脚本是被打断的残留，一并删掉。返回删掉的路径"""
+    from .update_guard import GUARD
+    now = now or time.time()
+    out = []
+    try:
+        if now - os.path.getmtime(GUARD) < 600:
+            return out
+        os.remove(GUARD)
+        out.append(GUARD)
+    except OSError:
+        pass
+    tmpd = os.path.join(BASE, ".update")
+    if os.path.isdir(tmpd):
+        shutil.rmtree(tmpd, ignore_errors=True)
+        out.append(tmpd)
+    names = set(UPD_FILES) | {"update-files.txt", "icon.svg", "icon-180.png", "icon-512.png"}
+    bak = os.path.join(BASE, ".backup")
+    for root, _, fs in os.walk(bak):
+        names |= {os.path.relpath(os.path.join(root, n), bak) for n in fs if n != ADDED}
+    for f in sorted(names):
+        for suf in (".new", ".rb"):
+            p = local_file(f) + suf
+            if os.path.isfile(p):
+                _rm_quiet(p)
+                out.append(p)
+    return out
 
 
 def _undo_replace(done, bak):
@@ -8517,6 +8594,7 @@ def _undo_replace(done, bak):
             else:  # 新增的文件：删掉
                 os.remove(dst)
         except OSError as e:
+            _rm_quiet(dst + ".new")
             log_err("面板更新失败后恢复 " + f, e)
 
 
@@ -8581,7 +8659,7 @@ def self_update(apply=False, gh="", channel="stable"):
             raise ValueError("新版 index.html 不完整")
         tmpd = os.path.join(BASE, ".update")
         shutil.rmtree(tmpd, ignore_errors=True)
-        for f, data in files.items():
+        for f, data in files.items():  # 暂存目录无论成败都在 finally 里删掉（以前校验 / 替换失败时整份新版留在 .update）
             os.makedirs(os.path.dirname(os.path.join(tmpd, f)), exist_ok=True)
             with open(os.path.join(tmpd, f), "wb") as fh:
                 fh.write(data)
@@ -8592,10 +8670,16 @@ def self_update(apply=False, gh="", channel="stable"):
         bak = os.path.join(BASE, ".backup")
         shutil.rmtree(bak, ignore_errors=True)
         os.makedirs(bak)
+        added = []
         for f in flist:
             if os.path.isfile(local_file(f)):
                 os.makedirs(os.path.dirname(os.path.join(bak, f)), exist_ok=True)
                 shutil.copy2(local_file(f), os.path.join(bak, f))
+            else:
+                added.append(f)
+        if added:  # 新增的文件记下来：回滚（手动或自动）时删掉
+            with open(os.path.join(bak, ADDED), "w", encoding="utf-8") as fh:
+                fh.write("\\n".join(added) + "\\n")
         # 版本备份：更新前自动打一个带版本号的 tar.gz（失败不阻断更新）
         try:
             from . import backup as backup_mod
@@ -8609,9 +8693,13 @@ def self_update(apply=False, gh="", channel="stable"):
             for f in changed:
                 dst = local_file(f)
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
-                shutil.copyfile(os.path.join(tmpd, f), dst + ".new")
-                os.chmod(dst + ".new", 0o755 if (f.endswith(".sh") or f.startswith("init.d/")) else 0o644)
-                os.replace(dst + ".new", dst)
+                try:
+                    shutil.copyfile(os.path.join(tmpd, f), dst + ".new")
+                    os.chmod(dst + ".new", 0o755 if (f.endswith(".sh") or f.startswith("init.d/")) else 0o644)
+                    os.replace(dst + ".new", dst)
+                except OSError:
+                    _rm_quiet(dst + ".new")  # 写了一半的 .new 不留下
+                    raise
                 done.append(f)
         except Exception as e:
             # 替换到一半失败（磁盘满、只读等）：已替换的文件放回旧版，不留下「新 server.py + 旧 index.html」这样的混合版本
@@ -8622,7 +8710,7 @@ def self_update(apply=False, gh="", channel="stable"):
             _undo_replace(done, bak)
             raise ValueError(f"替换文件失败，已恢复原文件：{e}")
         shutil.rmtree(tmpd, ignore_errors=True)
-        start_update_guard(flist)
+        start_update_guard(flist, added)
         restart_self()
         info["message"] = (f"已更新 {len(changed)} 个文件（{'、'.join(changed)}）"
                            + ({"git": "，已通过 GitHub 校验", "sha256": "，已通过 SHA256SUMS 校验"}.get(algo, "，「未校验」：" + "；".join(errs)))
@@ -8632,6 +8720,7 @@ def self_update(apply=False, gh="", channel="stable"):
         return False, {"message": str(e)}
     finally:
         if apply:
+            shutil.rmtree(os.path.join(BASE, ".update"), ignore_errors=True)
             UPD_STATE["busy"] = False
 
 '''
@@ -9376,9 +9465,13 @@ def _core_swap_and_restart(src, label, kind="mihomo"):
         shutil.copy2(B, bak)
     if src == bak:  # 回滚：当前核心与备份互换，方便再“回滚”回来
         tmp = B + ".swap"
-        shutil.copy2(B, tmp)
-        os.replace(bak, B)
-        os.replace(tmp, bak)
+        try:
+            shutil.copy2(B, tmp)
+            os.replace(bak, B)
+            os.replace(tmp, bak)
+        finally:
+            if os.path.exists(tmp):  # 中途失败：不留下 .swap
+                os.remove(tmp)
     else:
         os.replace(src, B)
     if active_core() != kind:  # 这个内核没在运行：只替换程序，切换过去时生效
@@ -9425,8 +9518,15 @@ def copy_replace(src, dst):
     """复制到临时文件再改名替换：dst 可能是正在运行（卡住 / 反复重启）的程序，直接覆盖写会因 ETXTBSY（Text file busy）失败，
     回滚恰恰在新程序起不来时发生，以前这一步失败会让回滚落空"""
     tmp = dst + ".rb"
-    shutil.copy2(src, tmp)
-    os.replace(tmp, dst)
+    try:
+        shutil.copy2(src, tmp)
+        os.replace(tmp, dst)
+    except OSError:
+        try:  # 拷了一半 / 改名失败：不留下 .rb（与 Go 一致）
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def mh_fetch(kind, channel, gh, prog=None):
@@ -11104,6 +11204,15 @@ AGH_CONF = os.path.join(AGH_DIR, "AdGuardHome.yaml")
 AGH_PID = os.path.join(AGH_DIR, "AdGuardHome.pid")
 AGH_LOG = os.path.join(AGH_DIR, "AdGuardHome.log")
 AGH_SYNCED = os.path.join(AGH_DIR, "panel_rules.json")  # 面板补进 user_rules 的放行规则记录（agh_sync_rules）
+AGH_DL = os.path.join(AGH_DIR, ".download.tar.gz")  # agh_fetch 的下载临时文件
+# 它自己的运行日志（-l AGH_LOG）按 lumberjack 轮转：AdGuard Home 默认 max_size 100 MB、max_backups 0（不限个数，只按 3 天清），
+# 核心重启 / 卡住时每条查询记一行「exchange failed」，几小时就能写出几百 MB。面板把它限成 1 MB × 保留 1 份
+AGH_LOG_MAX_MB = 1
+AGH_LOG_BACKUPS = 1
+# 查询记录（data/querylog.json*）没有大小上限，只按保留时长轮转：面板生成的配置以前写 168h（7 天），整个局域网的查询
+# 一周可达几百 MB，装在 /etc 等小分区上会把空间写满。超过 AGH_QL_CAP（磁盘小时按剩余空间的 1/4，最少 8 MB）时把保留时长逐级缩短
+AGH_QL_CAP = 64 * 2**20
+AGH_QL_STEPS_H = (24, 6)
 AGH_DNS_PORT = int(os.environ.get("PANEL_AGH_DNS_PORT") or 5335)
 AGH_WEB_PORT = int(os.environ.get("PANEL_AGH_WEB_PORT") or 3053)
 AGH_UPSTREAM = "127.0.0.1:1053"  # 核心 DNS（mihomo / sing-box 的 dns-in 都监听 1053）：AdGuard Home 唯一的上游
@@ -11203,6 +11312,7 @@ def agh_start():
         except OSError:
             pass
         _agh_trim_log()
+        agh_bound_log_conf()  # 它没在运行：改配置不会被它用内存里的旧值写回
         subprocess.Popen(args, cwd=AGH_DIR, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          close_fds=True, start_new_session=True)  # 独立会话：面板重启 / 更新时 AdGuard Home 不跟着退出，DNS 不中断
 
@@ -11232,6 +11342,96 @@ def _agh_trim_log():
             os.replace(AGH_LOG, AGH_LOG + ".1")
     except OSError:
         pass
+
+
+_LOG_KEY = re.compile(r"^(  (max_size|max_backups):[ \\t]*)(\\S*)(.*)$")
+
+
+def agh_bound_log_conf(path=None, dry=False):
+    """把 AdGuardHome.yaml 顶层 log: 段的 max_size / max_backups 限到 AGH_LOG_MAX_MB / AGH_LOG_BACKUPS（0 = 不限，也改）。
+    只改这两个值、不动其他行；没有 log: 段（老 schema，首次启动后它自己补上）时不动。只在它没运行时调用。
+    dry=True 只判断要不要改。返回是否改动（需要改动）"""
+    path = path or AGH_CONF
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().split("\\n")
+    except (OSError, UnicodeDecodeError):
+        return False
+    lim = {"max_size": AGH_LOG_MAX_MB, "max_backups": AGH_LOG_BACKUPS}
+    inlog, changed = False, False
+    for i, line in enumerate(lines):
+        if line and not line[0].isspace():
+            inlog = line.rstrip() == "log:"
+            continue
+        m = _LOG_KEY.match(line) if inlog else None
+        if not m:
+            continue
+        try:
+            v = int(m.group(3))
+        except ValueError:
+            v = 0
+        if v <= 0 or v > lim[m.group(2)]:
+            lines[i] = f"{m.group(1)}{lim[m.group(2)]}{m.group(4)}"
+            changed = True
+    if changed and not dry:
+        tmp = path + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write("\\n".join(lines))
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, path)
+        except OSError:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            return False
+    return changed
+
+
+def agh_querylog_size():
+    """查询记录文件（data/querylog.json 与轮转出的 .1）合计字节数"""
+    n = 0
+    for fn in ("querylog.json", "querylog.json.1"):
+        try:
+            n += os.path.getsize(os.path.join(AGH_DIR, "data", fn))
+        except OSError:
+            pass
+    return n
+
+
+def agh_bound_querylog():
+    """查询记录超过上限时把它的保留时长逐级缩短（24 小时 → 6 小时），记录本身不删：到期由它自己轮转掉。返回新的保留小时数或 0"""
+    size = agh_querylog_size()
+    try:
+        free = shutil.disk_usage(AGH_DIR).free
+    except OSError:
+        free = AGH_QL_CAP * 4
+    cap = max(8 * 2**20, min(AGH_QL_CAP, (free + size) // 4))
+    if size <= cap:
+        return 0
+    cfg = agh_api("querylog/config", timeout=3)
+    try:
+        cur_h = int(cfg.get("interval") or 0) / 3600000
+    except (TypeError, ValueError):
+        return 0
+    new_h = next((h for h in AGH_QL_STEPS_H if h < cur_h), 0)
+    if not new_h:
+        return 0
+    body = {k: cfg[k] for k in ("enabled", "anonymize_client_ip", "ignored", "ignored_enabled") if k in cfg}
+    body["interval"] = new_h * 3600000
+    agh_api("querylog/config/update", body, timeout=5, method="PUT")
+    log_err("AdGuard Home", f"查询记录已占用 {size // 2**20} MB（上限 {cap // 2**20} MB），保留时长从 {cur_h:g} 小时缩短为 {new_h} 小时")
+    return new_h
+
+
+def agh_clean_leftovers():
+    """面板在安装 / 写配置中途被重启或出错时留下的临时文件（下载包、未替换的新程序各约 30 MB）。只在没有安装任务时调用"""
+    for p in (AGH_DL, AGH_BIN + ".new", AGH_CONF + ".tmp", AGH_SYNCED + ".tmp"):
+        try:
+            os.remove(p)
+        except OSError:
+            pass
 
 
 def agh_log_tail(n=20):
@@ -11309,7 +11509,8 @@ def agh_config_text(d):
         "  enable_dnssec: false", "  refuse_any: true", "  aaaa_disabled: false",
         "  use_private_ptr_resolvers: true",
         "  local_ptr_upstreams:" + (f"\\n    - {gw}" if gw else " []"),  # 局域网设备名靠主路由反查，查询记录里才显示设备名
-        "querylog:", "  enabled: true", "  file_enabled: true", "  interval: 168h", "  size_memory: 1000",
+        # 查询记录保留 24 小时（以前 168h：一周的全屋查询可达几百 MB，没有大小上限）；运行日志 1 MB × 保留 1 份（见 AGH_LOG_MAX_MB）
+        "querylog:", "  enabled: true", "  file_enabled: true", "  interval: 24h", "  size_memory: 1000",
         "statistics:", "  enabled: true", "  interval: 24h",
         "filtering:", "  protection_enabled: true", "  filtering_enabled: true", "  filters_update_interval: 24",
         "  blocking_mode: default", "  blocked_response_ttl: 10",
@@ -11324,7 +11525,10 @@ def agh_config_text(d):
               f"    name: {_agh_q(x.get('name') or x['url'])}", f"    id: {i}"]
     rules = agh_rule_lines(ab)
     L += ["whitelist_filters: []", "user_rules:" + ("" if rules else " []")] + [f"  - {_agh_q(r)}" for r in rules]
-    L += ["dhcp:", "  enabled: false", "schema_version: 34", ""]  # 34：v0.107.x 起都认，新版会自动迁移
+    L += ["dhcp:", "  enabled: false",
+          "log:", "  enabled: true", '  file: ""', f"  max_backups: {AGH_LOG_BACKUPS}", f"  max_size: {AGH_LOG_MAX_MB}", "  max_age: 3",
+          "  compress: false", "  local_time: false", "  verbose: false",
+          "schema_version: 34", ""]  # 34：v0.107.x 起都认，新版会自动迁移
     return "\\n".join(L)
 
 
@@ -11338,10 +11542,11 @@ def agh_write_config(d):
 
 
 # ---------------------------------------------------------------- 管理接口（127.0.0.1）
-def agh_api(path, body=None, timeout=5):
+def agh_api(path, body=None, timeout=5, method=None):
     req = urllib.request.Request(f"http://127.0.0.1:{AGH_WEB_PORT}/control/{path}",
                                  data=None if body is None else json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json", "User-Agent": UA}, method="GET" if body is None else "POST")
+                                 headers={"Content-Type": "application/json", "User-Agent": UA},
+                                 method=method or ("GET" if body is None else "POST"))
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with opener.open(req, timeout=timeout) as r:
         raw = r.read(4 << 20)
@@ -11467,10 +11672,32 @@ def agh_sync_redirect(d=None):
     return True
 
 
+def agh_bound_running_log():
+    """已在运行的老装机：配置里的日志轮转还是 100 MB × 不限个数，且日志已超过 4 MB 时，改好配置后重启它一次
+    （它运行时会用内存里的旧值把配置写回，只能停了再改）。改过之后日志由它自己按 1 MB 轮转，不会再触发。返回是否重启"""
+    try:
+        if os.path.getsize(AGH_LOG) <= 4 * 2**20:
+            return False
+    except OSError:
+        return False
+    if not agh_bound_log_conf(dry=True):  # 已限好（或配置里没有 log: 段）：不为它重启
+        return False
+    agh_stop()
+    agh_bound_log_conf()
+    agh_start()
+    for _ in range(40):
+        if agh_port_listening(AGH_DNS_PORT):
+            break
+        time.sleep(0.25)
+    log_err("AdGuard Home", f"运行日志超过 4 MB，已改为按 {AGH_LOG_MAX_MB} MB 轮转、保留 {AGH_LOG_BACKUPS} 份并重启")
+    return True
+
+
 def agh_tick():
     """看门狗每轮调用（30 秒）：启用时拉起 / 重启、锁定上游、同步重定向；关闭时停掉"""
     if AGH_STATE["busy"]:
         return
+    agh_clean_leftovers()
     d = load()
     if not agh_enabled(d):
         if agh_running():
@@ -11501,6 +11728,11 @@ def agh_tick():
                 agh_sync_rules()
             except Exception as e:
                 log_err("AdGuard Home 补放行规则", e)
+            try:
+                agh_bound_querylog()
+            except Exception as e:
+                log_err("AdGuard Home 查询记录上限", e)
+            agh_bound_running_log()
     agh_sync_redirect(d)
 
 
@@ -11576,7 +11808,7 @@ def agh_fetch(gh):
     if not digest:
         gh = ""  # 拿不到校验值：不走加速镜像
     _agh_job("下载", f"下载 AdGuard Home {tag}（{name}）")
-    tgz = os.path.join(AGH_DIR, ".download.tar.gz")
+    tgz = AGH_DL
     try:
         with open_url(f"{AGH_REPO}/download/{tag}/{name}", gh, timeout=30) as r, open(tgz, "wb") as f:
             hr = HashReader(r, None, int(r.headers.get("Content-Length") or 0))
@@ -11598,8 +11830,13 @@ def agh_fetch(gh):
             if not m or m.size > 200 * 2**20:
                 raise ValueError("压缩包里没有 AdGuardHome 程序")
             src = t.extractfile(m)
-            with open(tmp, "wb") as f:
-                shutil.copyfileobj(src, f)
+            try:
+                with open(tmp, "wb") as f:
+                    shutil.copyfileobj(src, f)
+            except Exception:
+                if os.path.exists(tmp):  # 解压到一半（磁盘满等）：不留下半截 AdGuardHome.new（与 Go 一致）
+                    os.remove(tmp)
+                raise
         os.chmod(tmp, 0o755)
         ver = agh_bin_version(tmp)
         if not ver:
@@ -11614,13 +11851,19 @@ def agh_fetch(gh):
 
 
 def agh_install_job(gh):
+    tmp = ""
     try:
         tmp, ver = agh_fetch(gh)
         was = agh_running()
         if was:
             _agh_job("替换", "停止旧版本")
             agh_stop()
-        os.replace(tmp, AGH_BIN)
+        try:
+            os.replace(tmp, AGH_BIN)
+        except OSError:
+            if os.path.exists(tmp):  # 替换失败：不留下 AdGuardHome.new（与 Go 一致）
+                os.remove(tmp)
+            raise
         if not os.path.isfile(AGH_CONF):
             agh_write_config(load())
         if agh_enabled():
@@ -11636,6 +11879,11 @@ def agh_install_job(gh):
     except Exception as e:
         log_err("AdGuard Home 安装", e)
         _agh_job("失败", f"安装失败：{e}", ok=False)
+        if tmp:  # 下载好但没换上（停旧版 / 替换出错）：不留约 30 MB 的 AdGuardHome.new
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
 
 def agh_install_start(gh):
@@ -17009,7 +17257,7 @@ import json, os, re, secrets, shutil, socket, threading, time, urllib.request, u
 
 from . import aghome
 from .errlog import ERRS
-from .base import CONF_DIR, FAKEIP_NETS, TPROXY_SH
+from .base import CONF_DIR, FAKEIP_NETS, LAN_DNS_SUFFIX, TPROXY_SH
 from .data import load
 from .mihomo import check_config, dns_cfg, mh_bin, safe_dev
 from .core import conns_snapshot, core
@@ -17055,7 +17303,29 @@ def self_ips():
     return out
 
 
-def dns_bypass_devices(conns=None):
+def real_ip_domains(dc):
+    """本来就拿真实 IP 的域名（mihomo 写法）：Fake-IP 过滤名单、始终不走 Fake-IP 的局域网后缀、自定义 hosts。
+    geosite: / rule-set: 条目这里没法逐个判断，不算"""
+    out = [x for x in dc.get("fake_filter") or [] if not x.lower().startswith(("geosite:", "rule-set:"))]
+    out += [x for x in LAN_DNS_SUFFIX if x not in out]
+    out += [h["domain"] for h in dc.get("hosts") or [] if h.get("domain")]
+    return out
+
+
+def _domain_hit(host, pats):
+    from .ruleutil import _mh_domain
+    for p in pats:
+        try:
+            k, v = _mh_domain(p)
+        except Exception:
+            continue
+        if (k == "domain_regex" and re.match(v, host)) or (k == "domain" and host == v) or \\
+                (k == "domain_suffix" and (host.endswith(v) if v.startswith(".") else (host == v or host.endswith("." + v)))):
+            return True
+    return False
+
+
+def dns_bypass_devices(conns=None, skip=None):
     """检测 DNS 绕过面板的设备。
 
     原理：Fake-IP 模式下，设备 DNS 经过面板时拿到的目标是 198.18.x.x；
@@ -17063,6 +17333,9 @@ def dns_bypass_devices(conns=None):
     说明该设备自己解析了域名（DNS 没经过面板，如用了主路由 DNS / 私人 DNS）。
     sing-box 1.13+ 移除了 sniff_override_destination，这种情况拿污染 IP 必死；
     mihomo 的 sniffer 会改写目标地址所以不受影响。
+
+    skip：本来就拿真实 IP 的域名（real_ip_domains：Fake-IP 过滤名单、局域网后缀、hosts）。这些域名经过面板解析也是真实 IP，
+    以前照样算成「绕过」：Windows 联网检测（msftconnecttest.com）、小米应用商店等让几乎每台设备都被误报。
 
     返回 {设备IP: {域名, ...}}；conns 为空时返回 {}。"""
     if conns is None:
@@ -17086,9 +17359,54 @@ def dns_bypass_devices(conns=None):
             continue
         if any(ip in n for n in FAKEIP_NETS):
             continue
+        if skip and _domain_hit(sniff.rstrip("."), skip):
+            continue
         # 公网 IP + 嗅探到域名 = 设备 DNS 未经过面板
         devs.setdefault(sip, set()).add(sniff)
     return devs
+
+
+def redirect_item(item, d):
+    """53 重定向实际指向的端口（nft 规则里读出来的）与应指向的端口（AdGuard Home 在服务 → 5335，否则 1053）对比。
+    以前只看规则在不在、标题写的是应指向的端口：AdGuard Home 停了而规则还指着 5335（全屋 DNS 不通），或它在服务而规则还是 1053
+    （拦截全部被绕过），都显示「已加载」"""
+    want, cur = aghome.agh_dns_port(d), aghome.agh_redirect_port()
+    if not cur or cur == want:
+        item(f"DNS 重定向 (53 → {want})", True, "已加载" + ("（AdGuard Home，再转给核心 1053）" if want != 1053 else ""))
+    elif want == 1053:
+        item(f"DNS 重定向 (53 → {cur})", False, f"AdGuard Home 没在服务，53 仍重定向到 {cur}：局域网设备的 DNS 查询没有回应",
+             "看护每 30 秒会自动改回 1053；仍不恢复时执行 /opt/mihomo-panel/tproxy.sh apply，或在「广告拦截」页重启 AdGuard Home")
+    else:
+        item(f"DNS 重定向 (53 → {cur})", "warn", f"AdGuard Home 在服务，但 53 仍重定向到 {cur}：查询没经过 AdGuard Home，拦截与查询记录不生效",
+             "看护每 30 秒会自动同步；仍不恢复时执行 /opt/mihomo-panel/tproxy.sh apply")
+
+
+def agh_items(item, d, alive):
+    """内置 AdGuard Home：状态与它自己的 DNS 端口能不能解析（局域网设备的查询实际先到它）"""
+    if not aghome.agh_enabled(d):
+        return
+    port = aghome.AGH_DNS_PORT
+    if not os.path.isfile(aghome.AGH_BIN):
+        item("AdGuard Home", "warn", "已开启但还没装好（正在下载或下载失败），DNS 暂时由核心直接解析", "在「广告拦截」页查看安装进度或重新下载")
+        return
+    if not aghome.agh_serving(d):
+        item("AdGuard Home", "warn",
+             f"进程在，但 DNS 端口 {port} 没在监听（可能正在启动），DNS 暂时由核心直接解析" if aghome.agh_running()
+             else "已开启但没在运行，DNS 暂时由核心直接解析",
+             "在「广告拦截」页重启 AdGuard Home；看它的日志（AdGuardHome.log）里的报错")
+        return
+    if d.get("proxy_mode") == "off":
+        item("AdGuard Home", "warn", "在运行，但透明代理已关闭：没有接管局域网 DNS", "在设置里选择 TProxy 或 TUN")
+        return
+    if not alive:
+        item("AdGuard Home", True, f"在运行（127.0.0.1:{port}），核心没在运行，没做解析测试")
+        return
+    try:
+        ok, ms, rc = dns_probe(("127.0.0.1", port))
+        item(f"AdGuard Home DNS (127.0.0.1:{port})", ok, f"经它解析 www.baidu.com 用时 {ms} ms" if ok else f"返回码 {rc}",
+             "它的上游必须是核心 DNS 127.0.0.1:1053（面板每 5 分钟核对）；确认 www.baidu.com 没被它的自定义规则 / 列表拦截")
+    except Exception as e:
+        item(f"AdGuard Home DNS (127.0.0.1:{port})", False, str(e)[:120], "在「广告拦截」页重启 AdGuard Home")
 
 
 def diagnose():
@@ -17141,6 +17459,8 @@ def diagnose():
     if mode == "tproxy":
         item("TProxy 规则", st == "tproxy", "nftables 规则已加载" if st == "tproxy" else "未检测到 nftables TProxy 规则",
              "在设置里重新选择「TProxy」，或执行 /opt/mihomo-panel/tproxy.sh start；需要 nftables 与 nft_tproxy 模块")
+        if st == "tproxy" and aghome.agh_enabled(d):  # TProxy 规则里同样带 53 重定向：开着 AdGuard Home 时核对它指向哪
+            redirect_item(item, d)
     elif mode == "tun":
         dev = safe_dev((d.get("tun") or {}).get("device"))
         has_tun = os.path.exists("/dev/net/tun")
@@ -17149,10 +17469,14 @@ def diagnose():
         up = os.path.isdir("/sys/class/net/" + dev)
         item(f"TUN 网卡 {dev}", up, "已创建" if up else "未找到该网卡",
              "确认核心以 root 运行且日志里没有 TUN 报错；" + tun_stack_tip() + "再试")
-        item(f"DNS 重定向 (53 → {aghome.agh_dns_port(d)})", st == "dns" or "warn", "已加载" if st == "dns" else "未加载，局域网设备需把 DNS 指向本机 1053 或开启后重试",
-             "执行 /opt/mihomo-panel/tproxy.sh dns")
+        if st == "dns":
+            redirect_item(item, d)
+        else:
+            item(f"DNS 重定向 (53 → {aghome.agh_dns_port(d)})", "warn", "未加载，局域网设备需把 DNS 指向本机 1053 或开启后重试",
+                 "执行 /opt/mihomo-panel/tproxy.sh dns")
     else:
         item("代理方式", "warn", "已关闭透明代理，仅 7890 端口（HTTP/SOCKS）可用", "在设置里选择 TProxy 或 TUN")
+    agh_items(item, d, alive)
     if alive:
         try:
             ok, ms, rc = dns_probe()
@@ -17173,7 +17497,7 @@ def diagnose():
         if sb and dns_cfg(d)["mode"] == "fake-ip":
             # sing-box 1.13+ 无 sniff_override_destination：设备 DNS 绕过面板时，
             # 规则按嗅探域名命中了代理组，但实际连的是污染 IP，必定失败（mihomo 不受影响）
-            bypass = dns_bypass_devices()
+            bypass = dns_bypass_devices(skip=real_ip_domains(dns_cfg(d)))
             if bypass:
                 detail = "；".join(f"{sip}（{len(v)} 个域名，如 {sorted(v)[0]}）"
                                    for sip, v in list(bypass.items())[:5])
@@ -17460,13 +17784,24 @@ def leak_check(live=True):
         st = st.strip().splitlines()[-1] if st.strip() else "off"
         okh = st in ("tproxy", "dns") or mode == "tun"
         port = aghome.agh_dns_port(d)
-        item("DNS 劫持", True if okh else False, ("TUN dns-hijack any:53" if mode == "tun" else f"发往旁路由 53 端口的查询重定向到 {port}"
-                                                + ("（AdGuard Home，再转给核心 1053）" if port != 1053 else ""))
-             if okh else f"未检测到 53 → {port} 重定向规则", "执行 /opt/mihomo-panel/tproxy.sh apply")
+        # 以前写的是应指向的端口：规则实际还指着另一个端口（AdGuard Home 停了仍是 5335 → 全屋 DNS 不通；它在服务仍是 1053 → 拦截被绕过）也显示正常
+        cur = aghome.agh_redirect_port() if st in ("tproxy", "dns") else 0
+        if okh and cur and cur != port:
+            item("DNS 劫持", False if port == 1053 else "warn",
+                 f"发往旁路由 53 端口的查询实际重定向到 {cur}，应为 {port}" +
+                 ("（AdGuard Home 没在服务，查询没有回应）" if port == 1053 else "（AdGuard Home 在服务，查询没经过它）"),
+                 "看护每 30 秒会自动同步；仍不恢复时执行 /opt/mihomo-panel/tproxy.sh apply")
+        else:
+            item("DNS 劫持", True if okh else False, ("TUN dns-hijack any:53" if mode == "tun" else f"发往旁路由 53 端口的查询重定向到 {port}"
+                                                    + ("（AdGuard Home，再转给核心 1053）" if port != 1053 else ""))
+                 if okh else f"未检测到 53 → {port} 重定向规则", "执行 /opt/mihomo-panel/tproxy.sh apply")
     if aghome.agh_enabled(d):
         ok = aghome.agh_serving(d)
-        item("AdGuard Home", True if ok else "warn", f"运行中，上游为核心 DNS {aghome.AGH_UPSTREAM}" if ok else "已开启但没在运行，DNS 暂时由核心直接解析",
-             "在「广告拦截」页查看 AdGuard Home 状态或点重启")
+        if ok and mode == "off":  # 透明代理关闭时没有 53 重定向，它在运行也没接管局域网 DNS
+            item("AdGuard Home", "warn", "在运行，但透明代理已关闭：没有接管局域网 DNS", "在设置里选择 TProxy 或 TUN")
+        else:
+            item("AdGuard Home", True if ok else "warn", f"运行中，上游为核心 DNS {aghome.AGH_UPSTREAM}" if ok else "已开启但没在运行，DNS 暂时由核心直接解析",
+                 "在「广告拦截」页查看 AdGuard Home 状态或点重启")
     has6 = bool(re.search(r"inet6 [23]", sh("ip -o -6 addr show scope global 2>/dev/null")[1]))
     if not d.get("ipv6"):
         item("IPv6", "warn" if has6 else True, "本机有公网 IPv6，但 IPv6 透明代理未开启：客户端可能通过主路由下发的 IPv6 DNS（RDNSS）绕过"
@@ -17481,16 +17816,19 @@ def leak_check(live=True):
          ("/etc/resolv.conf：" + "、".join(rs[:3]) + "。面板自身的外网请求经 mihomo 代理（远端解析），规则测试改用 mihomo DNS，本机只解析国内 / 直连目标")
          if rs else "/etc/resolv.conf 没有 nameserver", "把 /etc/resolv.conf 指向主路由或国内 DNS（如 223.5.5.5）")
     out = {"items": items, "live": None, "fakeip": None}
+    # 客户端查询实际走的端口：AdGuard Home 在服务时是它（5335，再转给核心），以前固定问 1053，它坏了也显示正常
+    qport = aghome.agh_dns_port(d) if mode != "off" else 1053
     if live and core_alive():
         try:
-            rc, ips = dns_probe_ip("www.google.com")
+            rc, ips = dns_probe_ip("www.google.com", ("127.0.0.1", qport))
             fake = bool(ips) and all(ipaddress.ip_address(i) in ipaddress.ip_network("198.18.0.0/15") for i in ips)
             out["fakeip"] = {"name": "www.google.com", "ips": ips, "rcode": rc, "fake": fake}
             if dc["mode"] == "fake-ip":
                 item("客户端查询测试", True if fake else "warn", f"www.google.com → {', '.join(ips) or '无记录'}" +
                      ("（Fake-IP，客户端查询不触发上游解析）" if fake else ""), "检查 Fake-IP 过滤列表是否包含该域名")
         except Exception as e:
-            item("客户端查询测试", False, f"向 127.0.0.1:1053 查询失败：{e}", "确认核心 DNS 已监听 1053")
+            item("客户端查询测试", False, f"向 127.0.0.1:{qport} 查询失败：{e}",
+                 "确认核心 DNS 已监听 1053" + ("；AdGuard Home 在服务时查询先到它，可在「广告拦截」页重启它" if qport != 1053 else ""))
         out["live"] = leak_live()
         lv = out["live"]
         if lv["ok"] is True:
@@ -18226,10 +18564,14 @@ GUARD = os.path.join(BASE, ".update-guard.sh")
 ROLLBACK_NOTE = os.path.join(BASE, ".rollback-note")
 
 
-def update_guard_script(files):
-    """更新后由独立的 shell 脚本检查新面板：90 秒内一直打不开就把 .backup 里的旧版本放回去并重启"""
+def update_guard_script(files, added=()):
+    """更新后由独立的 shell 脚本检查新面板：90 秒内一直打不开就把 .backup 里的旧版本放回去并重启；
+    本次更新新增的文件（added）一并删掉，回滚后不留新版独有的文件"""
     bak = os.path.join(BASE, ".backup")
-    cps = "\\n".join(f"  [ -f '{bak}/{f}' ] && cp '{bak}/{f}' '{local_file(f)}'" for f in files)
+    # 先拷到 .rb 再改名（与 Go 一致）：失败时删掉 .rb，不留半截文件
+    cps = "\\n".join(f"  [ -f '{bak}/{f}' ] && {{ cp '{bak}/{f}' '{local_file(f)}.rb' && mv -f '{local_file(f)}.rb' '{local_file(f)}' || rm -f '{local_file(f)}.rb'; }}"
+                     for f in files)
+    cps += "".join(f"\\n  rm -f '{local_file(f)}'" for f in added if f in files)
     restart = os.environ.get("PANEL_RESTART", "rc-service shunt restart 2>/dev/null || rc-service mihomo-panel restart")  # 回滚时服务可能已改名
     return f"""#!/bin/sh
 # 由 Shunt 面板生成：在线更新后自动检查，新版启动失败时回滚
@@ -18258,10 +18600,10 @@ rm -f "$0"
 """
 
 
-def start_update_guard(files):
+def start_update_guard(files, added=()):
     try:
         with open(GUARD, "w") as f:
-            f.write(update_guard_script(files))
+            f.write(update_guard_script(files, added))
         os.chmod(GUARD, 0o755)
         sh(f"(command -v setsid >/dev/null && setsid sh '{GUARD}' || sh '{GUARD}') >/dev/null 2>&1 &")
     except OSError as e:
@@ -22750,6 +23092,12 @@ def main():
     if os.path.isfile(ROLLBACK_NOTE):
         log_err("面板在线更新", rfile(ROLLBACK_NOTE))
         os.remove(ROLLBACK_NOTE)
+    try:  # 上次在线更新 / 回滚被打断留下的 .update、*.new、*.rb
+        from .panel_update import clean_update_residue
+        for p in clean_update_residue():
+            print(time.strftime("%F %T"), "[upgrade] 已清理上次更新残留：", p, flush=True)
+    except Exception as e:
+        log_err("清理更新残留", e)
     try:
         warn = exposure_warning()
         if warn:  # 允许外网 / 额外域名访问却没有密码：启动时记一条，面板顶部也会一直提示

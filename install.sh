@@ -15,6 +15,8 @@
 set -e
 [ "$(id -u)" = 0 ] || { echo "请用 root 运行"; exit 1; }
 SRC="$(cd "$(dirname "$0")" && pwd)"
+# 一键安装时下载用的临时目录：成功、失败都删掉（以前每装一次 /tmp 里留一份面板文件）
+DLTMP=""; trap 'if [ -n "$DLTMP" ]; then rm -rf "$DLTMP"; fi' EXIT
 GH="${GH_PROXY:-}"   # 国内可设置 GH_PROXY=https://ghfast.top/ 加速
 REPO="${PANEL_REPO:-Skycnhe/Shunt-release}"; BRANCH="${PANEL_BRANCH:-shunt}"
 CN=""; UPDATE_CORE=""; HTTPS=""; SELFTEST=""
@@ -49,7 +51,7 @@ elif [ -n "$OFF" ]; then
   [ "$BREL" = "$REL" ] || echo "!! 安装包按 Alpine $BREL 打包，本机是 $REL：包内依赖装不上时会改为联网安装"
   echo ">> 安装依赖（包内离线源）"
   if apk add --no-network --allow-untrusted --repositories-file /dev/null --repository "$OFF/apk" $PKGS openssl py3-yaml >/tmp/shunt-apk.log 2>&1; then
-    ONLINE_DEPS=""
+    ONLINE_DEPS=""; rm -f /tmp/shunt-apk.log  # 成功时不留日志；失败时留着供排查
   else
     echo "!! 包内依赖安装失败（详情 /tmp/shunt-apk.log），改为联网安装"
   fi
@@ -90,7 +92,7 @@ update-ca-certificates >/dev/null 2>&1 || true
 
 # 通过 wget | sh 运行时本地没有项目文件：从 GitHub 拉取（文件清单见仓库的 update-files.txt）
 if [ ! -f "$SRC/server.py" ]; then
-  SRC=$(mktemp -d)
+  SRC=$(mktemp -d); DLTMP="$SRC"
   # 能连上 GitHub API 时锁定到具体提交，并按 Git blob SHA1 校验每个文件；连不上时只能不校验
   MAN="$SRC/.manifest"
   REF=$(python3 - "$REPO" "$BRANCH" "$MAN" <<'PY' 2>/dev/null
@@ -183,6 +185,9 @@ for f in geoip.dat geosite.dat geoip.metadb; do
 done
 
 echo ">> 安装面板"
+# 面板在线更新被打断（断电等）留下的暂存目录与半截文件：覆盖安装时顺手清掉（.backup 回滚备份保留）
+rm -rf /opt/mihomo-panel/.update
+for f in server.py index.html tproxy.sh selftest.sh update-files.txt; do rm -f "/opt/mihomo-panel/$f.new" "/opt/mihomo-panel/$f.rb"; done
 cp "$SRC/server.py" "$SRC/index.html" "$SRC/tproxy.sh" "$SRC/selftest.sh" /opt/mihomo-panel/
 for f in icon.svg icon-180.png icon-512.png; do [ -f "$SRC/$f" ] && cp "$SRC/$f" /opt/mihomo-panel/; done
 chmod +x /opt/mihomo-panel/tproxy.sh /opt/mihomo-panel/selftest.sh

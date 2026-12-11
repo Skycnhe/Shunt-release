@@ -22,6 +22,7 @@ PICK=""; for v in $LIST; do [ "$v" = "$REL" ] && PICK=$v; done
 NAME="shunt-offline-$M-alpine$PICK.tar.gz"
 URL="https://github.com/$REPO/releases/download/offline/$NAME"
 DIR=$(mktemp -d)
+trap 'rm -rf "$DIR"' EXIT  # 下载、解压或安装失败（set -e 中途退出）时也删掉临时目录里的安装包
 echo ">> 下载 $NAME"
 dl() { if command -v curl >/dev/null; then curl -fL --retry 3 -o "$2" "$1"; else wget -O "$2" "$1"; fi; }
 { [ -n "$GH" ] && dl "$GH$URL" "$DIR/$NAME"; } || dl "$URL" "$DIR/$NAME" || { echo "!! 下载失败（国内请加 --cn）"; exit 1; }

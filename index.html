@@ -480,6 +480,8 @@ html[data-layout=classic] .hstats .chip b{font-size:16px;white-space:nowrap;over
 @media (max-width:720px){.spgrid{gap:10px;margin-bottom:10px}.spc .spv{font-size:36px}}
 .authwarn{background:var(--bad);color:#fff;font-size:13px;font-weight:600;line-height:1.5;padding:9px 16px;text-align:center}
 .login{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;padding:16px;z-index:100}
+/* 未登录 / 会话失效：抽屉（含宽屏停靠的抽屉）、手机底部导航、命令面板都在 #app 之外，要一起藏起来，不能盖在登录框上或被点 */
+html.authout #drawer,html.authout #drawer-mask,html.authout .bnav,html.authout #cmdk{display:none!important}
 .login form{width:100%;max-width:340px;display:flex;flex-direction:column;gap:12px}.login h3{margin:0}.login input{width:100%;box-sizing:border-box}
 
 /* 概览：看门狗事件换行显示，默认只列最近几条；DNS 查询结果环形图 */
@@ -1712,6 +1714,12 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
 <script>
 const $=s=>document.querySelector(s);
 let STATE={},TAB='概览',ACTIVE_RULES=[],timers=[],DEVS={},LIVE={},CONNS=[];
+// 会话失效（401 / 密码被改 / 会话过期）：authLost() 只执行一次，清掉 timers 和各页用 onAuthLost 登记的定时器、日志流；
+// 之后 api() 不再发请求（直接抛「未登录」）、toast 不再弹，各页 setTimeout 轮询链在入口用 AUTH_LOST 判断不再续排。
+// 登录成功后整页重新载入，轮询从头开始，不会叠出第二套定时器
+let AUTH_LOST=false;const AUTH_STOPS=[];
+function onAuthLost(f){AUTH_STOPS.push(f)}
+function authLost(){if(AUTH_LOST)return;AUTH_LOST=true;timers.forEach(clearInterval);timers=[];AUTH_STOPS.forEach(f=>{try{f()}catch(e){}})}
 const TABS=['概览','节点','策略组','订阅','规则','DNS','广告拦截','连接','统计','日志','测速','WARP','拓扑','设置'];
 const HOME='概览';  // 主页：不在抽屉菜单里列出，点抽屉顶部的 Shunt 图标回来
 // 地址栏 #hash ↔ 页面：#nodes 等英文名或中文页名都能直达；#overview / #home / 空 hash / 不认识的都回主页
@@ -1738,7 +1746,7 @@ async function busyBtn(b,fn){const bs=!b?[]:b.length!==undefined?Array.from(b):[
 // 提示条：右下角（手机在底部栏上方）叠放，最多 4 条；以「…」结尾的是进行中提示（带转圈，不自动消失，下一条提示直接替换它，最长 30 秒）；
 // 按文字粗分成功 / 失败加左侧色条；点击提示条立即关闭
 const TOAST_BAD=/失败|错误|无法|超时|不能|未能|无效|拒绝|不存在|不支持/,TOAST_OK=/^(已|成功)|成功|完成|已保存|已切换|已更新|已开启|已关闭|已重启|已应用/;
-function toast(t){t=String(t??'');const box=$('#toast');if(!box)return;const busy=/…$/.test(t.trim());
+function toast(t){if(AUTH_LOST)return;t=String(t??'');const box=$('#toast');if(!box)return;const busy=/…$/.test(t.trim());
   let e=box.querySelector&&box.querySelector('.tst.busy');
   if(!e||typeof document.createElement!=='function'){if(typeof document.createElement!=='function'){box.textContent=t;return}
     e=document.createElement('div');e.className='tst';e.onclick=()=>toastOut(e);box.appendChild(e);while(box.children.length>4)box.firstElementChild.remove()}
@@ -1822,15 +1830,22 @@ bgApply();
 async function api(path,method='GET',body,tmo){
   const ac=typeof AbortController==='function'?new AbortController():null,ms=tmo||(method==='GET'?90e3:330e3),
     tm=ac?setTimeout(()=>ac.abort(),ms):0,pb=method!=='GET'||/\/delay\b|speed|diag|unlock|bwtest\/run/.test(path);let r,t;
+  const lost=()=>AUTH_LOST&&path!=='/api/auth/login';  // 已掉登录：不再发请求；掉登录前发出、之后才回来的应答也丢弃
+  if(lost()){clearTimeout(tm);throw authErr()}
   if(pb)pbStart();
   try{r=await fetch(path,{method,headers:{'X-Shunt':'1','Content-Type':'application/json'},body:body?JSON.stringify(body):undefined,signal:ac?ac.signal:undefined});t=await r.text()}
   catch(e){throw new Error(e&&e.name==='AbortError'?`请求超时（${Math.round(ms/1000)} 秒无响应）`:'无法连接面板服务：'+((e&&e.message)||e))}
   finally{clearTimeout(tm);if(pb)pbEnd()}
+  if(lost())throw authErr();
   let j;try{j=(t?JSON.parse(t):{})||{}}catch{j={message:t}}
-  if(r.status===401&&j.auth&&path!=='/api/auth/login'){showLogin();throw new Error('未登录')}
+  if(r.status===401&&j.auth&&path!=='/api/auth/login'){showLogin();throw authErr()}
   if(!r.ok){const e=new Error(j.message||('HTTP '+r.status));e.status=r.status;e.data=j;throw e}return j}
 // 面板密码（默认不设置）：接口回 401 时显示登录框，登录成功后重新载入页面
-function showLogin(){const l=$('#login');if(!l.classList.contains('hide'))return;timers.forEach(clearInterval);timers=[];
+function authErr(){const e=new Error('未登录');e.status=401;e.auth=true;return e}
+// 登录框只显示一次：停掉全部轮询；关掉抽屉 / 命令面板，html.authout 隐藏抽屉、底部导航等 #app 之外的界面（停靠的抽屉、手机底栏会盖在登录框上）
+function showLogin(){const l=$('#login');authLost();if(!l.classList.contains('hide'))return;
+  try{if(typeof closePalette==='function')closePalette();if(typeof closeDrawer==='function')closeDrawer(false)}catch(e){}
+  document.documentElement.classList.add('authout');
   $('#app').classList.add('hide');l.classList.remove('hide');setTimeout(()=>$('#login-pw').focus(),50)}
 async function doLogin(ev){if(ev)ev.preventDefault();const b=$('#login-btn'),m=$('#login-msg');b.disabled=true;m.textContent='';
   try{await api('/api/auth/login','POST',{password:$('#login-pw').value});location.reload()}catch(e){m.textContent=e.message;b.disabled=false;$('#login-pw').select()}}
@@ -2090,7 +2105,8 @@ function decoy(k){const s=(decoySeed()*(k+7)*2654435761>>>0);
   return {ip:[k?1+s%223:CN_A[s%CN_A.length],(s>>>8)%256,(s>>>16)%256,1+(s>>>24)%254].join('.'),loc:DECOY_LOC[s%DECOY_LOC.length]}}
 // 有一边没查到（核心刚重启、开机网络未就绪）时，按后端给的 retry 秒数自动重查，只在概览页
 let IP_RETRY=null,IP_FAIL=0;
-function ipRetry(sec){clearTimeout(IP_RETRY);IP_RETRY=setTimeout(()=>{IP_RETRY=null;if(TAB!=='概览')return;if(document.hidden)ipRetry(sec);else loadIpInfo()},sec*1000)}
+onAuthLost(()=>{clearTimeout(IP_RETRY);IP_RETRY=null});
+function ipRetry(sec){clearTimeout(IP_RETRY);if(AUTH_LOST)return;IP_RETRY=setTimeout(()=>{IP_RETRY=null;if(TAB!=='概览'||AUTH_LOST)return;if(document.hidden)ipRetry(sec);else loadIpInfo()},sec*1000)}
 async function loadIpInfo(){let j;try{j=await api('/api/ipinfo')}catch(e){IP_FAIL++;ipRetry(Math.min(60,5*2**(IP_FAIL-1)));return}
   IP_FAIL=0;if(j.retry)ipRetry(j.retry);else{clearTimeout(IP_RETRY);IP_RETRY=null}
   const set=(ipEl,locEl,d,k)=>{const el=$(ipEl),f=decoy(k);
@@ -2138,7 +2154,7 @@ async function loadExitBw(){const el=$('#ex-bw'),d=$('#ex-bw-d');if(!el)return;l
 // 页面不可见时全部暂停；连续失败按 2、4、8…最多 30 秒退避；连接页每 2 秒拉完整连接列表（暂停时不拉），概览每 3 秒只拉连接数 / 设备数
 let _cn=0,_busy=false,_fail=0,_skip=0;
 async function tick(){
-  if(document.hidden||_busy)return;if(_skip>0){_skip--;return}_busy=true;
+  if(document.hidden||_busy||AUTH_LOST)return;if(_skip>0){_skip--;return}_busy=true;
   try{await tickOnce()}finally{_busy=false}}
 async function tickOnce(){
   try{LIVE=await api('/api/live');renderHdr(LIVE);pushHist(LIVE.up||0,LIVE.down||0);_fail=0}
@@ -2554,9 +2570,11 @@ async function routeVerify(){const t=$('#rt-target').value.trim();if(!t)return t
 
 // 广告拦截
 let AB=null,_abt=0,AB_SAVING=false;
-async function loadAB(){clearTimeout(_abt);loadAGH();try{AB=await api('/api/adblock')}catch(e){if(AB?.updating){_abt=setTimeout(loadAB,5000);return}return toast(e.message)}renderAB();if(AB.updating)_abt=setTimeout(loadAB,2500)}
+onAuthLost(()=>{clearTimeout(_abt);clearTimeout(_aght)});
+// bg：后台刷新（30 秒轮询、切回前台），失败不弹提示，避免面板断开期间每 30 秒弹一次
+async function loadAB(bg){clearTimeout(_abt);if(AUTH_LOST)return;loadAGH();try{AB=await api('/api/adblock')}catch(e){if(AB?.updating){_abt=setTimeout(()=>loadAB(1),5000);return}return bg===1||toast(e.message)}renderAB();if(AB.updating)_abt=setTimeout(loadAB,2500)}
 // 页面切回前台时重新拉一次状态（手机后台时轮询会被暂停或失败）
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&typeof TAB!=='undefined'&&TAB==='广告拦截')loadAB()})
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&typeof TAB!=='undefined'&&TAB==='广告拦截')loadAB(1)})
 function abLists(){return AB.lists.map(({name,url,enabled,scope})=>({name,url,enabled,scope:scope||'all'}))}
 // 生效范围：全部；只拦国内直连（geosite:cn 域名）；只拦国外代理（非 geosite:cn）。限定范围的列表只在规则层拦截，不进 DNS 层
 const AB_SCOPE={all:'全部',cn:'国内直连',proxy:'国外代理'};
@@ -2613,7 +2631,7 @@ async function abCheck(){const d=$('#ab-check').value.trim();if(!d)return toast(
 
 // 内置 AdGuard Home：开启后隐藏面板自带广告拦截的卡片（AdGuard Home 负责拦截，面板只看护它、锁定上游）
 let AGH=null,_aght=0;
-async function loadAGH(){clearTimeout(_aght);try{AGH=await api('/api/agh')}catch(e){$('#agh-body').innerHTML=`<div class="mut small">${esc(e.message)}</div>`;return}renderAGH();
+async function loadAGH(){clearTimeout(_aght);if(AUTH_LOST)return;try{AGH=await api('/api/agh')}catch(e){$('#agh-body').innerHTML=`<div class="mut small">${esc(e.message)}</div>`;return}renderAGH();
   if(AGH.busy||(AGH.enabled&&!AGH.serving))_aght=setTimeout(()=>{if(TAB==='广告拦截')loadAGH()},AGH.busy?1500:5000)}
 function renderAGH(){const a=AGH,on=a.enabled;$('#agh-on').checked=on;$('#agh-on').disabled=!!a.busy;
   document.querySelectorAll('section[data-tab="广告拦截"]>.card:not(#agh-card)').forEach(c=>c.style.display=on?'none':'');
@@ -2708,7 +2726,8 @@ function statSummary(ser){const has=ser.filter(d=>d.has),tot=has.reduce((a,d)=>a
 const pctTxt=(v,t)=>!(t>0)?'0%':(v/t*100<0.1&&v>0?'<0.1':(v/t*100).toFixed(v/t*100<10?1:0))+'%';
 function stSplit(id,u,d){const e=$(id);if(!e)return;const t=(u||0)+(d||0),pu=t?u/t*100:0;
   e.innerHTML=`<i class="d" style="width:${(100-pu).toFixed(2)}%"></i><i class="u" style="width:${pu.toFixed(2)}%"></i>`;e.title=`下载 ${pctTxt(d,t)} · 上传 ${pctTxt(u,t)}`}
-async function loadStats(){try{STATS=await api('/api/stats');await loadDevs()}catch(e){$('#st-dev').innerHTML=$('#st-node').innerHTML=`<tr><td colspan="5" class="bad">${esc(e.message)}</td></tr>`;return toast(e.message)}
+// bg：30 秒后台刷新，失败不弹提示（顶栏已显示断开），只有打开页面时的加载失败才提示
+async function loadStats(bg){try{STATS=await api('/api/stats');await loadDevs()}catch(e){$('#st-dev').innerHTML=$('#st-node').innerHTML=`<tr><td colspan="5" class="bad">${esc(e.message)}</td></tr>`;return bg||toast(e.message)}
   const t=STATS.today||{},m=STATS.month||{};ST_SER=daySeries(STATS.days,new Date(),30);const sm=statSummary(ST_SER);
   $('#st-today').textContent=`↑ ${fmt(t.up)} · ↓ ${fmt(t.down)}`;setNum($('#st-today-sum'),fmt((t.up||0)+(t.down||0)));stSplit('#st-today-bar',t.up||0,t.down||0);
   $('#st-month').textContent=`↑ ${fmt(m.up)} · ↓ ${fmt(m.down)}`;setNum($('#st-month-sum'),fmt((m.up||0)+(m.down||0)));stSplit('#st-month-bar',m.up||0,m.down||0);
@@ -2754,13 +2773,16 @@ function openLogs(){document.querySelectorAll('#log-src button').forEach(b=>{b.c
   logKwLoad();const live=LOG_SRC==='live';$('#livelog').classList.toggle('hide',!live);$('#filelog').classList.toggle('hide',live);
   ['#log-level','#log-kw','#log-pause','#log-cnt'].forEach(k=>$(k).closest('label')?$(k).closest('label').classList.toggle('hide',!live):$(k).classList.toggle('hide',!live));
   if(live)startLive();else{stopLive();loadLogs()}}
-async function startLive(){stopLive();if(TAB!=='日志'||LOG_SRC!=='live')return;
-  let tk;try{tk=(await api('/api/logticket','POST',{})).ticket}catch(e){$('#log-st').innerHTML='<span class="bad">● '+esc(e.message)+'</span>';return}
+onAuthLost(()=>{clearTimeout(startLive._t);stopLive()});
+async function startLive(){stopLive();clearTimeout(startLive._t);if(TAB!=='日志'||LOG_SRC!=='live'||AUTH_LOST)return;
+  // 取票据失败（面板重启 / 断网）也要续排重连：以前直接 return，面板恢复后实时日志一直停在报错，要切走再切回来才恢复
+  let tk;try{tk=(await api('/api/logticket','POST',{})).ticket}catch(e){$('#log-st').innerHTML='<span class="bad">● '+esc(e.message)+'</span>';
+    if(!e.auth){clearTimeout(startLive._t);startLive._t=setTimeout(startLive,5000)}return}
   if(TAB!=='日志'||LOG_SRC!=='live'||ES)return;
   ES=new EventSource(`/api/logstream?level=${$('#log-level').value}&ticket=${encodeURIComponent(tk)}`);
   $('#log-st').textContent='连接中…';
   ES.onopen=()=>{$('#log-st').innerHTML='<span class="ok">● 实时</span>'};
-  ES.onerror=()=>{$('#log-st').innerHTML='<span class="warn">● 重连中</span>';if(ES){ES.close();ES=null}clearTimeout(startLive._t);startLive._t=setTimeout(startLive,3000)};
+  ES.onerror=()=>{$('#log-st').innerHTML='<span class="warn">● 重连中</span>';if(ES){ES.close();ES=null}clearTimeout(startLive._t);if(!AUTH_LOST)startLive._t=setTimeout(startLive,3000)};
   ES.onmessage=e=>{let j;try{j=JSON.parse(e.data)}catch{j={type:'info',payload:e.data}}
     const L=LOGS[LOGS.length-1];if(j.retry&&L&&L.p===j.payload){L.n=(L.n||1)+1;L.t2=new Date().toLocaleTimeString('zh-CN',{hour12:false});if(!$('#log-pause').checked)renderLive();return}  // 内核重启期间每 3 秒重连一次：同一条提示只显示一行
     if(/missing fakeip record/i.test(j.payload||'')){const now=Date.now(),F=FKREC;  // sing-box 重启后客户端仍拿旧 Fake-IP 连接：30 秒内的同类报错合并成一行
@@ -2937,7 +2959,7 @@ async function fillHealthCfg(){try{const j=await api('/api/health/status');const
   $('#hc-status').textContent='健康检查：'+(c.enabled?'已启用':'未启用')+'，'+st}catch(e){}}
 async function saveHealthCfg(){try{const j=await api('/api/health/cfg','PUT',{enabled:$('#hc-enabled').checked,time:$('#hc-time').value,warn_days:+$('#hc-warn').value,hide_days:+$('#hc-hide').value});toast(j.ok?'健康检查设置已保存':(j.message||'保存失败'));fillHealthCfg()}catch(e){toast(e.message);fillHealthCfg()}}  // 失败时表单恢复成已保存的值
 // 只保留一个轮询：以前每点一次就多开一个 3 秒定时器（检查进行中再点也会），且一次请求失败就停止、状态不再刷新
-let HC_POLL=null;
+let HC_POLL=null;onAuthLost(()=>{clearInterval(HC_POLL);clearInterval(BW_POLL)});
 async function runHealthCheck(){try{toast('开始检查…');const j=await api('/api/health/check','POST');toast(j.message);clearInterval(HC_POLL);let fails=0;
   HC_POLL=setInterval(async()=>{try{const s=await api('/api/health/status');fails=0;fillHealthCfg();if(!s.running){clearInterval(HC_POLL);HC_POLL=null;if(TAB==='节点')loadProxies()}}
     catch(e){if(++fails>=10){clearInterval(HC_POLL);HC_POLL=null}}},3000)}catch(e){toast(e.message)}}
@@ -2995,14 +3017,14 @@ function svcBusy(on,a){SVC_ING=on&&SVC_TXT[a]?a:'';['#h-restart','#h-stop','#h-s
   const r=$('#h-run');if(r)r.textContent=on&&SVC_TXT[a]?SVC_TXT[a]+'中…':(STATE.running?'运行中':'已停止')}
 async function svc(a){if(a==='stop'&&!confirm('停止代理核心？\n停止后经旁路由的设备将无法上网（看门狗不会自动拉起，需手动启动）。'))return;
   if(a==='restart'&&!confirm('重启代理核心？现有连接会断开。'))return;
-  if(!SVC_TXT[a]){try{toast('执行中…');const j=await api('/api/service','POST',{action:a});toast(j.message||'完成');setTimeout(loadState,1500)}catch(e){toast(e.message)}return}
+  if(!SVC_TXT[a]){try{toast('执行中…');const j=await api('/api/service','POST',{action:a});toast(j.message||'完成');setTimeout(()=>loadState().catch(()=>{}),1500)}catch(e){toast(e.message)}return}
   svcBusy(true,a);
   try{let s;
     try{s=await api('/api/service','POST',{action:a});toast(s.message||'执行中…')}
     catch(e){s=await api('/api/service').catch(()=>({}));if(!s.busy)throw e;toast(e.message);svcBusy(true,s.act||a)}  // 409：别的标签页 / 看门狗正在操作，跟着等它完成
     // 后台完成即止：每 0.2 秒查一次（应答只有几十字节），完成后立刻按结果刷新顶栏，不等下一轮状态轮询。
     // 后端最长：rc-service 90 秒 + 卡住时 zap 重试 90 秒 + pid 确认 8 秒，轮询覆盖 4 分钟
-    for(let i=0;i<1200&&s.busy;i++){await new Promise(r=>setTimeout(r,200));try{s=await api('/api/service')}catch(e){}}
+    for(let i=0;i<1200&&s.busy&&!AUTH_LOST;i++){await new Promise(r=>setTimeout(r,200));try{s=await api('/api/service')}catch(e){}}
     svcBusy(false,a);if(!s.busy&&typeof s.alive==='boolean'){STATE.running=s.alive;renderCore(s.alive)}
     toast(s.busy?SVC_TXT[s.act||a]+'仍在进行，请稍后刷新':(s.message||'完成'))}
   catch(e){toast(e.message)}
@@ -3102,7 +3124,7 @@ async function swCheck(){$('#sw-chk').disabled=true;try{const j=await api('/api/
     const a=SW_J.cache.items.find(x=>(x.variant?'singbox:'+x.variant:x.id)===swKey(SW_J)),rv=a&&j.remote[a.id];if(a&&a.version&&rv&&!rv.startsWith('✗'))verSave('core-'+SW_J.core,a.version,rv,rv!==a.version)}catch(e){toast(e.message)}$('#sw-chk').disabled=false}
 async function swDl(item,force){if(force&&!confirm('已是最新版本，仍要重新下载？'))return;try{await saveGhProxy();const j=await api('/api/coreswitch','POST',item?{action:'download',item,force}:{action:'prefetch'});toast(j.message);swCachePoll()}catch(e){toast(e.message)}}
 async function swAuto(on){try{const j=await api('/api/coreswitch','POST',{action:'prefetch_auto',enabled:on});toast(j.message)}catch(e){toast(e.message);$('#sw-auto').checked=!on}}  // 失败时开关恢复原状
-let SW_CPOLL=null;
+let SW_CPOLL=null;onAuthLost(()=>{clearInterval(SW_CPOLL);clearInterval(SW_POLL);clearInterval(CORE_POLL)});
 function swCachePoll(){clearInterval(SW_CPOLL);$('#sw-cache-log').textContent='正在后台下载内核…';let fails=0;
   // 连续 10 次拉不到进度（面板重启 / 断网）就停下并提示，以前每 3 秒一直轮询下去
   SW_CPOLL=setInterval(async()=>{let j;try{j=await api('/api/coreswitch');fails=0}catch(e){if(++fails>=10){clearInterval(SW_CPOLL);SW_CPOLL=null;$('#sw-cache-log').textContent='无法获取下载进度：'+e.message+'（下载可能仍在后台进行，稍后刷新页面查看）'}return}SW_J=j;if(!j.cache.busy){clearInterval(SW_CPOLL);SW_CPOLL=null;loadCoreSw()}},3000)}
@@ -3256,7 +3278,7 @@ async function start(){
   // 设备名单只在用得到它的概览 / 连接 / 统计页轮询（统计页 loadStats 自带）；站点延迟卡片只在概览，测速也只在概览跑
   timers.forEach(clearInterval);timers=[setInterval(tick,1000),setInterval(vis(()=>{if(TAB==='概览')testSites()}),60000),setInterval(vis(()=>loadState().catch(()=>{})),15000),
     setInterval(vis(()=>{if(TAB==='概览'||TAB==='连接')loadDevs()}),30000),
-    setInterval(vis(()=>{if(TAB==='统计')loadStats();if(TAB==='概览')loadAdStat();if(TAB==='广告拦截')loadAB()}),30000)];
+    setInterval(vis(()=>{if(TAB==='统计')loadStats(1);if(TAB==='概览')loadAdStat();if(TAB==='广告拦截')loadAB(1)}),30000)];
   loadDevs();tick();bgSync()}
 // 切回前台时立即刷新一次
 document.addEventListener('visibilitychange',()=>{if(document.hidden||$('#app').classList.contains('hide'))return;_skip=0;tick();loadState().catch(()=>{});if(TAB==='节点')loadProxies()});
@@ -3291,14 +3313,16 @@ function renderSpeed(){if(!SPD)return;spdCard('cn');spdCard('intl');
   const h=SPD.hist||[],hm=Math.max(1,...h.map(r=>r.ok?+r.peak||+r.mbps||0:0));$('#spd-hist').innerHTML=h.length?h.map(r=>`<tr><td class="num0">${spdTime(r.t)}</td><td><span class="tag">${SPD_K[r.kind]||esc(r.kind)}</span></td>
     <td class="num spdl ${r.ok?spdCls(r.mbps):'bad'}">${r.ok?`<span>${r.mbps} Mbps</span><i style="--w:${Math.min(100,r.mbps/hm*100).toFixed(1)}%"></i>`:'失败'}</td><td class="num">${r.ok?r.peak+' Mbps':'-'}</td><td class="num ${r.ms>0?dcls(r.ms):''}">${dtxt(r.ms)}</td><td class="mut">${esc(r.src||r.error||'')}</td></tr>`).join('')
     :'<tr><td colspan="6"><div class="empty"><div class="et">暂无记录</div><div class="mut small">点「全部测速」测一次国内直连和国外代理带宽</div></div></td></tr>'}
-async function loadSpeed(){clearTimeout(SPD_T);try{SPD=await api('/api/speed');renderSpeed()}catch(e){$('#spd-hist').innerHTML=`<tr><td colspan="6" class="bad">${esc(e.message)}</td></tr>`;return}
+onAuthLost(()=>clearTimeout(SPD_T));
+async function loadSpeed(){clearTimeout(SPD_T);if(AUTH_LOST)return;try{SPD=await api('/api/speed');renderSpeed()}catch(e){$('#spd-hist').innerHTML=`<tr><td colspan="6" class="bad">${esc(e.message)}</td></tr>`;return}
   try{if(!BW)BW=await api('/api/bwtest');renderBwSpd()}catch(e){}
   if(SPD.running&&TAB==='测速')SPD_T=setTimeout(loadSpeed,600);perfFollow()}
 async function spdStart(kind,b){b.disabled=true;try{const j=await api('/api/speed','POST',{kind});if(!j.ok)toast(j.message);SPD=j;renderSpeed()}
   catch(e){toast(e.message);b.disabled=false}loadSpeed()}
 // WARP（预览版）：账号 / 节点 / 本地优选端点
 let WARP={},WARP_T=null,WARP_T0=0;
-async function loadWarp(){clearTimeout(WARP_T);if(typeof loadLanding==='function'&&!WARP_T0){WARP_T0=1;loadLanding()}try{WARP=await api('/api/warp')}catch(e){return toast(e.message)}renderWarp();
+onAuthLost(()=>clearTimeout(WARP_T));
+async function loadWarp(){clearTimeout(WARP_T);if(AUTH_LOST)return;if(typeof loadLanding==='function'&&!WARP_T0){WARP_T0=1;loadLanding()}try{WARP=await api('/api/warp')}catch(e){return toast(e.message)}renderWarp();
   if(WARP.scan&&WARP.scan.running&&TAB==='WARP')WARP_T=setTimeout(loadWarp,1000)}
 function renderWarp(){const a=WARP.account,s=WARP.scan||{};
   $('#warp-acc').innerHTML=a?`<div class="small">节点 <b>${esc(a.name)}</b>${a.in_nodes?'':' <span class="warn">（不在手动节点里，点「重新加入节点」）</span>'} · 端点 <b>${esc(a.endpoint)}</b> · 地址 ${esc(a.v4)}${a.v6?' / '+esc(a.v6):''} · reserved ${esc((a.reserved||[]).join(','))} · 私钥 ${esc(a.private_key)}${a.created?' · 注册于 '+esc(a.created):''}</div>`:'<div class="mut small">还没有 WARP 账号</div>';
@@ -3396,13 +3420,14 @@ let TP=null,TPO=null,TPC=new Set(),TPS={},TPT=0,TPB=false;
 const TP_ST={'round-robin':'轮询','consistent-hashing':'一致性哈希','sticky-sessions':'粘性会话'};
 const tpSpd=b=>fmt(b)+'/s';
 // 请求失败（核心重启中、面板重载）也要续上定时器：以前直接 return，拓扑页从此不再刷新，要切走再切回来才恢复
-async function loadTopo(){if(TPB)return;TPB=true;try{TP=await api('/api/lbtopo')}catch(e){TPB=false;if(!TP)$('#tp-list').innerHTML=`<div class="card mut small" style="padding:16px 18px">${esc(e.message)}</div>`;clearTimeout(TPT);TPT=setTimeout(tpTick,5000);return}TPB=false;
+onAuthLost(()=>{clearTimeout(TPT);clearTimeout(OTPT)});
+async function loadTopo(){if(TPB||AUTH_LOST)return;TPB=true;try{TP=await api('/api/lbtopo')}catch(e){TPB=false;if(!TP)$('#tp-list').innerHTML=`<div class="card mut small" style="padding:16px 18px">${esc(e.message)}</div>`;clearTimeout(TPT);TPT=setTimeout(tpTick,5000);return}TPB=false;
   if(!TPO)TPO=new Set();
   const names=new Set((TP.groups||[]).map(g=>g.name));
   for(const n of [...TPO])if(!names.has(n))TPO.delete(n);  // 已不在用的组从展开集里删掉
   for(const n of names)if(!TPC.has(n))TPO.add(n);  // 新出现的在用组自动展开（手动收起过的除外）
   renderTopo();clearTimeout(TPT);TPT=setTimeout(tpTick,2000)}
-function tpTick(){if(TAB!=='拓扑')return;if(document.hidden){TPT=setTimeout(tpTick,2000);return}loadTopo()}  // TPO 为空也要取：空态下新组变在用时页面才刷新
+function tpTick(){if(TAB!=='拓扑'||AUTH_LOST)return;if(document.hidden){TPT=setTimeout(tpTick,2000);return}loadTopo()}  // TPO 为空也要取：空态下新组变在用时页面才刷新
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&TAB==='拓扑')loadTopo()});
 function tpToggle(n){if(TPO.has(n)){TPO.delete(n);TPC.add(n)}else{TPO.add(n);TPC.delete(n)}renderTopo();if(TPO.has(n))loadTopo()}
 function tpSort(n,s){TPS[n]=s;renderTopo()}
@@ -3448,10 +3473,10 @@ addEventListener('resize',()=>{if(TAB==='拓扑'&&TP)tpDraw()});
 // 概览「当前负载均衡」小拓扑：🚀 节点选择当前链路上的负载均衡组 → 成员节点（与拓扑页同一份 /api/lbtopo），只在概览可见时每 2 秒刷新
 let OTP=null,OTPT=0,OTPB=false;const OTP_MAX=8;
 function otpGroup(){const ch=typeof nowChain==='function'?nowChain(SEL):[];return ch.find(n=>PROXIES[n]?.type==='LoadBalance')||''}
-async function loadOvTopo(){const card=$('#ovtp');if(!card||OTPB)return;clearTimeout(OTPT);const gn=otpGroup();
+async function loadOvTopo(){const card=$('#ovtp');if(!card||OTPB||AUTH_LOST)return;clearTimeout(OTPT);const gn=otpGroup();
   if(!gn){OTP=null;renderOvTopo('');OTPT=setTimeout(ovTopoTick,5000);return}
   OTPB=true;try{OTP=await api('/api/lbtopo')}catch(e){OTP=null}OTPB=false;renderOvTopo(gn);OTPT=setTimeout(ovTopoTick,2000)}
-function ovTopoTick(){if(TAB!=='概览')return;if(document.hidden){OTPT=setTimeout(ovTopoTick,2000);return}loadOvTopo()}
+function ovTopoTick(){if(TAB!=='概览'||AUTH_LOST)return;if(document.hidden){OTPT=setTimeout(ovTopoTick,2000);return}loadOvTopo()}
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&TAB==='概览')loadOvTopo()});
 function renderOvTopo(gn){const el=$('#ovtp-body'),sub=$('#ovtp-sub');if(!el)return;
   const ch=typeof nowChain==='function'?nowChain(SEL):[];
@@ -3873,7 +3898,8 @@ function cipherHtml(j){if(!j||j.aes===true)return j&&j.aes===true?`<div class="m
     +`</tbody></table></div>${j.total>ns.length?`<div class="mut small">共 ${j.total} 个，只列出前 ${ns.length} 个</div>`:''}`}
 function perfStop(){clearTimeout(PERF_T);PERF_T=null}
 // PERF_BUSY：请求还没回来时不再开第二条轮询链（两条链各自 setTimeout，会留下清不掉的孤儿定时器）
-async function perfTick(){perfStop();if(TAB!=='测速'||PERF_BUSY)return;let j;PERF_BUSY=true;
+onAuthLost(()=>{perfStop();devtStop()});
+async function perfTick(){perfStop();if(TAB!=='测速'||PERF_BUSY||AUTH_LOST)return;let j;PERF_BUSY=true;
   try{j=await api('/api/perf');PERF_FAIL=0}catch(e){const el=$('#perf');if(el)el.innerHTML=`<span class="bad small">${esc(e.message)}</span>`;if(++PERF_FAIL>=5)return}finally{PERF_BUSY=false}
   const el=$('#perf');if(j&&el)el.innerHTML=perfHtml(j);
   if(j&&!PERF_CIPHER){PERF_CIPHER=true;api('/api/perf/cipher').then(c=>{const ce=$('#perf-cipher');if(ce)ce.innerHTML=cipherHtml(c)}).catch(()=>{PERF_CIPHER=false})}
@@ -3898,7 +3924,7 @@ async function abLoad(){const el=$('#ab-guide');if(!el)return;let j;try{j=await 
 // 设备实时流量（统计页）
 function devtStop(){clearTimeout(DEVT_T);DEVT_T=null}
 // 页面在后台（切到别的应用）时不请求，只排下一次；DEVT_BUSY 同 PERF_BUSY
-async function devtLoad(force){devtStop();if(TAB!=='统计'&&!force||DEVT_BUSY)return;const el=$('#devt');if(!el)return;
+async function devtLoad(force){devtStop();if(TAB!=='统计'&&!force||DEVT_BUSY||AUTH_LOST)return;const el=$('#devt');if(!el)return;
   if(document.hidden&&!force){DEVT_T=setTimeout(devtLoad,3000);return}let j;DEVT_BUSY=true;
   try{j=await api('/api/devtraffic');DEVT_FAIL=0}catch(e){el.innerHTML=`<tr><td colspan="6" class="bad">${esc(e.message)}</td></tr>`;if(++DEVT_FAIL<5&&TAB==='统计')DEVT_T=setTimeout(devtLoad,6000);return}finally{DEVT_BUSY=false}
   if(!j.running)el.innerHTML=`<tr><td colspan="6" class="mut">${esc(j.message||'内核没在运行')}</td></tr>`;
