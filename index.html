@@ -416,7 +416,8 @@ const v=prompt(`设备 ${ip}${mac?'（'+mac+'）':''} 的备注名称（留空�
 const d=Object.assign({},STATE.devices||{});delete d[ip];if(mac)delete d[mac];if(v.trim())d[mac||ip]=v.trim();
 try{await api('/api/devices','PUT',{devices:d});STATE.devices=d;await loadDevs();toast('已保存');if(TAB==='统计')loadStats()}catch(e){toast(e.message)}}
 let PROXIES={},NSORT=localStorage.getItem('mp_nsort')||'default',GL=[],GALL=[],HIDEDEAD=localStorage.getItem('mp_hidedead')==='1';
-let HEALTHR={},HEALTHC={},HF=localStorage.getItem('mp_hf')||'all'; 
+let HEALTHR={},HEALTHC={},HF=localStorage.getItem('mp_hf')||'all';
+let VIA={}; 
 let DIRECT_D; 
 const isDead=n=>!isGroup(n)&&(()=>{const d=lastDelay(n);return d!==undefined&&d<=0})();
 const grpTested=list=>list.some(n=>!isGroup(n)&&(lastDelay(n)||0)>0);
@@ -433,6 +434,7 @@ document.querySelectorAll('#hf button').forEach(b=>{b.classList.toggle('on',b.da
 try{PROXIES=await loadPX();try{const j=await api('/api/direct_delay');if(j.ms>0)DIRECT_D=j.ms}catch(e){}
 try{const h=await api('/api/health/status');HEALTHR=h.records||{};HEALTHC=h.cfg||{}}catch(e){}
 try{const bw=await api('/api/bwtest');BW=bw;BWRES=bw.results||{}}catch(e){}
+try{VIA=(await api('/api/via')).via||{}}catch(e){}
 renderGroups();BWALL=null;fillBwCfg()}catch(e){$('#node-groups').innerHTML=`<div class="card bad">${esc(e.message)}</div>`;$('#policies').innerHTML=''}}
 function hLevel(n){const r=HEALTHR[n];if(!r)return 'ok';if(r.hidden)return 'hidden';
 const fd=r.fail_days||0,wc=HEALTHC.warn_days||3,hc=HEALTHC.hide_days||7;
@@ -495,33 +497,39 @@ return `<div class="card gcard ${gOpen(g)?'open':''}" id="gc${i}"><div class="gh
         const s2=sg?`<div class="sub2">${esc(GT[PROXIES[n].type]||'')}${PROXIES[n].now?' → '+esc(PROXIES[n].now):''}</div>`:'';
         const unh=hLevel(n)==='hidden'?`<button class="btn g sm" onclick="event.stopPropagation();unhideNode(${jsq(n)})">取消隐藏</button>`:'';
         return `<div class="node ${n===p.now&&!lb?'sel':''} ${lb?'lbm':''}" onclick="pick(${i},${j})" title="${esc(n)}">
-        <div class="n">${hIcon(n)}${sg?'📁 ':''}${esc(n)}</div>${s2}<div class="d"><span class="mut nt">${esc(sg?'分组':PROXIES[n]?.type||'')}</span> <span class="${dcls(d)} nd">${dtxt(d)}</span> ${bwTxt(n)}</div>${dbar(d)}${unh}</div>`}).join('')}</div>`).join('')}</div></div>`}).join('')||(filt?'<div class="card empty"><div class="et">没有匹配的节点</div><div class="mut small">换个关键词，或清除地区筛选</div><button class="btn g sm" onclick="NF={q:\'\',r:\'\'};$(\'#nf-q\').value=\'\';renderGroups()">清除筛选</button></div>':emptyNodes());
+        <div class="n">${hIcon(n)}${sg?'📁 ':''}${esc(n)}</div>${s2}<div class="d"><span class="mut nt">${esc(sg?'分组':PROXIES[n]?.type||'')}</span> <span class="${dcls(d)} nd">${dtxt(d)}</span> ${bwTxt(n)}</div>${dbar(d)}<div class="row" style="gap:4px;margin-top:2px">${viaTag(n)}<button class="btn g sm" title="给这个${sg?'组':'节点'}指定前置节点 / 组（链式代理）" onclick="event.stopPropagation();editVia(this,${jsq(n)})">⛓ 前置</button>${unh}</div></div>`}).join('')}</div>`).join('')}</div></div>`}).join('')||(filt?'<div class="card empty"><div class="et">没有匹配的节点</div><div class="mut small">换个关键词，或清除地区筛选</div><button class="btn g sm" onclick="NF={q:\'\',r:\'\'};$(\'#nf-q\').value=\'\';renderGroups()">清除筛选</button></div>':emptyNodes());
   // 按钮文字表示当前状态（以前开启后改成「显示超时」，看着像没生效）：开启时高亮并显示隐藏了多少个，再点一次恢复显示
   const hb=$('#hidedead');hb.classList.toggle('on',HIDEDEAD);hb.textContent=HIDEDEAD?`已隐藏 ${DS.size} 个超时`:`隐藏超时${DS.size?`（${DS.size}）`:''}`;
   hb.title=HIDEDEAD?'已隐藏测速超时的节点，再点一次恢复显示（当前选中的节点照常显示）':'隐藏测速超时、以及组里测过速却没有延迟（显示 --）的节点；当前选中的节点照常显示';
   renderPolicies()}
+// 通用链式代理：给节点 / 自定义组设前置（流量经前置再到该出口）。选项 = 全部组 + 全部节点（除自己）
+function viaOptions(self,cur){const names=Object.keys(PROXIES).filter(n=>n!=='GLOBAL'&&n!==self);
+  return `<option value="">无前置（直连出口）</option>`+names.map(n=>`<option value="${esc(n)}" ${n===cur?'selected':''}>${isGroup(n)?'📁 ':''}${esc(n)}</option>`).join('')}
+async function setVia(name,via){try{toast('正在校验并应用…');const j=await api('/api/via','PUT',{name,via});VIA=j.via||{};toast(j.message);loadProxies();if(TAB==='策略组')loadGroupsPage()}catch(e){toast(e.message);loadProxies()}}
+function editVia(el,n){el.outerHTML=`<select class="via-sel" onclick="event.stopPropagation()" onchange="setVia(${jsq(n)},this.value)">${viaOptions(n,VIA[n]||'')}</select>`;
+document.querySelector('.via-sel')?.focus()}
+function viaTag(n){return VIA[n]?`<span class="tag" title="链式代理：经前置「${esc(VIA[n])}」再到此出口">⛓ 经 ${esc(VIA[n])}</span>`:''}
 function renderPolicies(){const sel=GL.filter(g=>g!=='GLOBAL'&&PROXIES[g].type==='Selector'&&(PROXIES[g].all||[]).length>1);
-  $('#pol-card').classList.toggle('hide',!sel.length);
-  $('#policies').innerHTML=sel.map(g=>{const p=PROXIES[g],i=GL.indexOf(g),d=lastDelay(g);
-    return `<div class="pitem"><div class="pl"><span>${esc(g)}</span>${(STATE.group_meta||{})[g]?.kind==='custom'?'<span class="tag k-cus">自定义</span>':''}<span class="sp"></span><span class="${dcls(d)} small">${d!==undefined?dtxt(d):''}</span></div>
-<select onchange="pickName(${i},this.value)">${p.all.map(n=>`<option ${n===p.now?'selected':''} value="${esc(n)}">${isGroup(n)?'📁 ':''}${esc(n)}</option>`).join('')}</select></div>`}).join('')}
+$('#pol-card').classList.toggle('hide',!sel.length);
+$('#policies').innerHTML=sel.map(g=>{const p=PROXIES[g],i=GL.indexOf(g),d=lastDelay(g);
+return `<div class="pitem"><div class="pl"><span>${esc(g)}</span>${(STATE.group_meta||{})[g]?.kind==='custom'?'<span class="tag k-cus">自定义</span>':''}<span class="sp"></span><span class="${dcls(d)} small">${d!==undefined?dtxt(d):''}</span></div>
+      <select onchange="pickName(${i},this.value)">${p.all.map(n=>`<option ${n===p.now?'selected':''} value="${esc(n)}">${isGroup(n)?'📁 ':''}${esc(n)}</option>`).join('')}</select></div>`}).join('')}
 const LB_MAIN=['🚀 节点选择','📹 YouTube','🔍 Google','📲 Telegram','🤖 AI 服务','🎬 Netflix','🐟 漏网之鱼','🛡️ Google 专用'];
 const LB_TIP='负载均衡（轮询 / 哈希）把连接分到组内多个节点：单线程下载只走其中一个，出口 IP 也会变。日常主出口建议用竞技组';
 function lbConfirm(g,n){return !(PROXIES[n]?.type==='LoadBalance'&&LB_MAIN.includes(g))||confirm(`把「${g}」指向「${n}」？\n\n${LB_TIP}。`)}
-// 取消确认 / 不能切换 / 切换失败时重画「策略选择」下拉框：以前下拉框停在没切成功的选项上，与实际不符
 async function pickName(i,n){const g=GL[i],p=PROXIES[g];if(!p)return;if(!lbConfirm(g,n))return renderPolicies();
-  if(p.type==='LoadBalance'){toast('负载均衡组按策略自动分配连接，不能手动指定节点');return renderPolicies()}
-  if(!['Selector','URLTest','Fallback','Smart'].includes(p.type)){toast('该组不支持手动切换');return renderPolicies()}
-  try{await core('/proxies/'+encodeURIComponent(g),'PUT',{name:n});
-    toast(p.type==='Selector'?`${g} → ${n}`:`${g} 已固定为 ${n}（点 📌 取消固定恢复自动）`);loadProxies()}catch(e){toast(e.message);renderPolicies()}}
+if(p.type==='LoadBalance'){toast('负载均衡组按策略自动分配连接，不能手动指定节点');return renderPolicies()}
+if(!['Selector','URLTest','Fallback','Smart'].includes(p.type)){toast('该组不支持手动切换');return renderPolicies()}
+try{await core('/proxies/'+encodeURIComponent(g),'PUT',{name:n});
+toast(p.type==='Selector'?`${g} → ${n}`:`${g} 已固定为 ${n}（点 📌 取消固定恢复自动）`);loadProxies()}catch(e){toast(e.message);renderPolicies()}}
 function pick(i,j){pickName(i,GALL[i][j])}
 async function unfix(i){try{await core('/proxies/'+encodeURIComponent(GL[i]),'DELETE');toast('已取消固定，恢复自动选择');loadProxies()}catch(e){toast(e.message)}}
 async function testGroup(i,btn){btn.disabled=true;btn.classList.add('busy');btn.textContent='测速中…';
-  await testGroupKeep(GL[i]);
-  btn.disabled=false;btn.classList.remove('busy');btn.textContent='测速';loadProxies()}
+await testGroupKeep(GL[i]);
+btn.disabled=false;btn.classList.remove('busy');btn.textContent='测速';loadProxies()}
 async function testAll(btn){btn.disabled=true;btn.classList.add('busy');btn.textContent='测速中…';
-  const gs=['GLOBAL'].concat(PROXIES[G_MANUAL]?[G_MANUAL]:[]);
-  await Promise.all(gs.map(g=>core(`/group/${encodeURIComponent(g)}/delay?url=${encodeURIComponent(HCURL)}&timeout=5000`).catch(()=>{})));
+const gs=['GLOBAL'].concat(PROXIES[G_MANUAL]?[G_MANUAL]:[]);
+await Promise.all(gs.map(g=>core(`/group/${encodeURIComponent(g)}/delay?url=${encodeURIComponent(HCURL)}&timeout=5000`).catch(()=>{})));
 btn.disabled=false;btn.classList.remove('busy');btn.textContent='全部测速';loadProxies()}
 let SNI=[],SNS=[],SNSEL=new Set();
 async function toggleSN(){const b=$('#sn-box'),open=b.classList.contains('hide');b.classList.toggle('hide',!open);$('#sn-toggle').textContent=open?'收起':'选择节点删除';if(open)await reloadSN()}
@@ -603,8 +611,10 @@ const mem=[g.proxies.slice(0,3).map(esc).join('、')+(g.proxies.length>3?` 等 $
 const ex=GI.meta[g.name];return `<tr><td class="w" style="min-width:120px"><b style="font-weight:600">${g.icon?`<img class="gico" style="width:18px;height:18px;vertical-align:-4px;margin-right:4px" src="${esc(g.icon)}" onerror="this.remove()">`:''}${esc(g.name)}</b>${g.expose?'':'<div class="mut small">不加入分流组候选</div>'}</td>
     <td><span class="tag ${TYC[g.type]}">${TYN[g.type]}</span>${g.type==='load-balance'?`<div class="mut small">${LBS[g.strategy]||''}</div>`:''}${ex&&ex.sb_from?`<div class="warn small">${ex.sb_from==='load-balance'?'官方 sing-box 下按自动测速（换魔改版内核可聚合）':'sing-box 下按自动测速（编辑勾选「主备优先」可按顺序主备切换）'}</div>`:''}${g.type==='fallback'&&g.priority?`<div class="mut small">主备优先：按成员顺序${ex&&ex.sb_failover?'（sing-box：面板探活切换）':''}</div>`:''}</td>
     <td class="w small" style="max-width:260px">${mem||''}${g.filter?`${mem?'<br>':''}<span class="mut">正则：</span><code>${esc(g.filter)}</code>${g.subs?'':' <span class="mut">（仅手动节点）</span>'}`:''}${ex?'':'<div class="warn small">未生效</div>'}</td>
-    <td>${cgRefs(g.name)}</td><td style="text-align:right;white-space:nowrap"><button class="btn g sm" onclick="editCG(${i})">编辑</button> <button class="btn r sm" onclick="delCG(${i})">删除</button></td></tr>`}).join('')
+    <td>${cgRefs(g.name)}</td><td style="text-align:right;white-space:nowrap"><select title="给这个组指定前置（组内成员经前置再出站，成员自己设了的优先）" onchange="setVia(${jsq(g.name)},this.value)">${cgViaOptions(g.name)}</select> <button class="btn g sm" onclick="editCG(${i})">编辑</button> <button class="btn r sm" onclick="delCG(${i})">删除</button></td></tr>`}).join('')
 ||'<tr><td colspan="5" class="mut">还没有自定义策略组。例如：把美国和日本节点合成一个「🎯 美日均衡」负载均衡组，或建一个「🎮 游戏」组给规则引用</td></tr>'}
+function cgViaOptions(self){const cur=(GI.via||{})[self]||'',names=[...new Set([...(GI.groups||[]),...(GI.manual||[]),...(GI.nodes||[])])].filter(n=>n!==self);
+return `<option value="">无前置</option>`+names.map(n=>`<option value="${esc(n)}" ${n===cur?'selected':''}>${(GI.groups||[]).includes(n)?'📁 ':''}${esc(n)}</option>`).join('')}
 function newCG(){CGF={orig:'',name:'',icon:'',type:'select',proxies:[],sub_nodes:[],filter:'',subs:true,expose:true,strategy:'consistent-hashing',interval:'',tolerance:'',priority:true};openCG('新建策略组')}
 function editCG(i){const g=GI.custom[i];CGF=JSON.parse(JSON.stringify(Object.assign({strategy:'consistent-hashing',interval:'',tolerance:''},g,{orig:g.name})));
 if(!Array.isArray(CGF.sub_nodes))CGF.sub_nodes=[];if(!CGF.interval)CGF.interval='';if(CGF.tolerance==null)CGF.tolerance='';openCG('编辑策略组：'+g.name)}

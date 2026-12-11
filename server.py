@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.50"
+PANEL_VERSION = "9.2.51"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -28,6 +28,7 @@ MODULES = [
     "hotswitch",
     "ruledup",
     "groups",
+    "via",
     "lbsel",
     "mihomo",
     "validate",
@@ -373,7 +374,7 @@ DEFAULT = {"secret": "", "mode": "rule", "tproxy": True, "subs": [], "rules": []
            "rulesets": [], "bypass": [], "tests": None, "sub_interval": 86400, "region_groups": True,
            "nodes": [], "ipv6": False, "https": False, "allow_public": False, "allow_hosts": [], "watchdog": True, "tg_token": "", "tg_chat": "",
            "proxy_mode": "", "tun": TUN_DEFAULT, "log_limit": 5, "adblock": AB_DEFAULT, "dns": DNS_DEFAULT,
-           "devices": {}, "schedule": SCHED_DEFAULT, "groups_cfg": GROUPS_DEFAULT, "custom_groups": [], "sniffer": True,
+           "devices": {}, "schedule": SCHED_DEFAULT, "groups_cfg": GROUPS_DEFAULT, "custom_groups": [], "via": {}, "sniffer": True,
            "gh_proxy": "", "gh_token": "", "core": "mihomo", "schema": 0, "sysopt": [], "sysopt_orig": {}, "sysopt_mods": []}
 TESTS = [
     {"name": "Google", "url": "https://www.google.com/generate_204"},
@@ -393,7 +394,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.50"
+PANEL_VERSION = "9.2.51"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -837,6 +838,17 @@ def map_refs(d, mp, drop=()):
         out = [map_dns_server(x, mp) for x in pe.get("servers") or []]
         n += out != pe.get("servers")
         pe["servers"] = out
+    vm = d.get("via")  # 链式代理前置映射：目标名与前置名都跟随改名；被删的组（drop）条目整条去掉
+    if isinstance(vm, dict) and vm:
+        nv = {}
+        for k, v in vm.items():
+            if k in drop or v in drop:
+                n += 1
+                continue
+            k2, v2 = mp.get(k, k), mp.get(v, v)
+            n += (k2, v2) != (k, v)
+            nv[k2] = v2
+        d["via"] = nv
     return n
 
 
@@ -884,7 +896,7 @@ HISTORY_MAX = 20
 HISTORY_MAX_BYTES = 4 << 20  # v9.2.5：快照文件合计上限（订阅 / 规则很多时 10 份全量快照可达几十 MB），超过时从最旧的丢起，至少留 1 份
 HISTORY_SKIP = {"tests_rev", "sched_rev", "core", "secret", "devices", "https", "schema", "sysopt", "sysopt_orig", "sysopt_mods", "health", "health_cfg", "gh_token"}
 KEY_LABEL = {"subs": "订阅", "nodes": "节点", "rules": "自定义规则", "rulesets": "规则集", "dns": "DNS", "adblock": "广告拦截",
-             "custom_groups": "自定义策略组", "groups_cfg": "地区分组", "region_groups": "地区分组", "proxy_mode": "代理方式",
+             "custom_groups": "自定义策略组", "via": "链式代理前置", "groups_cfg": "地区分组", "region_groups": "地区分组", "proxy_mode": "代理方式",
              "tun": "TUN", "ipv6": "IPv6", "bypass": "绕过设备", "mode": "代理模式", "sniffer": "域名嗅探", "schedule": "定时任务",
              "tests": "延迟站点", "sub_interval": "订阅间隔", "tg_token": "Telegram", "tg_chat": "Telegram", "watchdog": "看门狗",
              "log_limit": "日志上限", "gh_proxy": "GitHub 加速", "gh_token": "GitHub Token", "tproxy": "代理方式"}
@@ -2578,6 +2590,210 @@ def prio_groups(d):
     return {g["name"] for g in (d or {}).get("custom_groups") or []
             if isinstance(g, dict) and g.get("type") == "fallback" and g.get("priority") and isinstance(g.get("name"), str)}
 '''
+_SRC['shunt.via'] = '''"""通用链式代理（v9.2.51）：任意节点 / 自定义策略组指定前置节点或组。
+
+数据模型：data.json 顶层 "via": {目标名: 前置名}。目标可以是手动节点名、订阅节点名（显示名，
+与带宽择优指定节点、自定义组勾选同一口径）或自定义策略组名；前置可以是节点名或策略组名
+（地区竞技 / 自定义组 / 🚀 节点选择等）。订阅节点在 data.json 里没有条目（来自 provider /
+面板缓存），所以不用「节点条目加字段」，用一张映射表统一覆盖手动 / 订阅 / 组三类目标；
+名字是唯一跨订阅更新稳定的标识（与 removed、sub_nodes、bw_cfg.nodes 同一取舍），
+订阅改名后旧条目自动失效（生成配置时跳过并记日志），不影响其他节点。
+落地节点（landing）有自己的 via 字段，不走这里（映射里即使有同名条目也忽略）。
+
+生成配置时：手动节点写 dialer-proxy（sing-box 翻译为 detour）；订阅节点 sing-box 写 detour，
+mihomo 把设了前置的节点从原 provider 拆到独立 provider（filter 精确匹配 +
+override.dialer-proxy，原 provider 用 exclude-filter 排除，避免同名重复）；
+自定义组设前置 = 给组内每个成员节点设前置（成员自己设了的优先），因为两个内核的
+策略组本身都不支持 dialer-proxy / detour。
+防环：生成前按「节点 → 前置 →（前置是组时）组成员 → 成员的前置」建图，
+自环 / 互环 / 前置不存在的条目整条跳过并记日志，绝不让整份配置校验失败。
+"""
+from .errlog import log_err
+from .base import BUILTIN_POLICIES, G_AUTO, G_MANUAL, G_SEL
+from .groups import names_rx, rx, sub_orig_nodes
+
+VIA_DIRECT = "DIRECT"
+VIA_MAX = 2000  # 映射条目上限（防手改 data.json 塞爆）
+
+
+def via_map(d):
+    """清洗后的 {目标名: 前置名}：非文本 / 空 / DIRECT（= 不经前置）丢弃"""
+    v = d.get("via") if isinstance(d, dict) else None
+    if not isinstance(v, dict):
+        return {}
+    out = {}
+    for k, x in list(v.items())[:VIA_MAX]:
+        k, x = str(k or "").strip(), str(x or "").strip()
+        if k and x and x != VIA_DIRECT:
+            out[k] = x
+    return out
+
+
+def _custom(d):
+    return {g["name"]: g for g in d.get("custom_groups") or [] if isinstance(g, dict) and g.get("name")}
+
+
+def group_members(d, name, manual, sub_names, seen=None):
+    """自定义组的成员节点名集合（递归展开子组；filter 匹配手动 + 订阅节点名，subs=False 时只匹配手动）。
+    sub_names：订阅节点名集合（mihomo 原名 / sing-box 显示名，调用方按当前内核给）"""
+    seen = seen if seen is not None else set()
+    if name in seen:
+        return set()
+    seen.add(name)
+    g = _custom(d).get(name)
+    if not g:
+        return set()
+    out = set()
+    for m in g.get("proxies") or []:
+        if m in _custom(d):
+            out |= group_members(d, m, manual, sub_names, seen)
+        elif m in manual or m in sub_names:
+            out.add(m)
+    for x in g.get("sub_nodes") or []:  # 勾选的订阅节点按原名存；显示名不同（去重改名）时由调用方的名字解析兜底
+        if isinstance(x, dict) and x.get("name"):
+            out.add(x["name"])
+    flt = g.get("filter")
+    if flt:
+        r = rx(flt)
+        if r:
+            pool = set(manual) | (set(sub_names) if g.get("subs", True) else set())
+            out |= {n for n in pool if r.search(n)}
+    return out
+
+
+def effective(d, manual, sub_names, group_names, landing_names=()):
+    """展开 + 校验后的 {节点名: 前置名}。manual / sub_names / group_names 是当前配置里真实存在的名字集合。
+    组目标展开到成员（成员自己的设置优先）；前置不存在 / 是 REJECT 类 / 自环 / 互环的条目跳过并记日志。
+    落地节点不参与（自有 via 字段）"""
+    vm = via_map(d)
+    if not vm:
+        return {}
+    manual, sub_names, group_names = set(manual), set(sub_names), set(group_names)
+    nodes = manual | sub_names
+    known = nodes | group_names | set(BUILTIN_POLICIES)
+    eff, bad = {}, []
+    for tgt, via in vm.items():  # 先节点自己的，再组展开（不覆盖已有的）
+        if tgt in nodes and tgt not in landing_names:
+            eff[tgt] = via
+    for tgt, via in vm.items():
+        if tgt in _custom(d):
+            for m in group_members(d, tgt, manual, sub_names):
+                if m in nodes and m not in landing_names and m not in eff:
+                    eff[m] = via
+    # 落地已有的前置边也入图：普通节点前置指向落地、落地又指回来同样成环
+    dial = {n["proxy"]["name"]: n["proxy"].get("dialer-proxy")
+            for n in d.get("nodes") or [] if isinstance(n.get("proxy"), dict) and n["proxy"].get("dialer-proxy")}
+
+    def reaches(start, goal, seen):
+        """从 start 出发（节点→前置；组→成员）能不能走到 goal"""
+        if start == goal:
+            return True
+        if start in seen:
+            return False
+        seen.add(start)
+        nxt = []
+        if start in eff:
+            nxt.append(eff[start])
+        elif start in dial:
+            nxt.append(dial[start])
+        if start in _custom(d):
+            nxt += list(group_members(d, start, manual, sub_names))
+        elif start in (G_MANUAL, G_AUTO, G_SEL):  # 内置大组含全部节点：前置指向它们等于可能绕回自己
+            nxt += list(nodes)
+        return any(reaches(n, goal, seen) for n in nxt)
+
+    for tgt in list(eff):
+        via = eff[tgt]
+        if via not in known or via in ("REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"):
+            bad.append(f"「{tgt}」的前置「{via}」不存在")
+            del eff[tgt]
+        elif reaches(via, tgt, set()):
+            bad.append(f"「{tgt}」经前置「{via}」会形成环路")
+            del eff[tgt]
+    if bad:
+        log_err("链式代理前置", "以下前置设置已跳过（不影响其他节点）：" + "；".join(bad[:8]))
+    return eff
+
+
+def via_check(d, name, via, manual, sub_names, group_names, landing_names=()):
+    """保存前校验单个设置，返回错误提示或 None（via 为空 / DIRECT = 取消，永远合法）"""
+    name, via = str(name or "").strip(), str(via or "").strip()
+    if not via or via == VIA_DIRECT:
+        return None
+    if name in landing_names:
+        return "落地节点的前置在「链式代理 / 落地」里设置"
+    if via == name:
+        return "前置不能是自己"
+    known = set(manual) | set(sub_names) | set(group_names) | set(BUILTIN_POLICIES)
+    if via not in known or via in ("REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"):
+        return f"前置「{via}」不存在"
+    before = effective(d, manual, sub_names, group_names, landing_names)
+    test = dict(d)
+    vm = via_map(d)
+    vm[name] = via
+    test["via"] = vm
+    eff = effective(test, manual, sub_names, group_names, landing_names)
+    if any(eff.get(k) != v for k, v in before.items()):  # 新条目把已生效的旧条目挤成环：拒绝保存，不动旧设置
+        return f"「{name}」经前置「{via}」会与已有前置设置形成环路"
+    # 目标是组时看成员有没有生效；是节点时看自己
+    if name in _custom(d):
+        if not any(m in eff for m in group_members(d, name, set(manual), set(sub_names))):
+            return f"「{name}」经前置「{via}」会形成环路（或组里没有可设前置的节点）"
+    elif eff.get(name) != via:
+        return f"「{name}」经前置「{via}」会形成环路"
+    return None
+
+
+def apply_mihomo(d, proxies, providers, groups, sub_names_by_sub, split=True):
+    """mihomo 配置生成后处理（原地改 proxies / providers / groups）：
+    手动节点写 dialer-proxy；订阅节点拆独立 provider（override.dialer-proxy）。
+    sub_names_by_sub：{订阅名: [节点原名]}（provider_nodes 口径）。sing-box 下不要调用（detour 在 sb 侧处理，
+    拆 provider 会让 sb 组展开漏掉这些节点）。返回实际生效的 {节点: 前置}"""
+    manual = [p["name"] for p in proxies]
+    landing_names = {n["proxy"]["name"] for n in d.get("nodes") or [] if n.get("landing")}
+    sub_names = {n for v in sub_names_by_sub.values() for n in v}
+    eff = effective(d, manual, sub_names, [g["name"] for g in groups], landing_names)
+    if not eff:
+        return {}
+    for i, p in enumerate(proxies):
+        if p["name"] in eff:
+            proxies[i] = dict(p, **{"dialer-proxy": eff[p["name"]]})
+    # 订阅节点：按 (订阅, 前置) 分组拆 provider（sing-box 下不拆，detour 在 sb 侧逐节点写）
+    by_sub = {}
+    if not split:
+        return eff
+    for sname, lst in sub_names_by_sub.items():
+        for n in lst:
+            if n in eff and n not in manual:
+                by_sub.setdefault(sname, {}).setdefault(eff[n], []).append(n)
+    extra = []
+    for sname, vias in by_sub.items():
+        base = providers.get(sname)
+        if not base:
+            continue
+        gone = [n for v in vias.values() for n in v]
+        exc = base.get("exclude-filter")  # 原排除（用户删除的节点等）：拆出的 provider 沿用，主 provider 再叠加排除已拆走的
+        from .groups import rx_or
+        base["exclude-filter"] = rx_or(exc, names_rx(gone)) if exc else names_rx(gone)
+        for k, (via, ns) in enumerate(sorted(vias.items())):
+            pname = f"{sname}·链{k + 1}" if len(vias) > 1 else f"{sname}·链"
+            while pname in providers:
+                pname += "·"
+            pv = dict(base)
+            pv.pop("exclude-filter", None)
+            pv["path"] = base["path"].rsplit(".", 1)[0] + f"-via{k + 1}.yaml"
+            pv["filter"] = names_rx(ns)
+            pv["override"] = {"dialer-proxy": via}
+            if exc:
+                pv["exclude-filter"] = exc
+            providers[pname] = pv
+            extra.append(pname)
+    if extra:  # 原来引用订阅的组一并引用拆出的 provider（filter / exclude-filter 照常筛，成员不增不减）
+        for g in groups:
+            if g.get("use"):
+                g["use"] = list(g["use"]) + [p for p in extra if p not in g["use"]]
+    return eff
+'''
 _SRC['shunt.lbsel'] = '''"""负载均衡组只用低延迟节点（低延迟筛选，v9.2.18 / v11.7.19）。
 
 内核自带的负载均衡只剔除「测速失败」的节点：mihomo load-balance 按 AliveForTestUrl 跳过不通的节点，
@@ -2867,7 +3083,7 @@ from .base import (
     LAN_DNS_SUFFIX, LAN_PTR_ZONES, TUN_DEFAULT, TUN_STACKS
 )
 from .data import LB_KINDS, auto_name, lb_name, region_label, rs_file, safe
-from . import gguard, hotswitch, landing, ruledup
+from . import gguard, hotswitch, landing, ruledup, via as via_mod
 from .groups import bw_resolve, clean_custom_group, gcfg, group_opts, names_rx, pick_plan, provider_nodes, region_plan, rx, rx_or, sub_orig_nodes, sub_removed
 from .lbsel import lb_apply_all
 from .ruleutil import AB_RULE_ONLY, DOMAIN_RX, LOGICAL_RX, adblock_providers, adblock_scopes, complete_rule, dns_policy_of, norm_rule, \\
@@ -3234,9 +3450,16 @@ def build_config(d, strict=False):
         lb_mihomo(groups, set(names), gc, d)
     policies = {g["name"] for g in groups} | BUILTIN_POLICIES | set(names)
     extra = {}
+    if via_mod.via_map(d):  # 通用链式代理（v9.2.51）：手动节点写 dialer-proxy，订阅节点拆 provider 打 override
+        proxies = [dict(p) for p in proxies]
+        via_mod.apply_mihomo(d, proxies, providers, groups,
+                             {s["name"]: list(provider_nodes(d=d).get(s["name"]) or []) for s in d["subs"]},
+                             split=active_core(d) != "singbox")
+        policies = {g["name"] for g in groups} | BUILTIN_POLICIES | set(names)
     if any(p.get("dialer-proxy") for p in proxies):  # 落地的前置节点被删 / 改名时去掉，免得整份配置加载失败
         proxies = [dict(p) for p in proxies]
-        landing.fix_dialers(proxies, policies)
+        # 前置也可以是订阅节点（通用链式代理）：订阅节点名一并算有效，别把刚写上的 dialer-proxy 误删
+        landing.fix_dialers(proxies, policies | {n for v in provider_nodes(d=d).values() for n in v})
     ld = landing.listeners(d)
     if ld:  # 每个落地一个只走它的本机入站，给「检测」用
         extra["listeners"] = [{"name": f"landing-{i}", "type": "mixed", "port": port, "listen": "127.0.0.1", "proxy": n}
@@ -4130,6 +4353,20 @@ def clean_adblock(v):
     return v
 
 
+def clean_via(v):
+    """链式代理前置映射 {目标名: 前置名}：只查形状，引用是否存在 / 成环在生成配置与保存接口里查"""
+    if not isinstance(v, dict):
+        raise ValueError("链式代理前置应为对象")
+    if len(v) > 2000:
+        raise ValueError("链式代理前置条目过多")
+    out = {}
+    for k, x in v.items():
+        k, x = _str(k, "链式代理目标名"), _str(x, "链式代理前置名", empty=True)
+        if x and x != "DIRECT":
+            out[k] = x
+    return out
+
+
 def clean_devices(v):
     if not isinstance(v, dict) or not all(isinstance(k, str) and isinstance(x, str) for k, x in v.items()):
         raise ValueError("设备备注格式不正确")
@@ -4203,7 +4440,7 @@ def _dns(v):
 CLEANERS = {
     "rulesets": clean_rulesets, "bypass": clean_bypass, "tests": clean_tests, "rules": clean_rules, "subs": clean_subs,
     "nodes": clean_nodes, "custom_groups": clean_custom_groups, "adblock": clean_adblock, "devices": clean_devices,
-    "schedule": clean_schedule, "dns": _dns, "tun": _dict("TUN 设置"), "groups_cfg": _dict("地区分组设置"),
+    "schedule": clean_schedule, "via": clean_via, "dns": _dns, "tun": _dict("TUN 设置"), "groups_cfg": _dict("地区分组设置"),
     "sub_interval": _int("订阅更新间隔", 0, 10**8), "log_limit": _int("日志上限", 1, 100),
     "region_groups": _bool, "ipv6": _bool, "watchdog": _bool, "sniffer": _bool, "tproxy": _bool,
     "tg_token": _text("Telegram Token"), "tg_chat": _text("Telegram Chat ID"), "gh_proxy": _text("GitHub 加速地址"), "gh_token": _text("GitHub Token"),
@@ -6547,6 +6784,7 @@ from .sb_common import CORE_PID, SB_BIN, SB_CONF, SB_DIR, SB_RULE_DIR, SB_STATE,
 from .sb_yaml import text_lines, trim_line, yaml_lite
 from .groups import sb_provider_nodes, sb_sub_cache, sb_sub_meta, sb_sub_outbounds
 from .sb_nodes import sb_outbound
+from . import via as via_mod
 from .sb_rules import SBRules, geo_srs_entry
 from .ruleutil import LOGICAL_RX, _mh_domain, split_rule, strip_comment
 from .sb_dns import sb_dns
@@ -6707,6 +6945,19 @@ def sb_node_outbounds(d, cfg, sub_out, warn):
                 # 改任何设置都报错，开机 --gen 也生成不了）。跳过这个节点，与协议不支持的节点同样计数提示
                 skipped += 1
         convs[sname] = conv
+    if via_mod.via_map(d):  # 通用链式代理（v9.2.51）：订阅节点写 detour（手动节点已在 build_config 写 dialer-proxy 并翻译）
+        landing_names = {n["proxy"]["name"] for n in d.get("nodes") or [] if n.get("landing")}
+        disp = {name for conv in convs.values() for name, _, _ in conv}
+        eff = via_mod.effective(d, node_names, disp, [g["name"] for g in cfg["proxy-groups"]], landing_names)
+        orig2disp = {}
+        for conv in convs.values():
+            for name, p, _ in conv:
+                orig2disp.setdefault(str(p.get("name") or ""), name)
+        for conv in convs.values():
+            for name, p, o in conv:
+                v = eff.get(name) or eff.get(str(p.get("name") or ""))
+                if v:
+                    o["detour"] = orig2disp.get(v, v)  # 前置是订阅节点原名时换成去重后的显示名
     # detour 可以指向本订阅以外、但在最终配置里存在的出站（手动节点、其他订阅的节点、策略组、DIRECT / direct）：保持不变
     region_lb = {n for r, _ in REGIONS + [(G_OTHER, None)] for n in lb_names(r) + lb_dropped_names(r) + [lb_old_name(r)]}
     base_known = set(node_names) | {g["name"] for g in cfg["proxy-groups"] if g["name"] not in region_lb} | {"DIRECT", "direct"}
@@ -20692,6 +20943,7 @@ from .live import LIVE, memory_once
 from .lbtopo import lb_topo_now
 from .devices import device_map, read_leases
 from .update_guard import group_meta, rename_policy
+from . import via as via_mod
 from .webapi_base import api_route, validate_groups, sb_group_view
 
 LB_KEYS = ("lb_low", "lb_ratio", "lb_cap", "lb_keep")
@@ -20719,6 +20971,7 @@ class NodesAPI:
                                "regions": regions, "groups": gnames, "manual": names, "nodes": all_node_names(d),
                                "meta": meta, "core": active_core(d), "fork": sb and sb_is_fork(), "types": GROUP_TYPES, "strategies": LB_STRATEGIES,
                                "region_names": [r[0] for r in REGIONS], "primary": PRIMARY_REGIONS, "selector": sel,
+                               "via": via_mod.via_map(d),
                                "lb": lb_status(gcfg(d))})
 
     def save_groups_cfg(self, b):
@@ -20828,6 +21081,38 @@ class NodesAPI:
             return self.send(500, {"message": msg})
         extra = f"，{info['refs']} 处引用已改为「{G_SEL}」" if info["refs"] else ""
         return self.send(200, {"message": f"已删除 {name}{extra}"})
+
+    @api_route("/api/via", "GET")
+    def api_via_get(self, m, p, b, q):
+        """通用链式代理前置映射 {目标名: 前置名}（节点页标记 / 策略组页下拉用）"""
+        return self.send(200, {"via": via_mod.via_map(load())})
+
+    @api_route("/api/via", "PUT")
+    def api_via_put(self, m, p, b, q):
+        """给节点 / 自定义策略组设前置：{name, via}，via 为空或 DIRECT = 取消。走 update() 产生配置快照"""
+        name, via = str(b.get("name") or "").strip(), str(b.get("via") or "").strip()
+        if not name:
+            return self.send(400, {"message": "缺少目标名称"})
+        d = load()
+        cfg = build_config(d)
+        manual = [x["name"] for x in cfg["proxies"]]
+        landing_names = {n["proxy"]["name"] for n in d.get("nodes") or [] if n.get("landing")}
+        err = via_mod.via_check(d, name, via, manual, all_node_names(d), [g["name"] for g in cfg["proxy-groups"]], landing_names)
+        if err:
+            return self.send(400, {"message": err})
+        def fn(dd):
+            vm = via_mod.via_map(dd)
+            if via and via != "DIRECT":
+                vm[name] = via
+            else:
+                vm.pop(name, None)
+            dd["via"] = vm
+        prev = update(fn)
+        ok, msg = reload_core(prev)
+        if not ok:
+            return self.send(500, {"message": msg})
+        return self.send(200, {"message": f"「{name}」已改为经前置「{via}」出站" if via and via != "DIRECT" else f"「{name}」已取消前置",
+                               "via": via_mod.via_map(load())})
 
     @api_route("/api/groups", "GET")
     def api_groups_get(self, m, p, b, q):
