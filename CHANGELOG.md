@@ -12,6 +12,8 @@ data.json 新增 agh 段（默认关；不开时与以前完全一样）。
 - 诊断「DNS 绕过检测」不再把旁路由自己（面板 / AdGuard Home 下载拦截列表）当成绕过 DNS 的设备
 - 开启 AdGuard Home 后，面板「广告拦截」里的过滤列表全部自动关掉（原开关记下，关 AdGuard Home 时恢复；已开着 AdGuard Home 的升级后自动补关一次）
 - AdGuard Home 接管后，顶栏「广告拦截」和概览「今日拦截广告」改显示 AdGuard Home 近 24 小时的拦截数（附拦截率）
+- 修复：开启 AdGuard Home 后抖音 / 快手刷视频可能卡顿。它的默认列表会拦掉国内短视频 App 的必需域名，而面板自己的广告拦截以前拦不到（不认通配规则）：字节 TNC 网络调度（AdGuard DNS filter 的 ||tnc*.zijieapi.com^ 与 anti-AD 逐个拦，抖音拿不到接入点与播放调度配置）、vcs.zijieapi.com、i.snssdk.com、sf1-ttcdn-tos.pstatp.com、快手直播拉流 / PCDN（*.pull.yximgs.com、pcdn.yximgs.com，先失败再回落）。现在面板额外放行这些（$important），广告、统计与 HTTPDNS（dig.bdurl.net 等）照拦
+- 已装好的 AdGuard Home 每 5 分钟核对时自动把面板新加的放行规则补进它的自定义规则（只追加，不动你自己的规则与顺序；补过的记在 AdGuard Home 目录的 panel_rules.json，你在 AdGuard Home 里删掉的不再补回，不写 data.json、不产生配置快照）
 - 测试：tests/test_agh.py；沙箱里用 AdGuard Home v1.0.2 真机跑过启动、上游锁定、拦截 / 放行、反向代理。尚未在实际路由器上验证
 
 ## v9.2.45 预览：「广告拦截」和规则集 ads 同时开着时提示重复

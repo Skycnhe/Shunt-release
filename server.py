@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.47-preview.1077+0df0d43"
+PANEL_VERSION = "9.2.47-preview.1078+6c02532"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -393,7 +393,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.47-preview.1077+0df0d43"
+PANEL_VERSION = "9.2.47-preview.1078+6c02532"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -11101,6 +11101,7 @@ AGH_BIN = os.path.join(AGH_DIR, "AdGuardHome")
 AGH_CONF = os.path.join(AGH_DIR, "AdGuardHome.yaml")
 AGH_PID = os.path.join(AGH_DIR, "AdGuardHome.pid")
 AGH_LOG = os.path.join(AGH_DIR, "AdGuardHome.log")
+AGH_SYNCED = os.path.join(AGH_DIR, "panel_rules.json")  # 面板补进 user_rules 的放行规则记录（agh_sync_rules）
 AGH_DNS_PORT = int(os.environ.get("PANEL_AGH_DNS_PORT") or 5335)
 AGH_WEB_PORT = int(os.environ.get("PANEL_AGH_WEB_PORT") or 3053)
 AGH_UPSTREAM = "127.0.0.1:1053"  # 核心 DNS（mihomo / sing-box 的 dns-in 都监听 1053）：AdGuard Home 唯一的上游
@@ -11245,11 +11246,23 @@ def _agh_q(s):
     return json.dumps(str(s), ensure_ascii=False)  # JSON 字符串就是合法的 YAML 双引号标量
 
 
+# 面板为 AdGuard Home 额外放行的国内短视频 App 必需域名（与 Go aghome.AppAllow 一致）。
+# 默认列表在 AdGuard Home 里会拦掉它们（面板自己的广告拦截不认通配规则，以前拦不到 tnc*）：
+# - 字节 TNC 网络调度 tnc*.zijieapi.com / snssdk.com / bytedance.com / toutiaoapi.com（AdGuard DNS filter 的 ||tnc*.zijieapi.com^ 与 anti-AD 逐个拦），
+#   拦了抖音拿不到接入点与播放调度配置，刷新、起播变慢；vcs.zijieapi.com 配置 / 版本服务；i.snssdk.com 设置页接口
+# - sf1-ttcdn-tos.pstatp.com 资源下发（sf3 已在内置视频白名单）
+# - 快手直播拉流 / PCDN *.pull.yximgs.com、pcdn.yximgs.com（anti-AD 逐个拦，先失败再回落 CDN）
+# 字节 / 快手的广告、统计、HTTPDNS（dig.bdurl.net 等，被拦时 App 立即回落普通 DNS）照拦
+AGH_APP_ALLOW = ["@@||tnc*.zijieapi.com^$important", "@@||tnc*.snssdk.com^$important", "@@||tnc*.bytedance.com^$important",
+                 "@@||tnc*.toutiaoapi.com^$important", "@@||vcs.zijieapi.com^$important", "@@||i.snssdk.com^$important",
+                 "@@||sf1-ttcdn-tos.pstatp.com^$important", "@@||pull.yximgs.com^$important", "@@||pcdn.yximgs.com^$important"]
+
+
 def agh_rule_lines(ab):
     """面板黑白名单 → AdGuard 规则：白名单用 $important 保证优先（与面板「白名单优先」一致），黑名单 ||域名^"""
     out = []
     dom = lambda x: str(x).strip().lstrip("+.").lstrip("*.").strip()
-    for x in list(ab.get("white") or []) + AB_VIDEO_ALLOW:
+    for x in list(ab.get("white") or []) + AB_VIDEO_ALLOW + AGH_APP_ALLOW:
         x = str(x).strip()
         if not x or x.startswith(("!", "#")):
             continue
@@ -11339,6 +11352,43 @@ def agh_enforce():
         log_err("AdGuard Home", f"上游设置被改动，已改回核心 DNS：{', '.join(bad)}")
     AGH_STATE["enforced"] = time.time()
     return list(bad)
+
+
+def agh_managed_rules():
+    """面板管理的放行规则：内置视频白名单 + AGH_APP_ALLOW（首次生成配置时写进 user_rules）"""
+    return agh_rule_lines({})
+
+
+def agh_sync_rules():
+    """把以后新增的面板管理放行规则补进已装好的 AdGuard Home（配置只在首次生成，老装机拿不到新加的规则）。
+    只追加，不动用户自己的规则与顺序；补过的记在 AdGuard Home 目录的 panel_rules.json（不写 data.json：不产生配置快照），
+    用户在 AdGuard Home 里删掉的不再补回。还没有这个文件的老装机：首次生成配置时已写进去的（内置视频白名单）算已补过，只补 AGH_APP_ALLOW。
+    返回补了哪些"""
+    st = agh_api("filtering/status")
+    cur = st.get("user_rules") if isinstance(st.get("user_rules"), list) else []
+    have = {x.strip() for x in cur if isinstance(x, str)}
+    managed = agh_managed_rules()
+    try:
+        with open(AGH_SYNCED, encoding="utf-8") as f:
+            raw = json.load(f)
+        synced = {x for x in raw if isinstance(x, str)} if isinstance(raw, list) else set()
+    except OSError:
+        synced = {r for r in managed if r not in AGH_APP_ALLOW}
+    except (ValueError, TypeError):
+        synced = set()
+    add = [r for r in managed if r not in have and r not in synced]
+    if add:
+        agh_api("filtering/set_rules", {"rules": list(cur) + add}, timeout=10)
+        log_err("AdGuard Home", "已补上面板内置放行规则：" + " ".join(add))
+    if add or synced != set(managed):
+        tmp = AGH_SYNCED + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(managed, f, ensure_ascii=False)
+            os.replace(tmp, AGH_SYNCED)
+        except OSError:
+            pass
+    return add
 
 
 _BLK = {"t": 0.0, "v": None}
@@ -11432,6 +11482,10 @@ def agh_tick():
                 agh_enforce()
             except Exception as e:
                 log_err("AdGuard Home 锁定上游", e)
+            try:
+                agh_sync_rules()
+            except Exception as e:
+                log_err("AdGuard Home 补放行规则", e)
     agh_sync_redirect(d)
 
 
