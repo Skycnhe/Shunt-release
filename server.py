@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.51"
+PANEL_VERSION = "9.2.53"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -374,7 +374,7 @@ DEFAULT = {"secret": "", "mode": "rule", "tproxy": True, "subs": [], "rules": []
            "rulesets": [], "bypass": [], "tests": None, "sub_interval": 86400, "region_groups": True,
            "nodes": [], "ipv6": False, "https": False, "allow_public": False, "allow_hosts": [], "watchdog": True, "tg_token": "", "tg_chat": "",
            "proxy_mode": "", "tun": TUN_DEFAULT, "log_limit": 5, "adblock": AB_DEFAULT, "dns": DNS_DEFAULT,
-           "devices": {}, "schedule": SCHED_DEFAULT, "groups_cfg": GROUPS_DEFAULT, "custom_groups": [], "via": {}, "sniffer": True,
+           "devices": {}, "schedule": SCHED_DEFAULT, "groups_cfg": GROUPS_DEFAULT, "custom_groups": [], "via": {}, "aggregates": [], "sniffer": True,
            "gh_proxy": "", "gh_token": "", "core": "mihomo", "schema": 0, "sysopt": [], "sysopt_orig": {}, "sysopt_mods": []}
 TESTS = [
     {"name": "Google", "url": "https://www.google.com/generate_204"},
@@ -394,7 +394,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.51"
+PANEL_VERSION = "9.2.53"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -849,6 +849,28 @@ def map_refs(d, mp, drop=()):
             n += (k2, v2) != (k, v)
             nv[k2] = v2
         d["via"] = nv
+    for a in d.get("aggregates") or []:  # 聚合：名字 / 前置 / 成员跟随改名；被删的组作前置或成员时整条聚合去掉
+        if not isinstance(a, dict):
+            continue
+        if a.get("front") in drop or any(m in drop for m in a.get("members") or []):
+            a["_drop"] = True
+            n += 1
+            continue
+        for k in ("name", "front"):
+            if a.get(k) in mp:
+                a[k] = mp[a[k]]
+                n += 1
+        old = list(a.get("members") or [])
+        new = []
+        for m in old:
+            m = mp.get(m, m)
+            if m not in new:
+                new.append(m)
+        if new != old:
+            a["members"] = new
+            n += 1
+    if any(isinstance(a, dict) and a.get("_drop") for a in d.get("aggregates") or []):
+        d["aggregates"] = [a for a in d["aggregates"] if not (isinstance(a, dict) and a.get("_drop"))]
     return n
 
 
@@ -896,7 +918,7 @@ HISTORY_MAX = 20
 HISTORY_MAX_BYTES = 4 << 20  # v9.2.5：快照文件合计上限（订阅 / 规则很多时 10 份全量快照可达几十 MB），超过时从最旧的丢起，至少留 1 份
 HISTORY_SKIP = {"tests_rev", "sched_rev", "core", "secret", "devices", "https", "schema", "sysopt", "sysopt_orig", "sysopt_mods", "health", "health_cfg", "gh_token"}
 KEY_LABEL = {"subs": "订阅", "nodes": "节点", "rules": "自定义规则", "rulesets": "规则集", "dns": "DNS", "adblock": "广告拦截",
-             "custom_groups": "自定义策略组", "via": "链式代理前置", "groups_cfg": "地区分组", "region_groups": "地区分组", "proxy_mode": "代理方式",
+             "custom_groups": "自定义策略组", "via": "链式代理前置", "aggregates": "节点聚合", "groups_cfg": "地区分组", "region_groups": "地区分组", "proxy_mode": "代理方式",
              "tun": "TUN", "ipv6": "IPv6", "bypass": "绕过设备", "mode": "代理模式", "sniffer": "域名嗅探", "schedule": "定时任务",
              "tests": "延迟站点", "sub_interval": "订阅间隔", "tg_token": "Telegram", "tg_chat": "Telegram", "watchdog": "看门狗",
              "log_limit": "日志上限", "gh_proxy": "GitHub 加速", "gh_token": "GitHub Token", "tproxy": "代理方式"}
@@ -1278,6 +1300,7 @@ def reserved_names(d=None):
         out |= {r, r + LB_SUFFIX, r + AUTO_SUFFIX, auto_name(r), auto_name(r, AUTO_TAIL_OLD), lb_old_name(r), *lb_names(r), *lb_dropped_names(r)}
     if d:
         out |= {g["name"] for g in d.get("custom_groups") or []}
+        out |= {a["name"] for a in d.get("aggregates") or [] if isinstance(a, dict) and a.get("name")}
     return out
 '''
 _SRC['shunt.ruleutil'] = '''"""规则工具（叶子模块）：从 mihomo.py / adblock.py 抽出的纯函数与常量。
@@ -2600,6 +2623,13 @@ _SRC['shunt.via'] = '''"""通用链式代理（v9.2.51）：任意节点 / 自�
 订阅改名后旧条目自动失效（生成配置时跳过并记日志），不影响其他节点。
 落地节点（landing）有自己的 via 字段，不走这里（映射里即使有同名条目也忽略）。
 
+节点聚合（v9.2.52）：data.json 顶层 "aggregates": [{name, front, members:[出口名...]}]。
+一个前置后面挂任意多个出口，聚合本身生成一个 url-test 组（mihomo）/ urltest 出站（sing-box）
+供策略组与规则引用，组内自动测速选最快出口。成员的前置复用本模块机制：聚合前置优先于
+成员自己单独设的 via（成员在聚合内外都经聚合前置出站——两个内核都没有「同一节点两种
+dialer-proxy」的表达，克隆订阅节点也做不到）；同一成员被多个聚合以不同前置引用时第一个
+聚合生效，其余记日志跳过。聚合不能嵌套聚合（前置 / 成员都不能是聚合名）。
+
 生成配置时：手动节点写 dialer-proxy（sing-box 翻译为 detour）；订阅节点 sing-box 写 detour，
 mihomo 把设了前置的节点从原 provider 拆到独立 provider（filter 精确匹配 +
 override.dialer-proxy，原 provider 用 exclude-filter 排除，避免同名重复）；
@@ -2629,6 +2659,52 @@ def via_map(d):
     return out
 
 
+AGG_MAX = 200       # 聚合个数上限
+AGG_MEMBER_MAX = 5000  # 单个聚合成员上限（实际不限量使用，防手改 data.json 塞爆）
+
+
+def aggregates(d):
+    """清洗后的聚合列表 [{name, front, members}]：形状不对的条目丢弃，成员去重保序"""
+    v = d.get("aggregates") if isinstance(d, dict) else None
+    if not isinstance(v, list):
+        return []
+    out, seen = [], set()
+    for a in v[:AGG_MAX]:
+        if not isinstance(a, dict):
+            continue
+        name = str(a.get("name") or "").strip()
+        front = str(a.get("front") or "").strip()
+        if not name or not front or name in seen:
+            continue
+        members = []
+        for m in (a.get("members") or [])[:AGG_MEMBER_MAX]:
+            m = str(m or "").strip()
+            if m and m not in members:
+                members.append(m)
+        if members:
+            seen.add(name)
+            out.append({"name": name, "front": front, "members": members})
+    return out
+
+
+def _agg(d):
+    return {a["name"]: a for a in aggregates(d)}
+
+
+def agg_edges(d):
+    """聚合给出的 {成员名: 前置名}（多聚合冲突时第一个生效，冲突记日志）"""
+    out, bad = {}, []
+    for a in aggregates(d):
+        for m in a["members"]:
+            if m in out and out[m] != a["front"]:
+                bad.append(f"「{m}」同时在多个聚合里，前置以先建的「{out[m]}」为准，聚合「{a['name']}」的前置「{a['front']}」对它不生效")
+            else:
+                out.setdefault(m, a["front"])
+    if bad:
+        log_err("节点聚合", "；".join(bad[:8]))
+    return out
+
+
 def _custom(d):
     return {g["name"]: g for g in d.get("custom_groups") or [] if isinstance(g, dict) and g.get("name")}
 
@@ -2640,6 +2716,9 @@ def group_members(d, name, manual, sub_names, seen=None):
     if name in seen:
         return set()
     seen.add(name)
+    a = _agg(d).get(name)
+    if a:  # 聚合名被当作组引用时展开为成员出口
+        return {m for m in a["members"] if m in manual or m in sub_names}
     g = _custom(d).get(name)
     if not g:
         return set()
@@ -2666,7 +2745,8 @@ def effective(d, manual, sub_names, group_names, landing_names=()):
     组目标展开到成员（成员自己的设置优先）；前置不存在 / 是 REJECT 类 / 自环 / 互环的条目跳过并记日志。
     落地节点不参与（自有 via 字段）"""
     vm = via_map(d)
-    if not vm:
+    ae = agg_edges(d)
+    if not vm and not ae:
         return {}
     manual, sub_names, group_names = set(manual), set(sub_names), set(group_names)
     nodes = manual | sub_names
@@ -2680,6 +2760,9 @@ def effective(d, manual, sub_names, group_names, landing_names=()):
             for m in group_members(d, tgt, manual, sub_names):
                 if m in nodes and m not in landing_names and m not in eff:
                     eff[m] = via
+    for m, front in ae.items():  # 聚合前置优先于成员自己单独设的 via（见模块说明）
+        if m in nodes and m not in landing_names:
+            eff[m] = front
     # 落地已有的前置边也入图：普通节点前置指向落地、落地又指回来同样成环
     dial = {n["proxy"]["name"]: n["proxy"].get("dialer-proxy")
             for n in d.get("nodes") or [] if isinstance(n.get("proxy"), dict) and n["proxy"].get("dialer-proxy")}
@@ -2696,7 +2779,7 @@ def effective(d, manual, sub_names, group_names, landing_names=()):
             nxt.append(eff[start])
         elif start in dial:
             nxt.append(dial[start])
-        if start in _custom(d):
+        if start in _custom(d) or start in _agg(d):
             nxt += list(group_members(d, start, manual, sub_names))
         elif start in (G_MANUAL, G_AUTO, G_SEL):  # 内置大组含全部节点：前置指向它们等于可能绕回自己
             nxt += list(nodes)
@@ -2793,6 +2876,51 @@ def apply_mihomo(d, proxies, providers, groups, sub_names_by_sub, split=True):
             if g.get("use"):
                 g["use"] = list(g["use"]) + [p for p in extra if p not in g["use"]]
     return eff
+
+
+def agg_check(d, agg, orig, manual, sub_names, group_names, landing_names=(), reserved=()):
+    """保存聚合前校验，返回错误提示或 None。orig：编辑时的原名（新建为空）"""
+    name, front, members = agg["name"], agg["front"], agg["members"]
+    manual, sub_names, group_names = set(manual), set(sub_names), set(group_names)
+    nodes = manual | sub_names
+    agg_names = {a["name"] for a in aggregates(d)} - ({orig} if orig else set())
+    if name in agg_names:
+        return f"已存在同名聚合：{name}"
+    if name in nodes:
+        return f"「{name}」与节点同名"
+    if (name in group_names and name != orig) or name in reserved:
+        return f"「{name}」与已有策略组同名"
+    if front == name:
+        return "前置不能是聚合自己"
+    if front in agg_names or front in {a["name"] for a in aggregates(d)}:
+        return "前置不能是聚合（聚合不能嵌套聚合）"
+    if front in members:
+        return "前置不能同时是聚合的成员出口"
+    if front not in nodes | group_names:
+        return f"前置「{front}」不存在"
+    if front in landing_names:
+        return "落地节点不能作聚合前置（它自带前置链路）"
+    for m in members:
+        if m == name:
+            return "成员不能包含聚合自己"
+        if m in agg_names or m in {a["name"] for a in aggregates(d)}:
+            return f"成员「{m}」是聚合，聚合不能嵌套聚合"
+        if m in landing_names:
+            return f"成员「{m}」是落地节点，它自带前置链路，不能进聚合"
+        if m not in nodes:
+            return f"成员「{m}」不存在（订阅未加载时先更新订阅再建聚合）"
+    # 成环校验：把新聚合放进测试数据跑 effective，成员必须全部按聚合前置生效，且不挤掉已有生效条目成环
+    test = dict(d)
+    test["aggregates"] = [a for a in aggregates(d) if a["name"] != orig] + [agg]
+    before = effective(d, manual, sub_names, group_names, landing_names)
+    eff = effective(test, manual, sub_names, group_names, landing_names)
+    lost = [m for m in members if eff.get(m) != front]
+    if lost:
+        return f"成员「{lost[0]}」经前置「{front}」会形成环路（或与先建聚合的前置冲突）"
+    squeezed = [k for k, v in before.items() if k not in members and eff.get(k) != v]
+    if squeezed:
+        return f"这个聚合会让「{squeezed[0]}」已有的前置设置形成环路"
+    return None
 '''
 _SRC['shunt.lbsel'] = '''"""负载均衡组只用低延迟节点（低延迟筛选，v9.2.18 / v11.7.19）。
 
@@ -3398,6 +3526,26 @@ def build_config(d, strict=False):
         if cg["expose"]:
             exposed.append(cg["name"])
 
+    # 节点聚合（v9.2.52）：一个前置 + 任意多个出口，生成 url-test 组自动选最快出口；
+    # 成员的前置由 via.apply_mihomo 按聚合映射写入 dialer-proxy / provider override（聚合前置优先）
+    agg_groups, anames = [], []
+    if via_mod.aggregates(d):
+        if orig is None:
+            orig = sub_orig_nodes(d)
+        for a in via_mod.aggregates(d):
+            man = [m for m in a["members"] if m in names]
+            subp = {sn: [m for m in a["members"] if m in (orig.get(sn) or set())] for sn in use}
+            subp = {sn: v for sn, v in subp.items() if v}
+            if not man and not subp:
+                continue  # 成员全失效（订阅未加载 / 已删）：不生成空组，引用它的规则走 policies 兜底
+            g = dict({"name": a["name"]}, **group_opts("url-test", gc))
+            if man:
+                g["proxies"] = man
+            if subp:
+                g["use"] = list(subp)
+                g["filter"] = names_rx([m for v in subp.values() for m in v])
+            agg_groups.append(g)
+            anames.append(a["name"])
     # 🚀 带宽择优组：指定了节点时只含指定节点（手动节点写 proxies，订阅节点用 use + 原名精确 filter）；
     # 没指定时与手动选择同成员；指定节点全失效时回退全部节点（测速会报错提示重新选择）
     _bw_names = [str(n).strip() for n in ((d.get("bw_cfg") or {}).get("nodes") or []) if str(n).strip()]
@@ -3422,7 +3570,7 @@ def build_config(d, strict=False):
             with_src({"name": G_MANUAL, "type": "select"}, names),
             _bw_g,  # 带宽择优：默认与手动选择同成员，面板按实测带宽设选中；指定节点时只含指定节点
             with_src(dict({"name": G_AUTO}, **group_opts(race, gc)), pool), direct_g]
-        side = [G_SEL] + rnames + [G_MANUAL, G_BW, G_AUTO] + exposed + ["DIRECT"] + names
+        side = [G_SEL] + rnames + [G_MANUAL, G_BW, G_AUTO] + exposed + anames + ["DIRECT"] + names
     else:
         groups = [{"name": G_SEL, "type": "select", "proxies": [G_DIRECT]}, direct_g]
         side = [G_SEL] + exposed + ["DIRECT"]
@@ -3434,7 +3582,7 @@ def build_config(d, strict=False):
     for g in SIDE_GROUPS:
         groups.append(with_src({"name": g, "type": "select"}, ([gguard.G_GOOG] if gg and g in (G_GG, G_YT) else []) + list(side)))
     groups += gg
-    known = {g["name"] for g in groups} | region_set | set(cnames) | BUILTIN_POLICIES | set(names)
+    known = {g["name"] for g in groups} | region_set | set(cnames) | set(anames) | BUILTIN_POLICIES | set(names)
     for g in custom_groups:
         members = g.pop("_members")
         if not strict:  # 成员已不存在（地区组消失、节点被删）时跳过，避免整份配置无法加载
@@ -3444,13 +3592,14 @@ def build_config(d, strict=False):
         if not g.get("proxies") and not g.get("use"):
             g["proxies"] = ["COMPATIBLE"]
         groups.append(g)
+    groups += agg_groups
     if have:
-        manual_groups(groups, proxies, rnames + ([G_BW] if bw_on(d) else []) + [G_AUTO] + cnames)
+        manual_groups(groups, proxies, rnames + ([G_BW] if bw_on(d) else []) + [G_AUTO] + cnames + anames)
     if active_core(d) != "singbox":  # sing-box 下由 sb_group_outbounds 按展开后的成员筛
         lb_mihomo(groups, set(names), gc, d)
     policies = {g["name"] for g in groups} | BUILTIN_POLICIES | set(names)
     extra = {}
-    if via_mod.via_map(d):  # 通用链式代理（v9.2.51）：手动节点写 dialer-proxy，订阅节点拆 provider 打 override
+    if via_mod.via_map(d) or via_mod.aggregates(d):  # 通用链式代理（v9.2.51）/ 节点聚合（v9.2.52）：手动节点写 dialer-proxy，订阅节点拆 provider 打 override
         proxies = [dict(p) for p in proxies]
         via_mod.apply_mihomo(d, proxies, providers, groups,
                              {s["name"]: list(provider_nodes(d=d).get(s["name"]) or []) for s in d["subs"]},
@@ -4367,6 +4516,30 @@ def clean_via(v):
     return out
 
 
+def clean_aggregates(v):
+    """节点聚合 [{name, front, members}]：只查形状，引用 / 成环在保存接口与生成配置时查"""
+    out, seen = [], set()
+    for i, a in enumerate(_list(v, "节点聚合")):
+        if not isinstance(a, dict):
+            raise ValueError(f"节点聚合第 {i + 1} 项格式不正确")
+        name = _str(a.get("name"), f"节点聚合第 {i + 1} 项的名称")
+        if len(name) > 40 or NAME_BAD.search(name):
+            raise ValueError(f"聚合「{name}」名称不能超过 40 字，且不能包含逗号、# 或引号")
+        if name in seen:
+            raise ValueError(f"聚合重名：{name}")
+        seen.add(name)
+        front = _str(a.get("front"), f"聚合「{name}」的前置")
+        members = []
+        for m in _list(a.get("members") or [], f"聚合「{name}」的成员"):
+            m = _str(m, f"聚合「{name}」的成员名")
+            if m not in members:
+                members.append(m)
+        if not members:
+            raise ValueError(f"聚合「{name}」至少要有一个成员出口")
+        out.append({"name": name, "front": front, "members": members})
+    return out
+
+
 def clean_devices(v):
     if not isinstance(v, dict) or not all(isinstance(k, str) and isinstance(x, str) for k, x in v.items()):
         raise ValueError("设备备注格式不正确")
@@ -4440,7 +4613,7 @@ def _dns(v):
 CLEANERS = {
     "rulesets": clean_rulesets, "bypass": clean_bypass, "tests": clean_tests, "rules": clean_rules, "subs": clean_subs,
     "nodes": clean_nodes, "custom_groups": clean_custom_groups, "adblock": clean_adblock, "devices": clean_devices,
-    "schedule": clean_schedule, "via": clean_via, "dns": _dns, "tun": _dict("TUN 设置"), "groups_cfg": _dict("地区分组设置"),
+    "schedule": clean_schedule, "via": clean_via, "aggregates": clean_aggregates, "dns": _dns, "tun": _dict("TUN 设置"), "groups_cfg": _dict("地区分组设置"),
     "sub_interval": _int("订阅更新间隔", 0, 10**8), "log_limit": _int("日志上限", 1, 100),
     "region_groups": _bool, "ipv6": _bool, "watchdog": _bool, "sniffer": _bool, "tproxy": _bool,
     "tg_token": _text("Telegram Token"), "tg_chat": _text("Telegram Chat ID"), "gh_proxy": _text("GitHub 加速地址"), "gh_token": _text("GitHub Token"),
@@ -6945,7 +7118,7 @@ def sb_node_outbounds(d, cfg, sub_out, warn):
                 # 改任何设置都报错，开机 --gen 也生成不了）。跳过这个节点，与协议不支持的节点同样计数提示
                 skipped += 1
         convs[sname] = conv
-    if via_mod.via_map(d):  # 通用链式代理（v9.2.51）：订阅节点写 detour（手动节点已在 build_config 写 dialer-proxy 并翻译）
+    if via_mod.via_map(d) or via_mod.aggregates(d):  # 通用链式代理（v9.2.51）/ 节点聚合（v9.2.52）：订阅节点写 detour（手动节点已在 build_config 写 dialer-proxy 并翻译）
         landing_names = {n["proxy"]["name"] for n in d.get("nodes") or [] if n.get("landing")}
         disp = {name for conv in convs.values() for name, _, _ in conv}
         eff = via_mod.effective(d, node_names, disp, [g["name"] for g in cfg["proxy-groups"]], landing_names)
@@ -7084,6 +7257,14 @@ def sb_custom_picks(d, sub_out, prov_names):
         out[cg["name"]] = (cg["filter"] if cg["filter"] and cg["subs"] else "", tags)
     # 🚀 带宽择优指定节点：mihomo 的 filter 用原名，这里按原名映射回本次生成配置里去重改名后的 tag。
     # 指定节点全失效时不写 picks——mihomo 侧已回退全部节点，sing-box 侧也按 use+filter 走全部节点。
+    for a in via_mod.aggregates(d):  # 节点聚合（v9.2.52）：成员按原名 / 显示名映射到去重后的 tag，聚合组在 mihomo 侧是 url-test，这里展开成 urltest
+        want = set(a["members"])
+        tags = []
+        for sname, lst in sub_out.items():
+            alive = set(prov_names.get(sname) or [])
+            tags += [tag for tag, p in lst if (str(p.get("name") or "") in want or tag in want) and tag in alive and tag not in tags]
+        if tags:
+            out[a["name"]] = ("", tags)
     bw_names = [str(n).strip() for n in ((d.get("bw_cfg") or {}).get("nodes") or []) if str(n).strip()]
     if bw_names:
         r = bw_resolve(d, bw_names)
@@ -20943,6 +21124,8 @@ from .live import LIVE, memory_once
 from .lbtopo import lb_topo_now
 from .devices import device_map, read_leases
 from .update_guard import group_meta, rename_policy
+from .links import reserved_names
+from .validate import clean_aggregates
 from . import via as via_mod
 from .webapi_base import api_route, validate_groups, sb_group_view
 
@@ -20971,7 +21154,7 @@ class NodesAPI:
                                "regions": regions, "groups": gnames, "manual": names, "nodes": all_node_names(d),
                                "meta": meta, "core": active_core(d), "fork": sb and sb_is_fork(), "types": GROUP_TYPES, "strategies": LB_STRATEGIES,
                                "region_names": [r[0] for r in REGIONS], "primary": PRIMARY_REGIONS, "selector": sel,
-                               "via": via_mod.via_map(d),
+                               "via": via_mod.via_map(d), "aggregates": via_mod.aggregates(d),
                                "lb": lb_status(gcfg(d))})
 
     def save_groups_cfg(self, b):
@@ -21113,6 +21296,65 @@ class NodesAPI:
             return self.send(500, {"message": msg})
         return self.send(200, {"message": f"「{name}」已改为经前置「{via}」出站" if via and via != "DIRECT" else f"「{name}」已取消前置",
                                "via": via_mod.via_map(load())})
+
+
+    @api_route("/api/aggregates", "GET")
+    def api_aggregates_get(self, m, p, b, q):
+        """节点聚合列表 [{name, front, members}]"""
+        return self.send(200, {"aggregates": via_mod.aggregates(load())})
+
+    @api_route("/api/aggregates", "PUT")
+    def api_aggregates_put(self, m, p, b, q):
+        """新建 / 编辑聚合：{name, front, members:[出口名...], orig}，成员数量不限。走 update() 产生配置快照"""
+        try:
+            agg = clean_aggregates([b])[0]
+        except ValueError as e:
+            return self.send(400, {"message": str(e)})
+        orig = str(b.get("orig") or "").strip()
+        d = load()
+        if orig and not any(a["name"] == orig for a in via_mod.aggregates(d)):
+            return self.send(404, {"message": f"聚合不存在：{orig}"})
+        cfg = build_config(d)
+        manual = [x["name"] for x in cfg["proxies"]]
+        landing_names = {n["proxy"]["name"] for n in d.get("nodes") or [] if n.get("landing")}
+        err = via_mod.agg_check(d, agg, orig, manual, all_node_names(d),
+                                [g["name"] for g in cfg["proxy-groups"]], landing_names, reserved_names(d))
+        if err:
+            return self.send(400, {"message": err})
+        info = {"refs": 0}
+        def fn(dd):
+            lst = via_mod.aggregates(dd)
+            if orig:
+                dd["aggregates"] = [agg if a["name"] == orig else a for a in lst]
+                if agg["name"] != orig:
+                    info["refs"] = rename_policy(dd, orig, agg["name"])
+            else:
+                dd["aggregates"] = lst + [agg]
+        prev = update(fn)
+        ok, msg = reload_core(prev)
+        if not ok:
+            return self.send(500, {"message": msg})
+        extra = f"，已同步更新 {info['refs']} 处引用" if info["refs"] else ""
+        return self.send(200, {"message": ("已保存聚合 " if orig else "已创建聚合 ") + agg["name"] +
+                               f"（前置「{agg['front']}」，{len(agg['members'])} 个出口）" + extra,
+                               "aggregates": via_mod.aggregates(load())})
+
+    @api_route("/api/aggregates", "DELETE")
+    def api_aggregates_delete(self, m, p, b, q):
+        name = str(b.get("name") or "")
+        cur = load()
+        if not any(a["name"] == name for a in via_mod.aggregates(cur)):
+            return self.send(404, {"message": f"聚合不存在：{name}"})
+        info = {"refs": 0}
+        def fn(d):
+            d["aggregates"] = [a for a in via_mod.aggregates(d) if a["name"] != name]
+            info["refs"] = rename_policy(d, name, G_SEL)
+        prev = update(fn)
+        ok, msg = reload_core(prev)
+        if not ok:
+            return self.send(500, {"message": msg})
+        extra = f"，{info['refs']} 处引用已改为「{G_SEL}」" if info["refs"] else ""
+        return self.send(200, {"message": f"已删除聚合 {name}{extra}", "aggregates": via_mod.aggregates(load())})
 
     @api_route("/api/groups", "GET")
     def api_groups_get(self, m, p, b, q):
