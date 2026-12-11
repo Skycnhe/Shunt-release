@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.49-preview.1083+9f7bce5"
+PANEL_VERSION = "9.2.50"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -393,7 +393,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.49-preview.1083+9f7bce5"
+PANEL_VERSION = "9.2.50"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -880,7 +880,7 @@ _HISTORY_LOCK = threading.Lock()  # history.json 读-改-写原子性（update �
 
 
 HISTORY_FILE = os.path.join(PANEL_DIR, "history.json")
-HISTORY_MAX = 10
+HISTORY_MAX = 20
 HISTORY_MAX_BYTES = 4 << 20  # v9.2.5：快照文件合计上限（订阅 / 规则很多时 10 份全量快照可达几十 MB），超过时从最旧的丢起，至少留 1 份
 HISTORY_SKIP = {"tests_rev", "sched_rev", "core", "secret", "devices", "https", "schema", "sysopt", "sysopt_orig", "sysopt_mods", "health", "health_cfg", "gh_token"}
 KEY_LABEL = {"subs": "订阅", "nodes": "节点", "rules": "自定义规则", "rulesets": "规则集", "dns": "DNS", "adblock": "广告拦截",
@@ -946,6 +946,24 @@ def rs_file(name):
     （「国外.规则」与「国外_规则」）共用一个缓存文件，后下载的覆盖先下载的，两条规则按同一份列表分流"""
     return f"{safe(name)}_{hashlib.sha1(name.encode('utf-8')).hexdigest()[:8]}"
 
+def sub_update_status(name, ok, msg=""):
+    """记录订阅最近一次更新结果到 data.json 的订阅条目（last_ok / last_err），订阅页据此提示失败。
+    只改状态字段、直接 save 不走 update()：不产生配置快照。失败只记日志，绝不影响更新本身；
+    更新失败时旧节点保留在缓存里，这里只记状态、不动节点。"""
+    try:
+        with LOCK:
+            d = load()
+            for sub in d.get("subs") or []:
+                if isinstance(sub, dict) and sub.get("name") == name:
+                    if ok:
+                        sub["last_ok"] = int(time.time())
+                        sub.pop("last_err", None)
+                    else:
+                        sub["last_err"] = {"t": int(time.time()), "msg": str(msg)[:200]}
+                    save(d)
+                    return
+    except Exception as e:
+        print("sub status error", e, flush=True)
 '''
 _SRC['shunt.links'] = '''"""单节点链接解析"""
 import base64, json, re
@@ -5251,7 +5269,7 @@ import json, os, re, threading, time, urllib.request, urllib.error
 
 from .errlog import log_err
 from .base import CONF_DIR, DEFAULT_EXCLUDE, PANEL_DIR, dl_check, read_full
-from .data import load, read_json, safe, write_json
+from .data import load, read_json, safe, sub_update_status, write_json
 from .links import b64d, parse_link
 from .groups import PROV, rx, sub_cache_path
 from .sb_common import SB_UA
@@ -5578,9 +5596,11 @@ def sb_update_subs(names=None, d=None):
             n, msg = sb_fetch_sub(s, gh)
             if before and before == _cached_names(s["name"]):
                 msg += "（节点与上次相同）"
+            sub_update_status(s["name"], True)
             with res_lock:
                 ok.append(f"{s['name']}：{msg}")
         except Exception as e:
+            sub_update_status(s["name"], False, e)
             with res_lock:
                 bad.append(f"{s['name']}：{e}")
         finally:
@@ -16623,7 +16643,7 @@ from urllib.parse import quote
 
 from .errlog import log_err
 from .base import G_MANUAL, HC, PANEL_DIR
-from .data import load, read_json, write_json
+from .data import load, read_json, sub_update_status, write_json
 from .core import refresh_regions, reload_core
 from .corehttp import core, core_json
 from .nodeprobe import fill_absent, manual_nodes
@@ -16730,6 +16750,7 @@ def mh_update_subs(names):
                 if refresh_subscribe_url(s):
                     need_reload = True
             except PanelExpiredError:
+                sub_update_status(nm, False, "面板登录已过期，请重新登录（已保留旧节点）")
                 bad.append(nm + "：面板登录已过期，请重新登录（已保留旧节点）")
                 skipped.add(nm)
                 continue
@@ -16745,8 +16766,10 @@ def mh_update_subs(names):
         before = mh_provider_names(nm)
         code, raw = core("PUT", "/providers/proxies/" + quote(nm, safe=""), timeout=120)
         if code >= 300:
+            sub_update_status(nm, False, raw.decode(errors="ignore")[:100] + "（已保留旧节点）")
             bad.append(nm + "：" + raw.decode(errors="ignore")[:100])
         else:
+            sub_update_status(nm, True)
             okl.append(nm + mh_unchanged_note(before, mh_provider_names(nm)))
     return okl, bad
 
@@ -17257,7 +17280,7 @@ import json, os, re, secrets, shutil, socket, threading, time, urllib.request, u
 
 from . import aghome
 from .errlog import ERRS
-from .base import CONF_DIR, FAKEIP_NETS, LAN_DNS_SUFFIX, TPROXY_SH
+from .base import CONF_DIR, DATA_FILE, FAKEIP_NETS, LAN_DNS_SUFFIX, PANEL_VERSION, TPROXY_SH
 from .data import load
 from .mihomo import check_config, dns_cfg, mh_bin, safe_dev
 from .core import conns_snapshot, core
@@ -17533,6 +17556,46 @@ def diagnose():
              "清理日志（设置 → 日志清理）或扩容")
     except OSError:
         pass
+    return out
+
+
+def diagnose_full():
+    """一键体检完整版：diagnose() 全部检查 + 面板版本 / data.json / 订阅状态 / 默认路由。
+    全部只读；新增的单项失败只记该项，不影响其他项。返回格式与 /api/diag 一致。"""
+    out = diagnose()
+
+    def item(name, ok, detail, fix=""):
+        out.append({"name": name, "ok": ok, "detail": detail, "fix": fix if ok is not True else ""})
+
+    item("面板版本", True, PANEL_VERSION)
+    try:
+        with open(DATA_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+        item("data.json", isinstance(d, dict), f"可读，{os.path.getsize(DATA_FILE)} 字节" if isinstance(d, dict) else "内容不是配置对象",
+             "从 设置 → 备份 / 恢复 恢复一份配置")
+    except Exception as e:
+        d = {}
+        item("data.json", False, f"不可读：{e}"[:150], "从 设置 → 备份 / 恢复 恢复一份配置，或检查文件权限")
+    try:
+        subs = [x for x in d.get("subs") or [] if isinstance(x, dict)]
+        bad = [x for x in subs if (x.get("last_err") or {}).get("msg")]
+        if not subs:
+            item("订阅状态", "warn", "还没有订阅", "在订阅页添加订阅")
+        elif bad:
+            item("订阅状态", "warn",
+                 "；".join(f"{x.get('name')} 上次更新失败：{(x.get('last_err') or {}).get('msg', '')[:80]}（旧节点已保留）" for x in bad)[:400],
+                 "检查订阅链接 / 节点可用性后在订阅页点「更新」")
+        else:
+            item("订阅状态", True, f"{len(subs)} 个订阅，最近更新均成功")
+    except Exception as e:
+        item("订阅状态", False, str(e)[:120])
+    try:
+        _, route = sh("ip route show default", timeout=5)
+        route = route.strip().splitlines()[0] if route.strip() else ""
+        item("默认路由", bool(route), route[:150] or "没有默认路由",
+             "检查旁路由的网关设置（应指向主路由）")
+    except Exception as e:
+        item("默认路由", False, str(e)[:120])
     return out
 '''
 _SRC['shunt.dnsleak'] = '''"""DNS 防泄露"""
@@ -18745,7 +18808,7 @@ def static_file(name):
         return c[1]
     with open(path, "rb") as f:
         raw = f.read()
-    gz = gzip.compress(raw, 6) if not name.endswith(".png") else None
+    gz = gzip.compress(raw, 9) if not name.endswith(".png") else None
     val = (raw, gz, '"%s"' % hashlib.md5(raw).hexdigest()[:16], STATIC_TYPES.get(name, "application/octet-stream"))
     STATIC[name] = (key, val)
     return val
@@ -20995,6 +21058,10 @@ class SubsAPI:
                 new["panel"] = old["panel"]
             if old and sub_removed(old):  # 编辑订阅时保留「从订阅删除」的节点名单
                 new["removed"] = sub_removed(old)
+            if old:  # 编辑订阅时保留上次更新状态（成功时间 / 失败原因），不因改筛选就丢掉失败提示
+                for k in ("last_ok", "last_err"):
+                    if old.get(k):
+                        new[k] = old[k]
             # 编辑时留在原位置：以前先删再追加到末尾，订阅顺序一变，sing-box 里不同订阅的同名节点去重后缀（「HK (2)」）
             # 会互换，已选中的节点 / 自定义组成员悄悄指向另一个订阅的节点；mihomo 的 use 顺序与节点排列也跟着变
             if old:
@@ -21044,6 +21111,10 @@ class SubsAPI:
             new = {"name": name, "url": url, "filter": "", "exclude": DEFAULT_EXCLUDE, "panel": panel}
             if old and sub_removed(old):  # 重新登录时保留「从订阅删除」的节点名单
                 new["removed"] = sub_removed(old)
+            if old:
+                for k in ("last_ok", "last_err"):
+                    if old.get(k):
+                        new[k] = old[k]
             # 编辑时留在原位置：以前先删再追加到末尾，订阅顺序一变，sing-box 里不同订阅的同名节点去重后缀会互换
             if old:
                 d["subs"] = [new if s["name"] == name else s for s in d["subs"]]
@@ -21437,6 +21508,22 @@ class RulesAPI:
             return self.send(404, {"message": "快照不存在"})
         return self._history_apply(snap)
 
+    @api_route("/api/history/list", "GET")
+    def api_history_list(self, m, p, b, q):
+        # 与 /api/history 同一份快照，多带大小与来源（changed 即这次快照对应的修改项）
+        return self.send(200, [{"id": x["id"], "file": x["id"], "t": x.get("t") or 0,
+                                "size": len(json.dumps(x.get("data") or {}, ensure_ascii=False).encode()),
+                                "source": "、".join(x.get("changed") or []), "changed": x.get("changed") or []}
+                               for x in history_list()])
+
+    @api_route("/api/history/restore", "POST")
+    def api_history_restore(self, m, p, b, q):
+        h = {x["id"]: x for x in history_list()}
+        snap = h.get(str(b.get("id") or b.get("file") or ""))
+        if not snap:
+            return self.send(404, {"message": "快照不存在"})
+        return self._history_apply(snap)
+
     @api_route("/api/history/undo", "POST")
     def api_history_undo(self, m, p, b, q):
         """v9.2.5 一键回到上一份：恢复最新的一份快照（= 最近一次修改之前的设置）。恢复本身也会把当前设置记成新快照，再点一次就是重做"""
@@ -21513,7 +21600,7 @@ from .adblock import ab_compose, fmt_size
 from .logclean import LOG_STATE, log_clean, log_sizes
 from .schedule import SCHED, TASK_NAMES, run_task, sched_event, sub_sched_view
 from .devices import tun_runtime_error
-from .diag import diagnose
+from .diag import diagnose, diagnose_full
 from .https import gen_cert, restart_self
 from .auth import auth_on, cookie_header, exposure_warning, login_attempt, request_ok as auth_request_ok, set_password, verify_password, auth_hash, session_new
 from .validate import clean_fields, rename_sub_clashes, rename_sub_refs
@@ -21968,6 +22055,10 @@ class SysAPI:
     @api_route("/api/diag", "GET")
     def api_diag_get(self, m, p, b, q):
         return self.send(200, diagnose())
+
+    @api_route("/api/diag/full", "GET")
+    def api_diag_full_get(self, m, p, b, q):
+        return self.send(200, diagnose_full())
 
     @api_route("/api/schedule", "PUT")
     def api_schedule_put(self, m, p, b, q):
