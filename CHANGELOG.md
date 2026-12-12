@@ -1,5 +1,12 @@
 # 更新记录与详细说明
 
+## v9.3.2 预览版：AdGuard DNS filter 等原生列表不再被误当成 Clash 格式转换；需要转换的列表保留 AdGuard Home 的修饰符与例外
+data.json 格式不变（列表的 meta.json 多记 cosmetic / agh_extra / agh_skip，列表目录多一个 <id>.agh.txt）。
+- 修复（原生列表被转换、丢规则）：v9.2.61 实机上「AdGuard DNS filter」（范围全部）被转换成 panel-filters/76da8346.txt、文件头写「无法转换、已跳过：752 条」，「悬浮广告」jiekouAD.txt 跳过 854 条，同为全部的 anti-AD 却按 URL 订阅。原因是格式判定碰到第一条以点开头的行就把整份列表判成 Clash：AdGuard DNS filter 里有 `.bbelements.com^`、jiekouAD 里有 `.xyz/$domain=…` 这类 ABP 规则。现在按两类特征计票：只有 `.a.com` 这种前导点纯域名（Clash domain-set）、`+.a.com`、`DOMAIN-SUFFIX,`、YAML payload 算 Clash，带 `^` `$` `*` `|` `@@`、元素隐藏、hosts 写法的算原生，Clash 多于原生才判成 Clash。原生格式 + 范围全部的列表照 v9.2.61 设计直接用 URL 由 AdGuard Home 订阅，$denyallow / $client / $dnstype / 正则 / IP 规则 / @@ 例外全部由它自己解析。解析器版本升到 5：升级后已下载的列表会尽快重新下载、重新判定格式，下一次同步时自动把误转换的本地过滤器换回原地址并删掉本地文件
+- 改进（必须转换的列表少丢规则）：范围为国内直连 / 国外代理、或 Clash 格式的列表仍由面板转换，现在额外保留 AdGuard Home 认、核心规则层表达不了的规则（下载时记在 <id>.agh.txt）：带 $denyallow / $client / $dnstype / $dnsrewrite / $ctag 的域名规则按域名分范围后带着修饰符写入（与范围转换生成的 $denyallow 合并成一个）；`||ad*.x.com^`、`.x.com^` 这类只命中 x.com 子域的通配规则按 x.com 分范围（x.com 一部分属于 geosite:cn、一部分不属于时无法拆分，计为跳过）；@@ 例外（含带修饰符、通配的）与面板规则层一样不分范围原样保留；$important 在限定范围的列表里也保留（面板规则层仍按普通拦截处理）。正则、IP 规则、网址 / 路径规则、$domain= / $third-party 等浏览器修饰符仍无法按范围转换
+- 文字：本地过滤器文件头的「无法转换、已跳过」只计真正丢掉的规则并注明原因；网页元素隐藏规则（##、#@#）单独写「只对浏览器扩展有用，DNS 过滤用不到，未收录」。旧版下载的列表在重新下载前沿用原来的总数
+- 测试：新增 tests/test_v932.py（AdGuard DNS filter / jiekouAD 片段判为原生、Clash 各写法仍判 Clash、原生 + 全部走 URL；修饰符 / 通配 / 例外的提取与 ab_fetch 记录；国内直连 / 国外代理 / 全部三种范围的转换与 denyallow 合并；误转换的本地过滤器在重新判定后换回 URL 并删除本地文件；文件头计数；签名跟踪 <id>.agh.txt）；全量单元测试通过
+
 ## v9.3.1 预览版：开着 AdGuard Home 时概览「域名过滤」显示它的拦截数和拦截域名排行；AdGuard Home 与面板自带拦截可来回自由切换
 data.json 格式不变（关掉 AdGuard Home 时不再留下 agh.ab_was）。
 - 修复（概览「已拦截」显示 0）：开 AdGuard Home 后拦截在它那里发生，核心日志里没有拦截记录，「域名过滤」卡片的「已拦截」一直是「AdGuard Home 接管 0」。现在 AdGuard Home 在服务时显示它近 24 小时的拦截数（/control/stats 的过滤规则拦截 num_blocked_filtering，加上安全浏览、家长控制的拦截，没开这两项时为 0），迷你曲线为按小时的拦截数，右上角小字标注「AdGuard Home · 拦截率」；「今日拦截广告」卡片的圆环同样按它的拦截率。「连接请求」「平均解析耗时」仍是核心日志的统计

@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.3.1-preview.1100+bb0973e"
+PANEL_VERSION = "9.3.2-preview.1102+d45a2c1"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -403,7 +403,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.3.1-preview.1100+bb0973e"
+PANEL_VERSION = "9.3.2-preview.1102+d45a2c1"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -12982,49 +12982,118 @@ def _top(doms):
     return sorted(x for x in st if not any(p in st for p in _parents(x, False)))
 
 
+def _with_mods(rule, mods):
+    """规则后面接上修饰符；两边都有 $denyallow 时合并成一个（AdGuard Home 一条规则只认一个 denyallow）"""
+    if not mods:
+        return rule
+    base, _, have = rule.partition("$")
+    items = [x for x in have.split(",") if x] + [x.strip() for x in mods.split(",") if x.strip()]
+    deny, rest = [], []
+    for x in items:
+        if x.lower().startswith("denyallow="):
+            deny += [y for y in x.split("=", 1)[1].split("|") if y]
+        else:
+            rest.append(x)
+    if deny:
+        rest.append("denyallow=" + "|".join(dict.fromkeys(deny)))
+    return base + "$" + ",".join(dict.fromkeys(rest))
+
+
+def _scoped(pipes, x, scope, cn, mods=""):
+    """一条拦截规则（pipes：|| 含子域 / | 仅该域名）按范围转换。返回 (规则行, 是否因排除项太多而跳过)"""
+    if scope == "all":
+        return [_with_mods(f"{pipes}{x}^", mods)], False
+    if pipes == "|":
+        return ([_with_mods(f"|{x}^", mods)] if cn.has(x) == (scope == "cn") else []), False
+    if scope == "cn":  # 交集：只拦属于 geosite:cn 的
+        if cn.covered(x):
+            return [_with_mods(f"||{x}^", mods)], False
+        s, e = cn.below(x)
+        out = [_with_mods(f"||{y}^", mods) for y in s] + [_with_mods(f"|{y}^", mods) for y in e]
+        if x in cn.exact or any(r.search(x) for r in cn.rx):
+            out.append(_with_mods(f"|{x}^", mods))
+        return out, False
+    if cn.covered(x):  # proxy 差集：只拦不属于 geosite:cn 的
+        return [], False
+    s, e = cn.below(x)
+    self_cn = x in cn.exact or any(r.search(x) for r in cn.rx)
+    rules = _proxy_rules(x, self_cn, set(s), set(e))
+    if rules is None:
+        return [], True
+    return [_with_mods(r, mods) for r in rules], False
+
+
+def _read_lines(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return [x.rstrip("\\r\\n") for x in f if x.strip()]
+    except OSError:
+        return []
+
+
+def extra_domains(lid):
+    """<id>.agh.txt 里要按范围判断的域名（带修饰符的 ||域名^ 与通配规则的 x.com）：geosite:cn 索引要预先算出它们之下的条目"""
+    from .adblock import ABP_RX
+    out = set()
+    for r in _read_lines(os.path.join(AB_DIR, lid + ".agh.txt")):
+        if "\\t" in r:
+            d = r.split("\\t", 1)[0]
+            if d:
+                out.add(d)
+            continue
+        m = ABP_RX.match(r)
+        if m and not m.group(1) and m.group(2) == "||":
+            out.add(m.group(3))
+    return out
+
+
 def convert_list(l, cn=None):
     """面板已转换好的列表文件（AB_DIR/<id>.txt 等）→ AdGuard Home 规则行。返回 (lines, 规则数, 无法转换数)。
-    scope 为 cn / proxy 时 cn 必须是 CnIndex"""
+    scope 为 cn / proxy 时 cn 必须是 CnIndex。
+    v9.3.2：$important 在限定范围的列表里也保留（AdGuard Home 认，面板规则层仍按普通处理）；<id>.agh.txt 里
+    带 $denyallow / $client / $dnstype / $dnsrewrite / $ctag 的规则按同样的范围转换后带着修饰符写进去，@@ 例外原样保留，不再跳过"""
+    from .adblock import ABP_RX
     lid, scope = l["id"], l.get("scope") or "all"
     bs, be = _read(os.path.join(AB_DIR, lid + ".txt"))
     as_, ae = _read(os.path.join(AB_DIR, lid + ".allow.txt"))
     ims, ime = _read(os.path.join(AB_DIR, lid + ".imp.txt"))
     ias, iae = _read(os.path.join(AB_DIR, lid + ".impallow.txt"))
-    out, skip = [], 0
-    if scope == "all":
-        for x in sorted(bs):
-            out.append(f"||{x}^$important" if x in ims else f"||{x}^")
-        for x in sorted(be):
-            out.append(f"|{x}^$important" if x in ime else f"|{x}^")
-    elif scope == "cn":  # 交集：只拦属于 geosite:cn 的
-        keep = set()
-        for x in bs:
-            if cn.covered(x):
-                keep.add(f"||{x}^")
-                continue
-            s, e = cn.below(x)
-            keep.update(f"||{y}^" for y in s)
-            keep.update(f"|{y}^" for y in e)
-            if x in cn.exact or any(r.search(x) for r in cn.rx):
-                keep.add(f"|{x}^")
-        keep.update(f"|{x}^" for x in be if cn.has(x))
-        out = sorted(keep)
-    else:  # proxy 差集：只拦不属于 geosite:cn 的
-        keep = set()
-        for x in bs:
-            if cn.covered(x):
-                continue
-            s, e = cn.below(x)
-            self_cn = x in cn.exact or any(r.search(x) for r in cn.rx)
-            rules = _proxy_rules(x, self_cn, set(s), set(e))
-            if rules is None:
-                skip += 1
-                continue
+    keep, skip = set(), 0
+    for pipes, xs, imp in (("||", bs, ims), ("|", be, ime)):
+        for x in xs:
+            rules, sk = _scoped(pipes, x, scope, cn, "important" if x in imp else "")
             keep.update(rules)
-        keep.update(f"|{x}^" for x in be if not cn.has(x))
-        out = sorted(keep)
+            skip += sk
+    extra_allow = []
+    for r in _read_lines(os.path.join(AB_DIR, lid + ".agh.txt")):
+        if "\\t" in r:  # 通配规则：只命中 d 的子域，按 d 判断范围（一部分在 geosite:cn 里、一部分不在时跳过）
+            d, _, rule = r.partition("\\t")
+            if not d:
+                extra_allow.append(rule)
+            elif scope == "all" or (cn.covered(d) if scope == "cn" else
+                                    not cn.covered(d) and not any(cn.below(d)) and not any(x.search(d) for x in cn.rx)):
+                keep.add(rule)
+            elif scope == "cn" and not any(cn.below(d)):
+                pass  # 整个不在 geosite:cn：本来就不在国内直连范围里
+            elif scope == "proxy" and cn.covered(d):
+                pass  # 整个在 geosite:cn：本来就不在国外代理范围里
+            else:
+                skip += 1
+            continue
+        m = ABP_RX.match(r)
+        if not m:
+            continue
+        allow, pipes, dom, mods = m.groups()
+        if allow:  # 例外与面板规则层一样不分范围（列表的 @@ 在核心里也是全局放行）
+            extra_allow.append(r)
+            continue
+        rules, sk = _scoped(pipes, dom, scope, cn, mods or "")
+        keep.update(rules)
+        skip += sk
+    out = sorted(x for x in keep if x.startswith("||")) + sorted(x for x in keep if not x.startswith("||")) if scope == "all" else sorted(keep)
     allow = sorted(f"@@||{x}^" for x in as_) + sorted(f"@@|{x}^" for x in ae)
     allow += sorted(f"@@||{x}^$important" for x in ias) + sorted(f"@@|{x}^$important" for x in iae)
+    allow += sorted(set(extra_allow))
     return out + allow, len(out) + len(allow), skip
 
 
@@ -13051,12 +13120,14 @@ def _proxy_rules(root, self_cn, sufs, exs):
     return out
 
 
-def file_text(l, lines, skipped, src):
+def file_text(l, lines, skipped, src, cosmetic=0):
     head = [f"! Shunt 面板托管的过滤列表：{l.get('name') or l['id']}（{SCOPE_LABEL.get(l.get('scope') or 'all', '全部')}）",
             f"! 来源：{l.get('url')}",
             "! 由面板转换生成，会被自动覆盖，请在面板「广告拦截 → 过滤列表」里修改" + (f"；geosite:cn 来自 {src}" if src else "")]
     if skipped:
-        head.append(f"! 无法转换、已跳过：{skipped} 条")
+        head.append(f"! 无法转换、已跳过：{skipped} 条（正则、通配符、网址规则、AdGuard Home 不支持的修饰符，或排除项过多）")
+    if cosmetic:
+        head.append(f"! 网页元素隐藏规则 {cosmetic} 条：只对浏览器扩展有用，DNS 过滤用不到，未收录")
     return "\\n".join(head + lines) + "\\n"
 
 
@@ -13172,7 +13243,7 @@ def lf_signature(d, meta):
         m = list_mode(l, meta)
         parts.append([l["id"], l.get("url"), bool(l.get("enabled", True)), l.get("scope") or "all", m, l.get("name")])
         if m == "file":
-            parts[-1] += [_fstamp(os.path.join(AB_DIR, l["id"] + s)) for s in (".txt", ".allow.txt", ".imp.txt", ".impallow.txt")]
+            parts[-1] += [_fstamp(os.path.join(AB_DIR, l["id"] + s)) for s in (".txt", ".allow.txt", ".imp.txt", ".impallow.txt", ".agh.txt")]
             parts[-1].append(_fstamp(lf_path(l["id"])))
             scoped = scoped or (l.get("scope") or "all") != "all"
     if scoped:
@@ -13299,6 +13370,7 @@ def _sync(force):
             wanted = set()
             for l in need_cn:
                 wanted |= _read(os.path.join(AB_DIR, l["id"] + ".txt"))[0]
+                wanted |= extra_domains(l["id"])
             cn = CnIndex(g, wanted)
             report["geosite"] = g["src"]
             del g
@@ -13316,8 +13388,11 @@ def _sync(force):
                 ready.add(lid)  # 沿用上次生成的
             continue
         lines, n, sk = convert_list(l, cn)
-        sk += int((meta.get(lid) or {}).get("skipped") or 0)
-        text = file_text(l, lines, sk, report.get("geosite", "") if (l.get("scope") or "all") != "all" else "")
+        m = meta.get(lid) or {}
+        # v9.3.2：只计替 AdGuard Home 转换时真正丢掉的（正则 / 通配符 / 网址规则等）；元素隐藏规则 DNS 层用不到，另行说明。
+        # 旧版下载的（没有 agh_skip）沿用总的跳过数，下次更新列表后改过来
+        sk += int(m.get("agh_skip", m.get("skipped")) or 0)
+        text = file_text(l, lines, sk, report.get("geosite", "") if (l.get("scope") or "all") != "all" else "", int(m.get("cosmetic") or 0))
         os.makedirs(LF_DIR, exist_ok=True)
         p = lf_path(lid)
         try:
@@ -16958,10 +17033,13 @@ def norm_domain(s):
 
 # 元素隐藏 / 脚本注入规则（example.com##.ad、#@#、#?#、#$#、#%#）：只作用于页面元素，不能当成整站拦截
 COSMETIC_RX = re.compile(r"#[@$?%]{0,3}#")
-AB_PARSER = 4  # 解析器版本：变了就让已下载的列表尽快按新规则重新转换（见 schedule.ab_last_update）
+AB_PARSER = 5  # 解析器版本：变了就让已下载的列表尽快按新规则重新转换（见 schedule.ab_last_update）。
+# 5（v9.3.2）：格式判定不再把「.a.com^」这类 ABP 写法当成 Clash；记下 AdGuard Home 能用的带修饰符规则（<id>.agh.txt）
 
 
 AB_MODS = {"important", "badfilter"}  # 能用域名规则等价表达的修饰符；其余（$client= / $dnstype= / $denyallow= …）整条跳过
+# AdGuard Home（DNS 过滤）支持的修饰符：核心规则层表达不了、整条跳过的这类规则，面板替 AdGuard Home 转换列表时原样保留（<id>.agh.txt）
+AGH_MODS = {"important", "badfilter", "denyallow", "client", "dnstype", "dnsrewrite", "ctag"}
 
 
 def parse_filter(text, plain_suffix=False, imp=None):
@@ -17131,21 +17209,70 @@ CLASH_ONLY_RX = re.compile(r"^(?:domain|domain-suffix|domain-keyword|domain-rege
                            r"process-name|user-agent|url-regex|dst-port|src-ip-cidr|and|or|not),", re.I)
 
 
+_PURE_DOT = re.compile(r"^\\.[a-z0-9_-]+(?:\\.[a-z0-9_-]+)*\\.?$")
+
+
 def list_format(text, limit=20000):
-    """列表格式：clash（Clash 规则 DOMAIN-SUFFIX,x / YAML payload / +.a.com 写法，AdGuard Home 不认）或 native
-    （AdGuard / ABP、hosts、纯域名，AdGuard Home 原生支持）。只看前 limit 行有效内容"""
-    n = 0
+    """列表格式：clash（Clash 规则 DOMAIN-SUFFIX,x / YAML payload / +.a.com / .a.com 写法，AdGuard Home 不认）或 native
+    （AdGuard / ABP、hosts、纯域名，AdGuard Home 原生支持）。只看前 limit 行有效内容，两类特征计票：
+    v9.3.2 起「.a.com^」「.xyz/$domain=…」这类以点开头的 ABP 规则算 native（AdGuard DNS filter、jiekouAD 里有几十条，
+    以前碰到第一条就整份判成 Clash，开 AdGuard Home 时被转换成本地文件、丢掉 $denyallow / $client 等规则）；
+    只有「.a.com」这种纯域名写法（Clash domain-set）才算 clash；纯域名行两边都不算"""
+    n = clash = native = 0
     for raw in text_lines(text):
         line = trim_line(raw)
         if not line or line[0] in "!#[":
             continue
-        low = line.lower()
-        if low.startswith(("payload:", "- ", "+.")) or CLASH_ONLY_RX.match(low) or (low.startswith(".") and not low.startswith("..")):
-            return "clash"
+        low = strip_comment(line).lower()
+        if low.startswith(("payload:", "- ", "+.")) or CLASH_ONLY_RX.match(low) or _PURE_DOT.match(low):
+            clash += 1
+        elif low.startswith(("|", "@@", "/")) or any(c in low for c in "^$*") or COSMETIC_RX.search(low) \\
+                or (" " in low and low.split()[0] in HOSTS_IPS):
+            native += 1
         n += 1
         if n >= limit:
             break
-    return "native"
+    return "clash" if clash > native else "native"
+
+
+# 通配 / 以点开头的规则：||ad*.x.com^、.x.com^ 只会命中 x.com 的子域，范围可按 x.com 判断
+AGH_PAT_RX = re.compile(r"^(@@)?((?:\\|\\|)?(?:[a-z0-9_*.-]*\\*[a-z0-9_*.-]*\\.|\\.))((?:[a-z0-9_-]+\\.)+[a-z0-9-]+)(\\^\\|?|\\|)?(?:\\$(.*))?$")
+
+
+def _agh_mods_ok(mods, need_extra):
+    mset = {x.strip().split("=", 1)[0].lower() for x in (mods or "").split(",")} - {""}
+    return not (mset - AGH_MODS) and (bool(mset - AB_MODS) or not need_extra)
+
+
+def agh_extra(text):
+    """替 AdGuard Home 转换（限定范围 / Clash 格式）时要额外带上的规则——面板规则层表达不了、parse_filter 跳过的那部分里
+    AdGuard Home 认的。每行一种：
+    - 「[@@]||域名^$修饰符」：带 $denyallow / $client / $dnstype / $dnsrewrite / $ctag 等修饰符的域名规则，按域名分范围
+    - 「x.com<TAB>规则」：||ad*.x.com^、.x.com^ 这类只命中 x.com 子域的通配规则，按 x.com 分范围
+    - 「<TAB>@@规则」：上面那种通配写法的例外，不分范围
+    返回 (规则行, 元素隐藏等 DNS 用不到的条数)"""
+    out, cosmetic = [], 0
+    for raw in text_lines(text):
+        line = trim_line(raw)
+        if not line or line[0] in "!#[":
+            continue
+        line = strip_comment(line)
+        if COSMETIC_RX.search(line):
+            cosmetic += 1
+            continue
+        m = ABP_RX.match(line)
+        if m and "*" not in m.group(3):
+            allow, pipes, dom, mods = m.groups()
+            dom = norm_domain(dom)
+            if mods and dom and _agh_mods_ok(mods, True):
+                out.append(f"{allow or ''}{pipes}{dom}^${mods.strip()}")
+            continue
+        p = AGH_PAT_RX.match(line.lower())
+        if p and _agh_mods_ok(p.group(5), False) and norm_domain(p.group(3)):
+            allow, d = p.group(1), norm_domain(p.group(3))
+            rule = line.strip()
+            out.append(("\\t" + rule) if allow else f"{d}\\t{rule}")
+    return list(dict.fromkeys(out)), cosmetic
 
 
 def ab_fetch(lst, late=None, sfx=".new"):
@@ -17166,10 +17293,14 @@ def ab_fetch(lst, late=None, sfx=".new"):
     # $important 拦截 / @@…$important 例外：单独存一份，由 ab_compose 汇总成 important.txt / allow-important.txt
     write_lines(os.path.join(AB_DIR, lst["id"] + ".imp.txt" + sfx), domain_lines(imp.get("bs", set()), imp.get("be", set()))[0])
     write_lines(os.path.join(AB_DIR, lst["id"] + ".impallow.txt" + sfx), domain_lines(imp.get("as", set()), imp.get("ae", set()))[0])
-    return {"count": n, "allow": na, "skipped": skipped, "updated": int(time.time()), "error": "", "parser": AB_PARSER, "fmt": fmt}
+    extra, cosmetic = agh_extra(text)
+    write_lines(os.path.join(AB_DIR, lst["id"] + ".agh.txt" + sfx), extra)
+    # agh_skip：替 AdGuard Home 转换时真正丢掉的（正则、通配符、网址规则、它不支持的修饰符）；元素隐藏规则 DNS 层本来就用不到，另记
+    return {"count": n, "allow": na, "skipped": skipped, "updated": int(time.time()), "error": "", "parser": AB_PARSER, "fmt": fmt,
+            "cosmetic": cosmetic, "agh_extra": len(extra), "agh_skip": max(0, skipped - cosmetic - len(extra))}
 
 
-AB_LIST_FILES = (".txt", ".allow.txt", ".imp.txt", ".impallow.txt")  # 每个订阅列表转换出的文件
+AB_LIST_FILES = (".txt", ".allow.txt", ".imp.txt", ".impallow.txt", ".agh.txt")  # 每个订阅列表转换出的文件
 
 
 # 分范围的自定义黑名单：(设置键, 文件名)；对应 rule-provider ad-customcn / ad-customproxy
