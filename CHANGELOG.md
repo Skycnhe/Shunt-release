@@ -1,5 +1,18 @@
 # 更新记录与详细说明
 
+## v9.2.61 预览版：AdGuard Home 里的过滤列表按生效范围拦截、Clash 格式列表生效、面板列表改动同步过去；推荐列表更新
+data.json 格式不变（旧版开 AdGuard Home 时记下的 agh.lists_was 在第一次同步后删掉）。
+- 修复（生效范围在 AdGuard Home 里丢失）：以前开 AdGuard Home 时把列表地址原样写进它的配置，「国内直连 / 国外代理」范围被丢掉，限定范围的列表在 DNS 层对全部域名生效。现在面板用自己的列表解析器把限定范围的列表转换成本地文件（`||域名^` 含子域、`|域名^` 仅该域名），按 geosite:cn 取交集（国内直连）或差集（国外代理），AdGuard Home 以本地文件过滤器加载。按后缀匹配，逐个查询名与核心规则层 AND((RULE-SET,ad-x),(GEOSITE,cn)) / (NOT,((GEOSITE,cn))) 的结果一致：国外代理范围里 `||d^` 之下有 geosite:cn 域名时写成 `||d^$denyallow=那些域名`（AdGuard Home 原生语法），d 本身是 geosite:cn 完整域名条目时用 `||*.d^`；排除项超过 300 个的整条跳过并计数。geosite:cn 优先读当前核心用的那份（sing-box：geosite-cn.srs 反编译；mihomo / Smart：GeoSite.dat 的 CN），都没有时下载 MetaCubeX meta-rules-dat 的文本版（同源），缓存 7 天
+- 修复（Clash 格式列表在 AdGuard Home 里不起作用）：DOMAIN-SUFFIX / DOMAIN / YAML payload / +.域名 写法的列表（如 blackmatrix7 的 AdvertisingMiTV、Privacy）AdGuard Home 不认，规则数照样显示几万、一条都不命中。现在同样转换成本地文件；DOMAIN-KEYWORD、IP 类等转换不了的规则跳过，数量记在文件头和 AdGuard Home 卡片上。AdGuard Home 原生支持的 AdGuard / hosts / 纯域名格式、范围为全部的列表照旧直接用地址，由它自己下载。下载时识别列表格式（新下载的列表记在 meta 里；还没按新版下载过的按地址猜，并在 AdGuard Home 开着时补下载一次）
+- 修复（面板列表改动不同步）：以前配置只在第一次开启时生成。现在面板「过滤列表」就是 AdGuard Home 里由面板托管的那一组：新增、删除、开关、改范围、列表更新、geosite 更新后自动同步（看护每 30 秒只比较文件时间与大小，有变化才在后台同步；本地文件内容变了调用 AdGuard Home 的 filtering/refresh 重新读取，不重启它）。开 AdGuard Home 时不再把面板列表全部停用（v9.2.47 起的做法），列表开关就是 AdGuard Home 里的开关
+- 对用户现有 AdGuard Home 配置的处理：用户在 AdGuard Home 后台自己加的过滤器（地址不是面板列表的）、自定义规则、白名单过滤器一概不动。后台对面板托管列表的开关会保留：升级后第一次同步时，面板列表的开关以 AdGuard Home 里同地址过滤器的开关为准（找不到的按旧版记下的开关）；之后 AdGuard Home 后台改了开关会拉回面板，面板改了推过去（两边同时改以面板为准）；在后台删掉托管的过滤器等于在面板停用它，面板里再打开时重新加上。限定范围 / Clash 格式的列表，原来迁移过去的原地址过滤器换成面板转换的本地过滤器（开关沿用）；转换所需的列表还没下载好、或 geosite 暂不可用时先保留原过滤器，不丢拦截
+- 新版 AdGuard Home 只允许 filtering.safe_fs_patterns 里列出的本地文件：新生成的配置直接声明 `<AdGuard Home 目录>/panel-filters/*.txt`；老装机第一次需要转换时停一下 AdGuard Home 写入这一项再启动（停的一两秒里 53 自动回到核心），之后不再重启
+- 交给 AdGuard Home 时面板只下载需要转换的列表（自动更新按「广告拦截」里设的间隔），不再刷新 / 重载核心
+- 调整（推荐列表）：「内置规则」按 DNS 层效果重排，每项带默认生效范围，点击添加即用该范围：anti-AD（全部）、秋风广告规则（全部）、HaGeZi 小米原生追踪（国内直连，替代 Clash 格式的「小米电视广告」）、AdGuard DNS filter（国外代理）、HaGeZi Pro（国外代理，与 HaGeZi Multi 二选一，已添加其中一个时点另一个会先提示）、HaGeZi TIF mini（全部）。移出推荐：AdGuard 中文、EasyList China（以网页元素规则为主，DNS 层作用有限）、blackmatrix7 的「小米电视广告」「隐私追踪」（Clash 格式）——已订阅的列表、范围和开关都不动，需要时在面板里自己删；Clash 格式转换仍保留给自己添加的 Clash 列表。开着 AdGuard Home 时点内置规则不再顺带打开面板自带拦截（后端会拒绝，以前点了只报错）
+- 文字修正（不改布局）：列表「范围」提示不再说「限定范围的列表不做 DNS 层拦截」（开 AdGuard Home 时已不成立）；AdGuard Home 接管提示、卡片说明、开启确认框写明过滤列表由面板同步；卡片上显示同步了几个列表、几个本地转换、跳过多少条无法转换的规则、geosite 来源和同步错误
+- 未做：自定义黑名单（只拦国内直连 / 国外代理）仍只在第一次开启时不分范围地搬进 AdGuard Home 的自定义规则；AdGuard Home 会按 CNAME 拦截（查询名不在列表、但 CNAME 指向的域名在列表里也拦），这是它自己的行为，和核心规则层不同
+- 测试：新增 tests/test_v9261.py（格式识别、GeoSite.dat / srs / 文本解析、cn 与 proxy 两种范围同时存在时逐个查询名与规则层语义对照（含随机域名树）、denyallow 与 ||*. 写法、safe_fs_patterns 各种写法、升级首次同步 / 旧版停用记录 / 面板改动推送 / 后台开关与删除拉回 / 两边同时改 / 文件变化刷新 / geosite 不可用 / 未下载保留旧过滤器、推荐预设与前端带范围添加）；更新受影响的旧测试；在沙箱里用 AdGuard Home v1.0.2 与真实列表（AdGuard DNS filter 设为国外代理、秋风设为国内直连、blackmatrix7 Privacy）联调：560 个查询名用 check_host 逐个核对与规则层语义一致，DNS 查询 linezing.com 被拦、geosite:cn 里的 tongji.linezing.com 正常解析；全量单元测试通过
+
 ## v9.2.60 预览版：核心停止时 DNS 不断、AdGuard Home 崩溃快速回落、删组前提示受影响的聚合、sing-box 代理不再用国内 CDN 地址
 data.json 格式不变。
 - 修复（核心停止后全屋 DNS 不通）：手动停止核心、或看门狗重启 2 次仍无响应改为直连时，以前 53 端口的重定向和透明代理一起撤掉——局域网设备的 DNS 指着旁路由却没有程序应答，「能上网但打不开网页」。现在进入「DNS 待机」：透明代理照常撤掉（流量直连），发往旁路由 53 端口的查询由内核转发（DNAT + 源地址伪装）给直连 DNS（设置 → DNS 里第一个明文 UDP 直连 / 默认 DNS，没有则用 223.5.5.5 / 2400:3200::1，旁路由自己的地址跳过）。不依赖任何进程，核心停着也照常解析；核心一启动，规则整表换回 53 → 核心 / AdGuard Home。不转给 AdGuard Home：它唯一的上游是核心 1053，核心停了它也解析不了。不会造成 DNS 泄露：只在核心停止、全部流量本就直连时生效，核心重启的几秒内不启用（避免国外域名查到被污染的地址缓存在设备上）。代理方式为「关闭」、本机已有程序监听 53 时不启用。核心停止期间保存设置会按新设置刷新待机规则。SSH 里直接 rc-service shunt-core stop 不经面板，仍是以前的行为
