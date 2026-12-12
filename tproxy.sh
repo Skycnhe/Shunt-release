@@ -6,6 +6,10 @@
 #          （内置 AdGuard Home 在服务时 tp_env 给出 DNS_PORT=5335：DNS 先到它，它再转给核心 1053；它没在监听时仍是 1053）
 #   dns    TUN 模式：只保留 “发往本机 53 端口的 DNS 重定向到 1053”（流量本身由 mihomo TUN 的 auto-route 接管）
 #   stop   删除本脚本创建的全部规则
+#   standby  核心停止后的 DNS 待机（v9.2.60，面板在手动停止核心 / 看门狗改为直连时调用）：撤掉透明代理，
+#          发往本机 53 端口的查询改为转发（DNAT + 源地址伪装）到直连 DNS（tp_env 的 STANDBY_DNS / STANDBY_DNS6），
+#          局域网设备照常能解析；代理方式为「关闭」、本机已有程序监听 53、或没有可用的直连 DNS 时等同 stop。
+#          「standby leftovers」同时清核心被 KILL 后残留的 TUN 路由（同 stop leftovers）
 #   apply  按面板里的“代理方式”(TProxy / TUN / 关闭) 自动选择上面三者之一
 #          环境变量 TPENV_FILE：直接读这个文件里的参数（面板 / --gen 预先写好），不再起 Python 跑 --tpenv
 #          环境变量 WAIT_PID：核心 pid 文件。先等核心监听好端口再挂规则，核心已退出则不挂（init.d 的 start_post 用）
@@ -24,7 +28,7 @@ ENV_LOADED=""  # 不继承外部环境变量
 load_env() {
   [ -n "$ENV_LOADED" ] && return 0  # apply 已加载过：start / dns_only 不再启动第二次 Python（每次都要加载整个面板）
   ENV_LOADED=1
-  B_IP=""; B_MAC=""; B_IP6=""; LOCAL6=""; IPV6=0; MODE=""; DNS_ALL=0; MSS=0; ENTRY_FILE=""
+  B_IP=""; B_MAC=""; B_IP6=""; LOCAL6=""; IPV6=0; MODE=""; DNS_ALL=0; MSS=0; ENTRY_FILE=""; STANDBY_DNS=""; STANDBY_DNS6=""
   if [ -n "$TPENV_FILE" ] && [ -r "$TPENV_FILE" ]; then
     ENV=$(cat "$TPENV_FILE") && eval "$ENV"  # 面板进程 / --gen 刚写好的（同一份 tp_env 输出）：省一次 Python 启动
   else
@@ -219,6 +223,41 @@ stop() {
   echo "透明代理规则已关闭"
 }
 
+standby() {
+  # 核心停止后（手动停止 / 看门狗改为直连）以前 stop 把 53 的重定向一起撤了：局域网设备的 DNS 指着旁路由，却没有任何程序
+  # 在 53 应答，全屋「能上网但打不开网页」。现在只撤透明代理（流量直连），53 的查询原样转发给直连 DNS（内核 DNAT，不依赖任何进程）。
+  # 不会泄露：核心停止时全部流量本来就直连，用直连 DNS 解析与之一致；核心一启动，start_post / 看门狗恢复时的 apply 整表替换回重定向。
+  # 不转给 AdGuard Home：它唯一的上游是核心 1053，核心停了它也解析不了
+  load_env
+  case "$MODE" in tproxy|tun) ;; *) stop; return 0 ;; esac
+  if [ -z "$STANDBY_DNS" ] || port_up udp 0035; then stop; return 0; fi
+  drop_legacy; clear_route
+  V6_DNAT=""; V6_SNAT=""
+  if [ "$IPV6" = 1 ] && [ -n "$STANDBY_DNS6" ]; then
+    V6_DNAT="meta nfproto ipv6 fib daddr type local meta l4proto { tcp, udp } th dport 53 dnat ip6 to $STANDBY_DNS6"
+    V6_SNAT="meta nfproto ipv6 ct status dnat ip6 daddr $STANDBY_DNS6 meta l4proto { tcp, udp } th dport 53 masquerade"
+  fi
+  nft -f - <<NFT
+table inet $TABLE
+delete table inet $TABLE
+table inet $TABLE {
+  chain standby_dns {
+    type nat hook prerouting priority dstnat; policy accept;
+    meta nfproto ipv4 fib daddr type local meta l4proto { tcp, udp } th dport 53 dnat ip to $STANDBY_DNS
+    $V6_DNAT
+  }
+  chain standby_snat {
+    type nat hook postrouting priority srcnat; policy accept;
+    meta nfproto ipv4 ct status dnat ip daddr $STANDBY_DNS meta l4proto { tcp, udp } th dport 53 masquerade
+    $V6_SNAT
+  }
+}
+NFT
+  RC=$?
+  [ $RC = 0 ] || { echo "DNS 待机规则加载失败，已撤掉全部规则"; stop; return $RC; }
+  echo "透明代理规则已关闭，DNS 待机：53 → $STANDBY_DNS${V6_DNAT:+ / $STANDBY_DNS6}"
+}
+
 port_up() {
   # $1 = tcp | udp，$2 = 端口（4 位大写十六进制）。/proc/net 里 TCP 要处于 LISTEN（0A）；UDP 绑定即可（PROC_NET 供测试改目录）
   for f in "${PROC_NET:-/proc/net}/$1" "${PROC_NET:-/proc/net}/${1}6"; do
@@ -272,6 +311,7 @@ leftovers() {
 status() {
   if nft list chain inet $TABLE prerouting >/dev/null 2>&1; then echo tproxy
   elif nft list chain inet $TABLE dns >/dev/null 2>&1; then echo dns
+  elif nft list chain inet $TABLE standby_dns >/dev/null 2>&1; then echo standby
   else echo off; fi
 }
 
@@ -279,6 +319,7 @@ case "$1" in
   start) start ;;
   dns) dns_only ;;
   stop) stop; [ "$2" != leftovers ] || leftovers ;;  # init.d 的 stop_post：stop leftovers 一次调用做完。以前写成 [ = ] && …，不带参数的 stop 退出码变成 1
+  standby) standby; [ "$2" != leftovers ] || leftovers ;;
   status) status ;;
   leftovers) leftovers ;;
   apply)
@@ -289,5 +330,5 @@ case "$1" in
       tun) dns_only ;;
       *) stop ;;
     esac ;;
-  *) echo "usage: $0 start|dns|stop|apply|status|leftovers"; exit 1 ;;
+  *) echo "usage: $0 start|dns|stop|standby|apply|status|leftovers"; exit 1 ;;
 esac

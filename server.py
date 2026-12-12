@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.59-preview.1094+0695c59"
+PANEL_VERSION = "9.2.60-preview.1096+4ad4974"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -394,7 +394,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.59-preview.1094+0695c59"
+PANEL_VERSION = "9.2.60-preview.1096+4ad4974"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -7093,7 +7093,11 @@ def build_singbox(d):
                 r["server"] = t_ecs or t_proxy
                 r["client_subnet"] = CN_ECS  # 经代理 DNS 解析时按国内网段返回，国内 CDN 域名才能命中 GEOIP,CN 直连
             out.append(r)
-        route_rules = out
+        # v9.2.60：sing-box 会把 resolve 得到的 IP 直接交给出站（route/conn.go DialSerial），代理出站也不例外：
+        # 名单外域名按国内网段（ECS）选出的 CDN 节点被拿去经代理连，代理出口在海外时绕远、很慢（mihomo 发的是域名，不受影响）。
+        # 带国内网段的解析只用来判断 IP 规则（GEOIP,CN 等，国内 CDN 域名照旧命中直连）；之后走代理的连接再用代理 DNS
+        # 不带国内网段重新解析一次，代理拿到的是按出口位置选的地址
+        route_rules = sb_proxy_reresolve(out, final, t_proxy, tr.ip_sets, sb_direct_like(group_out))
     elif resolved:
         for r in route_rules:
             if r.get("action") == "resolve":
@@ -7121,6 +7125,59 @@ def build_singbox(d):
         conf["endpoints"] = endpoints
     need = {tag: rsd for tag, rsd in rule_sets.items() if rsd["kind"] not in ("inline", "switch")}
     return conf, list(dict.fromkeys(warn)), need
+
+
+_ROUTE_OPT_KEYS = {"action", "outbound", "override_address", "override_port", "network_strategy", "fallback_delay",
+                   "udp_disable_domain_unmapping", "udp_connect", "udp_timeout", "tls_fragment", "tls_fragment_fallback_delay",
+                   "tls_record_fragment", "tls_spoof", "tls_spoof_method"}
+_IP_KEYS = ("ip_cidr", "ip_is_private", "ip_accept_any", "geoip", "ip_version")
+
+
+def _ip_cond(r, ip_tags):
+    """规则是否按目标 IP 匹配（resolve 的结果会影响它）：ip_cidr / ip_is_private 等字段、geoip / IP 类规则集，逻辑规则看子规则"""
+    if r.get("type") == "logical":
+        return any(_ip_cond(x, ip_tags) for x in r.get("rules") or [])
+    if any(k in r for k in _IP_KEYS):
+        return True
+    if r.get("rule_set_ip_cidr_match_source"):  # ,src：按来源匹配
+        return False
+    return any(t in ip_tags or str(t).startswith("geoip-") for t in r.get("rule_set") or [])
+
+
+def sb_direct_like(group_out):
+    """默认选中 DIRECT 的 selector 组（第一个成员 / default 是 DIRECT）：经它出站的连接按直连处理，不重新解析"""
+    out = set()
+    for o in group_out or ():
+        if o.get("type") == "selector":
+            first = o.get("default") or (o.get("outbounds") or [None])[0]
+            if first == "DIRECT":
+                out.add(o.get("tag"))
+    return out
+
+
+def sb_proxy_reresolve(rules, final, server, ip_tags=(), direct_like=()):
+    """分流前解析（带国内网段）之后、最后一条按 IP 匹配的规则之后：发往代理的规则前插入同条件的 resolve（代理 DNS、不带 ECS），
+    final 是代理时末尾再补一条无条件的。这些规则只看域名 / 端口等，重新解析不改变它们是否命中，只换掉交给代理出站的地址。
+    按 IP 匹配的规则（含其后的）不动：它们要用带国内网段的结果判断，直连规则也不动（直连要的正是国内 CDN 地址）"""
+    if not server:
+        return rules
+    first = next((i for i, r in enumerate(rules) if r.get("action") == "resolve"), None)
+    if first is None:
+        return rules
+    last_ip = max([i for i, r in enumerate(rules) if i > first and r.get("action") != "resolve" and _ip_cond(r, ip_tags)],
+                  default=first)
+
+    def proxied(o):
+        return bool(o) and o != "DIRECT" and o not in direct_like
+
+    out = []
+    for i, r in enumerate(rules):
+        if i > last_ip and r.get("action") == "route" and proxied(r.get("outbound")):
+            out.append(dict({k: v for k, v in r.items() if k not in _ROUTE_OPT_KEYS}, action="resolve", server=server))
+        out.append(r)
+    if proxied(final):
+        out.append({"action": "resolve", "server": server})
+    return out
 
 
 def sb_global_direct(d):
@@ -11745,6 +11802,11 @@ AGH_WEB_PORT = int(os.environ.get("PANEL_AGH_WEB_PORT") or 3053)
 AGH_UPSTREAM = "127.0.0.1:1053"  # 核心 DNS（mihomo / sing-box 的 dns-in 都监听 1053）：AdGuard Home 唯一的上游
 AGH_STATE = {"busy": False, "stage": "", "msg": "", "ok": None, "t": 0, "fails": 0, "next_start": 0.0, "last_err": "", "enforced": 0.0}
 _AGH_LOCK = threading.Lock()  # 启停 / 安装互斥
+# 快速回落（v9.2.60）：以前它崩溃后要等看护下一轮（最长 30 秒）才把 53 改回 1053，这段时间全屋 DNS 没有回应。
+# 现在记下正在服务的进程号，轻量线程每 AGH_WATCH_SEC 秒读一次 /proc/<pid>/cmdline（不起进程、不发查询、不读 /proc/net），
+# 进程没了立即同步重定向；面板自己拉起的进程另有 wait() 线程，退出当下就触发
+AGH_WATCH_SEC = float(os.environ.get("PANEL_AGH_WATCH_SEC") or 2)
+AGH_WATCH = {"pid": 0}
 AGH_STABLE_TAG = re.compile(r"v\\d+\\.\\d+\\.\\d+")
 
 
@@ -11840,8 +11902,55 @@ def agh_start():
             pass
         _agh_trim_log()
         agh_bound_log_conf()  # 它没在运行：改配置不会被它用内存里的旧值写回
-        subprocess.Popen(args, cwd=AGH_DIR, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         close_fds=True, start_new_session=True)  # 独立会话：面板重启 / 更新时 AdGuard Home 不跟着退出，DNS 不中断
+        p = subprocess.Popen(args, cwd=AGH_DIR, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             close_fds=True, start_new_session=True)  # 独立会话：面板重启 / 更新时 AdGuard Home 不跟着退出，DNS 不中断
+        threading.Thread(target=_agh_reap, args=(p,), daemon=True).start()
+
+
+def _pid_is_agh(pid):
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            return b"AdGuardHome" in f.read()  # 僵尸进程的 cmdline 为空，也算退出
+    except OSError:
+        return False
+
+
+def _agh_exited(pid):
+    """正在服务的 AdGuard Home（pid）退出了：53 立即改回核心 1053（不等看护下一轮）。返回是否做了同步"""
+    if not pid or AGH_WATCH["pid"] != pid:
+        return False
+    AGH_WATCH["pid"] = 0
+    try:
+        return agh_sync_redirect()
+    except Exception as e:
+        log_err("AdGuard Home 退出后同步 DNS 重定向", e)
+        return False
+
+
+def _agh_reap(p):
+    """面板拉起的 AdGuard Home：等它退出（顺带回收，不留僵尸），退出当下同步 53 的重定向"""
+    try:
+        p.wait()
+    except Exception:
+        return
+    _agh_exited(p.pid)
+
+
+def agh_watch_once():
+    """快速探测一次：记下的进程没了就同步重定向。返回是否做了同步"""
+    pid = AGH_WATCH["pid"]
+    if pid and not _pid_is_agh(pid):
+        return _agh_exited(pid)
+    return False
+
+
+def agh_watch_loop():
+    while True:
+        time.sleep(AGH_WATCH_SEC)
+        try:
+            agh_watch_once()
+        except Exception as e:
+            log_err("AdGuard Home 快速探测", e)
 
 
 def agh_stop():
@@ -12260,6 +12369,8 @@ def agh_tick():
             except Exception as e:
                 log_err("AdGuard Home 查询记录上限", e)
             agh_bound_running_log()
+    # 在服务（含本轮刚拉起的）：交给快速探测盯着，崩溃时立即回落 1053
+    AGH_WATCH["pid"] = _agh_pid() if agh_serving(d) else 0
     agh_sync_redirect(d)
 
 
@@ -12515,6 +12626,36 @@ WD = {"status": "ok", "fails": 0, "events": _load_wd_events(), "last_check": 0, 
 WD_STABLE = 300  # 看门狗重启后核心连续正常这么多秒，才算真正恢复（失败计数清零）
 
 
+def tp_sh(args):
+    """执行 tproxy.sh <args>，参数由面板进程现算现写进临时文件（TPENV_FILE），tproxy.sh 不再另起 Python 重算；写不成时照旧让它自己算"""
+    import shlex, tempfile
+    try:
+        from .cli import write_prep
+        fd, tmp = tempfile.mkstemp(prefix=".tpenv.", dir=PANEL_DIR)
+        os.close(fd)
+    except (OSError, ImportError):
+        tmp = ""
+    if tmp:
+        try:
+            if write_prep(tmp):
+                return sh(f"TPENV_FILE={shlex.quote(tmp)} {TPROXY_SH} {args}")
+        except Exception:
+            pass
+        finally:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+    return sh(f"{TPROXY_SH} {args}")
+
+
+def tp_standby(leftovers=False):
+    """核心停止后（手动停止 / 看门狗改为直连）撤透明代理，但保留 DNS：53 端口的查询转发给直连 DNS（tproxy.sh standby，v9.2.60）。
+    以前用 stop 把 53 的重定向一起撤了，局域网设备 DNS 指着旁路由却没人应答，全屋打不开网页。
+    leftovers=True 顺带清核心被 KILL 后残留的 TUN 策略路由（有核心进程时不动）"""
+    return tp_sh("standby leftovers" if leftovers else "standby")
+
+
 def set_manual_stop(on):
     """置位 / 清除「用户手动停止了核心」：内存 + 标志文件"""
     WD["manual_stop"] = bool(on)
@@ -12759,9 +12900,9 @@ def _wd_fail(d, cname):
         if redirecting:
             # 以前只 stop：核心崩溃 / 被 KILL 时 TUN 的 auto-route 策略路由（2022 表，strict_route 的 unreachable）留着，
             # 说是「局域网直连」实际照样断网。现在顺带清残留（leftovers 只在没有核心进程时才动）
-            sh(TPROXY_SH + " stop leftovers")
+            tp_standby(leftovers=True)
             WD["tp_off"] = True
-        wd_event(f"{cname} 核心重启 2 次仍无响应，已关闭透明代理，局域网暂时直连上网", kind="direct")
+        wd_event(f"{cname} 核心重启 2 次仍无响应，已关闭透明代理，局域网暂时直连上网（DNS 暂由直连 DNS 应答）", kind="direct")
     elif WD["fails"] % 10 == 0:  # 直连状态下每 5 分钟再尝试拉起一次
         WD["last_restart"] = time.time()
         svc_restart(timeout=60, why="看门狗重启核心", cancel=lambda: WD["manual_stop"])
@@ -12769,7 +12910,7 @@ def _wd_fail(d, cname):
             # rc 的 start_post 不管核心是否真的起来都会重新挂上规则（command_background 下启动总算成功）：
             # 一律撤掉，局域网保持直连；核心若已恢复，下一轮确认后再重新开启
             # TUN 模式下核心一启动就接管路由，无法“暂不接管”，下一轮检查会正常恢复
-            sh(TPROXY_SH + " stop leftovers")  # 核心没起来又崩溃时清掉它留下的 TUN 策略路由（有核心进程时不动）
+            tp_standby(leftovers=True)  # 核心没起来又崩溃时清掉它留下的 TUN 策略路由（有核心进程时不动）
             WD["tp_off"] = True
 
 
@@ -17905,7 +18046,7 @@ def redirect_item(item, d):
         item(f"DNS 重定向 (53 → {want})", True, "已加载" + ("（AdGuard Home，再转给核心 1053）" if want != 1053 else ""))
     elif want == 1053:
         item(f"DNS 重定向 (53 → {cur})", False, f"AdGuard Home 没在服务，53 仍重定向到 {cur}：局域网设备的 DNS 查询没有回应",
-             "看护每 30 秒会自动改回 1053；仍不恢复时执行 /opt/mihomo-panel/tproxy.sh apply，或在「广告拦截」页重启 AdGuard Home")
+             "AdGuard Home 进程退出后约 2 秒、其他情况看护每 30 秒自动改回 1053；仍不恢复时执行 /opt/mihomo-panel/tproxy.sh apply，或在「广告拦截」页重启 AdGuard Home")
     else:
         item(f"DNS 重定向 (53 → {cur})", "warn", f"AdGuard Home 在服务，但 53 仍重定向到 {cur}：查询没经过 AdGuard Home，拦截与查询记录不生效",
              "看护每 30 秒会自动同步；仍不恢复时执行 /opt/mihomo-panel/tproxy.sh apply")
@@ -20708,7 +20849,7 @@ from .sb_common import active_core
 from .sb_subs import parse_sub_text, sb_update_subs
 from .sb_config import build_singbox, rs_changed, sb_drop_ruleset_files, sb_is_fork, sb_refresh_rulesets
 from .sysopt import SVC_OP, core_procs, kill_core_procs, rc_run, sh, svc_restart
-from .notify import WD, core_alive, core_proc_alive, set_manual_stop
+from .notify import WD, core_alive, core_proc_alive, set_manual_stop, tp_standby
 from .latency import retest_soon
 from .update_guard import group_meta
 ROUTES = {}  # (方法, 路径) → H 的处理函数；api() 先处理前缀 / 条件路由，再查这张表
@@ -20730,9 +20871,10 @@ def tp_apply(fresh=False):
     （init.d 的 start_post 会在下次启动核心时自动加载）。
     看门狗因核心无响应已撤掉规则、让局域网直连（WD.tp_off）时同样不挂：以前这时保存绕过设备 / IPv6 / DNS 防绕过、
     恢复设置或快照都会把规则重新挂上，流量导向卡死的核心，局域网断网直到看门狗下一次重试（最长约 5 分钟）。
-    核心恢复后看门狗按当时的设置重新开启规则"""
+    核心恢复后看门狗按当时的设置重新开启规则。
+    v9.2.60：这两种情况改为按新设置刷新「DNS 待机」（53 转发给直连 DNS，代理方式改成关闭时撤掉），不再什么都不做"""
     if WD["manual_stop"] or WD["tp_off"]:
-        return 0, ""
+        return tp_standby()
     if fresh:  # v9.2.1：参数由面板进程现算现写（TPENV_FILE），tproxy.sh 不再另起 Python 重算（入口旁路刚生成的集合立即用上）
         import shlex, tempfile
         from .base import PANEL_DIR
@@ -20770,6 +20912,10 @@ def _svc_do(act):
                 # 以前这里直接报「已停止」，实际核心还占着端口在跑，顶栏一直显示运行中
                 stray = kill_core_procs() if not core_proc_alive() else 0
                 if not core_proc_alive() and not core_procs():
+                    try:  # 核心停了 53 仍要有人应答：转发给直连 DNS（DNS 待机），下次启动时 start_post 整表换回重定向
+                        tp_standby()
+                    except Exception as e:
+                        log_err("api/service stop DNS 待机", e)
                     if stray:
                         log_err("api/service stop", Exception(f"结束了 {stray} 个不在 pid 文件里的残留核心进程"))
                     return True, "核心已停止" + (f"（另外结束了 {stray} 个不受服务管理的残留核心进程）" if stray else "")
@@ -21209,6 +21355,15 @@ from .webapi_base import api_route, validate_groups, sb_group_view
 LB_KEYS = ("lb_low", "lb_ratio", "lb_cap", "lb_keep")
 
 
+def agg_refs(d, name):
+    """删除策略组 name 会连带影响的：([聚合名…], [链式代理条目「目标 → 前置」…])，与 data.map_refs 的 drop 规则一致"""
+    aggs = [str(a.get("name") or "") for a in d.get("aggregates") or []
+            if isinstance(a, dict) and (a.get("front") == name or name in (a.get("members") or []))]
+    vm = d.get("via") if isinstance(d.get("via"), dict) else {}
+    vias = [f"{k} → {v}" for k, v in vm.items() if k == name or v == name]
+    return [a for a in aggs if a], vias
+
+
 class NodesAPI:
     """路由处理方法：@api_route 在类定义时登记到 ROUTES，方法里的 self 是 webapi.H 的实例"""
 
@@ -21323,6 +21478,7 @@ class NodesAPI:
         return self.send(200, {"message": ("已保存策略组 " if orig else "已创建策略组 ") + g["name"] + extra})
 
     def delete_custom_group(self, b):
+        """删除自定义策略组。被其他组引用（409 users）、被节点聚合 / 链式代理前置引用（409 aggregates / via，需 drop_aggs）时先回 409 让用户确认"""
         name = str(b.get("name") or "")
         cur = load()
         if not any(x["name"] == name for x in cur["custom_groups"]):
@@ -21330,6 +21486,18 @@ class NodesAPI:
         users = [x["name"] for x in cur["custom_groups"] if name in x.get("proxies", [])]
         if users and not b.get("force"):
             return self.send(409, {"message": f"「{name}」被其他策略组引用：{'、'.join(users)}。确认删除会同时从这些组中移除它", "users": users})
+        # v9.2.60：它是某个聚合的前置 / 成员时，删除会连带删掉整个聚合（链式代理前置里引用它的条目也一并去掉）。
+        # 以前只确认了上面的引用就静默删掉聚合；现在先列出受影响的聚合 / 前置设置，带 drop_aggs 再确认才删
+        aggs, vias = agg_refs(cur, name)
+        if (aggs or vias) and not b.get("drop_aggs"):
+            parts = []
+            if aggs:
+                parts.append(f"节点聚合 {'、'.join('「' + a + '」' for a in aggs)}（整个聚合会被删除，引用它的规则 / 策略组随之失效）")
+            if vias:
+                parts.append(f"链式代理前置 {'、'.join('「' + v + '」' for v in vias[:5])}{' 等 ' + str(len(vias)) + ' 条' if len(vias) > 5 else ''}（这些设置会被取消）")
+            return self.send(409, {"message": f"「{name}」被{'；'.join(parts)}引用。确认删除会同时{'删除这些聚合' if aggs else ''}"
+                                              f"{'并' if aggs and vias else ''}{'取消这些前置设置' if vias else ''}",
+                                   "users": users, "aggregates": aggs, "via": vias})
         info = {"refs": 0}
 
         def fn(d):
@@ -23597,6 +23765,52 @@ from .update_guard import ROLLBACK_NOTE
 from .auth import auth_on, exposure_warning, set_password
 from .access import norm_host
 from .webapi import H
+STANDBY_DNS_FALLBACK = ("223.5.5.5", "2400:3200::1")  # 设置里一个明文 UDP 直连 DNS 都没有时（全是 DoH / DoT）用阿里公共 DNS
+
+
+def _plain_dns_ip(s):
+    """「223.5.5.5」「udp://223.5.5.5:53」「[2400:3200::1]:53」「223.5.5.5#直连」→ IP 对象；DoH / DoT / 非 53 端口 / 域名 → None"""
+    s = str(s).strip().split("#", 1)[0].strip()
+    if s.lower().startswith("udp://"):
+        s = s[6:]
+    if "://" in s or "/" in s:
+        return None
+    m = re.fullmatch(r"\\[([0-9A-Fa-f:.]+)\\](?::(\\d+))?", s) or re.fullmatch(r"([0-9.]+)(?::(\\d+))?", s)
+    host, port = (m.group(1), m.group(2)) if m else (s, None)
+    if port and port != "53":
+        return None
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return None
+    if ip.is_loopback or ip.is_unspecified or ip.is_multicast or ip.is_link_local:
+        return None  # 127.0.0.1 之类指回本机：核心停了它也不应答，转过去等于没有
+    return ip
+
+
+def standby_dns(d):
+    """核心停止时 53 端口转发给哪台 DNS（tproxy.sh standby，v9.2.60）：设置 → DNS 的直连 DNS、其次默认 DNS 里第一个明文 UDP 地址，
+    IPv4 / IPv6 各一个；都没有时用阿里公共 DNS。本机自己的地址跳过（转给自己会绕圈）。返回 (v4, v6) 字符串"""
+    dc = dns_cfg(d)
+    local = None
+    v4 = v6 = ""
+    for x in list(dc.get("direct") or []) + list(dc.get("default") or []):
+        ip = _plain_dns_ip(x)
+        if ip is None or (v4 and ip.version == 4) or (v6 and ip.version == 6):
+            continue
+        if ip.is_private:  # 局域网地址可能就是旁路由自己
+            if local is None:
+                _, out = sh("ip -o addr show 2>/dev/null")
+                local = set(re.findall(r"inet6? ([0-9A-Fa-f:.]+)/", out or ""))
+            if str(ip) in local:
+                continue
+        if ip.version == 4:
+            v4 = str(ip)
+        else:
+            v6 = str(ip)
+    return v4 or STANDBY_DNS_FALLBACK[0], v6 or STANDBY_DNS_FALLBACK[1]
+
+
 def tp_env():
     """供 tproxy.sh eval：绕过列表、IPv6 开关、本机 IPv6 网段（值均经过正则过滤）"""
     d = load()
@@ -23626,6 +23840,7 @@ def tp_env():
             f"LOCAL6='{','.join(local6)}'\\nIPV6={1 if d.get('ipv6') else 0}\\nTPROXY={1 if d.get('tproxy') else 0}\\n"
             f"MODE={d['proxy_mode']}\\nDNS_ALL={1 if dns_cfg(d)['block_bypass'] else 0}\\n"
             f"MSS={1 if (d.get('proxy_mode') in ('tproxy', 'tun') and (d.get('tun') or {}).get('mss_clamp')) else 0}"
+            + "\\nSTANDBY_DNS='%s'\\nSTANDBY_DNS6='%s'" % standby_dns(d)  # v9.2.60 核心停止时 53 转发给直连 DNS（tproxy.sh standby）
             + entry.tp_env_line(d)  # v9.2.0 入口旁路：没打开时为空，输出与以前一致
             + aghome.agh_tp_env_line(d))  # 内置 AdGuard Home 在服务时 53 重定向到它（DNS_PORT=5335），否则为空（默认 1053）
 
@@ -23778,7 +23993,8 @@ def main():
     STATS = stats.STATS = Stats()
     AD_STATS = adblock.AD_STATS = AdStats()
     for target, args in ((STATS.loop, ()), (monitor_loop, ()), (AD_STATS.loop, ()), (AD_STATS.dns_loop, ()), (live_loop, ("/traffic",)),
-                         (live_loop, ("/memory",)), (log_loop, ()), (sched_loop, ()), (rdns_loop, ()), (startup_migrate, ()), (gguard.loop, ()), (failover.fo_loop, ())):
+                         (live_loop, ("/memory",)), (log_loop, ()), (sched_loop, ()), (rdns_loop, ()), (startup_migrate, ()), (gguard.loop, ()), (failover.fo_loop, ()),
+                         (aghome.agh_watch_loop, ())):
         threading.Thread(target=target, args=args, daemon=True).start()
     try:
         opt_migrate_confd()

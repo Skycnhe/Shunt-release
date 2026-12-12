@@ -1,10 +1,11 @@
 # 离线安装包：面板 + mihomo / mihomo Smart / sing-box 内核 + geo 数据 + sing-box 规则集 + apk 依赖
 # 推送面板文件、每周一次（拉取最新内核和数据）或手动触发时，重新打包并发布到 Releases 的 offline 标签
+# v9.2.60：shunt-preview 分支推送时按预览分支打包，发布到 offline-preview 标签（预发布，不当作 Latest）；预览分支的 offline.sh 下载它
 name: Offline bundle
 
 on:
   push:
-    branches: [shunt]
+    branches: [shunt, shunt-preview]
     paths:
       - server.py
       - shunt/**
@@ -26,7 +27,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: offline-bundle
+  group: offline-bundle-${{ github.ref_name }}
   cancel-in-progress: true
 
 jobs:
@@ -60,11 +61,16 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: 发布到 Releases「offline」
+      - name: 发布到 Releases「offline」（预览分支为「offline-preview」）
         env:
           GH_TOKEN: ${{ github.token }}
+          BR: ${{ github.ref_name }}
         run: |
           set -e
+          case "$BR" in
+            shunt-preview) TAG=offline-preview; KIND="（预览版）"; PRE="--prerelease" ;;
+            *) TAG=offline; KIND=""; PRE=""; BR=shunt ;;
+          esac
           cd dist
           sha256sum *.tar.gz > SHA256SUMS
           cp ../offline.sh .
@@ -78,9 +84,9 @@ jobs:
             echo
             echo "**一键安装（设备能联网）**"
             echo '```sh'
-            echo "wget -qO- https://raw.githubusercontent.com/${{ github.repository }}/shunt/offline.sh | sh"
+            echo "wget -qO- https://raw.githubusercontent.com/${{ github.repository }}/$BR/offline.sh | sh"
             echo "# 国内"
-            echo "wget -qO- https://ghfast.top/https://raw.githubusercontent.com/${{ github.repository }}/shunt/offline.sh | sh -s -- --cn"
+            echo "wget -qO- https://ghfast.top/https://raw.githubusercontent.com/${{ github.repository }}/$BR/offline.sh | sh -s -- --cn"
             echo '```'
             echo
             echo "**本地安装（设备不联网）**：按 \`uname -m\` 和 \`cat /etc/alpine-release\` 下载对应的包，传到设备后："
@@ -93,16 +99,17 @@ jobs:
               echo
               echo "**本版更新**"
               echo
-              awk -v v="## v$PANEL " 'index($0, v)==1{p=1; next} /^## v/{p=0} p' ../CHANGELOG.md
+              awk -v v="## v${PANEL%%-preview*} " 'index($0, v)==1{p=1; next} /^## v/{p=0} p' ../CHANGELOG.md  # 预览版本号去掉 -preview.N+哈希
             fi
           } > notes.md
-          if gh release view offline >/dev/null 2>&1; then
-            gh release edit offline --title "离线安装包 · 面板 v$PANEL" --notes-file notes.md
-            for a in $(gh release view offline --json assets -q '.assets[].name'); do
-              case " $(ls | tr '\n' ' ') " in *" $a "*) ;; *) gh release delete-asset offline "$a" -y ;; esac
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "离线安装包$KIND · 面板 v$PANEL" --notes-file notes.md
+            for a in $(gh release view "$TAG" --json assets -q '.assets[].name'); do
+              case " $(ls | tr '\n' ' ') " in *" $a "*) ;; *) gh release delete-asset "$TAG" "$a" -y ;; esac
             done
           else
-            gh release create offline --title "离线安装包 · 面板 v$PANEL" --notes-file notes.md --target "${{ github.sha }}"
+            # shellcheck disable=SC2086
+            gh release create "$TAG" --title "离线安装包$KIND · 面板 v$PANEL" --notes-file notes.md --target "${{ github.sha }}" $PRE
           fi
-          git tag -f offline "${{ github.sha }}" && git push -f origin refs/tags/offline
-          gh release upload offline *.tar.gz SHA256SUMS offline.sh --clobber
+          git tag -f "$TAG" "${{ github.sha }}" && git push -f origin "refs/tags/$TAG"
+          gh release upload "$TAG" *.tar.gz SHA256SUMS offline.sh --clobber

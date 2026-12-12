@@ -503,16 +503,14 @@ return `<div class="card gcard ${gOpen(g)?'open':''}" id="gc${i}"><div class="gh
         const unh=hLevel(n)==='hidden'?`<button class="btn g sm" onclick="event.stopPropagation();unhideNode(${jsq(n)})">取消隐藏</button>`:'';
         return `<div class="node ${n===p.now&&!lb?'sel':''} ${lb?'lbm':''}" onclick="pick(${i},${j})" title="${esc(n)}">
         <div class="n">${hIcon(n)}${sg?'📁 ':''}${esc(n)}</div>${s2}<div class="d"><span class="mut nt">${esc(sg?'分组':PROXIES[n]?.type||'')}</span> <span class="${dcls(d)} nd">${dtxt(d)}</span> ${bwTxt(n)}</div>${dbar(d)}<div class="row" style="gap:4px;margin-top:2px">${viaTag(n)}<button class="btn g sm" title="给这个${sg?'组':'节点'}指定前置节点 / 组（链式代理）" onclick="event.stopPropagation();editVia(this,${jsq(n)})">⛓ 前置</button>${unh}</div></div>`}).join('')}</div>`).join('')}</div></div>`}).join('')||(filt?'<div class="card empty"><div class="et">没有匹配的节点</div><div class="mut small">换个关键词，或清除地区筛选</div><button class="btn g sm" onclick="NF={q:\'\',r:\'\'};$(\'#nf-q\').value=\'\';renderGroups()">清除筛选</button></div>':emptyNodes());
-  // 按钮文字表示当前状态（以前开启后改成「显示超时」，看着像没生效）：开启时高亮并显示隐藏了多少个，再点一次恢复显示
-  const hb=$('#hidedead');hb.classList.toggle('on',HIDEDEAD);hb.textContent=HIDEDEAD?`已隐藏 ${DS.size} 个超时`:`隐藏超时${DS.size?`（${DS.size}）`:''}`;
-  hb.title=HIDEDEAD?'已隐藏测速超时的节点，再点一次恢复显示（当前选中的节点照常显示）':'隐藏测速超时、以及组里测过速却没有延迟（显示 --）的节点；当前选中的节点照常显示';
-  const ab=$('#showauto');if(ab){const na=GL.filter(isAutoGrp).length;ab.classList.toggle('on',SHOWAUTO);ab.classList.toggle('hide',!na);
-    ab.textContent=SHOWAUTO?`已显示竞技/哈希/轮询（${na}）`:`显示竞技/哈希/轮询（${na}）`;
-    ab.title=SHOWAUTO?'地区竞技 / 哈希 / 轮询组已显示，再点一次隐藏（组本身与分流不受影响）':'地区竞技 / 哈希 / 轮询组默认隐藏（成员在「🚀 节点选择」里都有），点此临时显示；组本身与分流不受影响'}
-  renderPolicies()}
-// 通用链式代理：给节点 / 自定义组设前置（流量经前置再到该出口）。选项 = 全部组 + 全部节点（除自己）
+const hb=$('#hidedead');hb.classList.toggle('on',HIDEDEAD);hb.textContent=HIDEDEAD?`已隐藏 ${DS.size} 个超时`:`隐藏超时${DS.size?`（${DS.size}）`:''}`;
+hb.title=HIDEDEAD?'已隐藏测速超时的节点，再点一次恢复显示（当前选中的节点照常显示）':'隐藏测速超时、以及组里测过速却没有延迟（显示 --）的节点；当前选中的节点照常显示';
+const ab=$('#showauto');if(ab){const na=GL.filter(isAutoGrp).length;ab.classList.toggle('on',SHOWAUTO);ab.classList.toggle('hide',!na);
+ab.textContent=SHOWAUTO?`已显示竞技/哈希/轮询（${na}）`:`显示竞技/哈希/轮询（${na}）`;
+ab.title=SHOWAUTO?'地区竞技 / 哈希 / 轮询组已显示，再点一次隐藏（组本身与分流不受影响）':'地区竞技 / 哈希 / 轮询组默认隐藏（成员在「🚀 节点选择」里都有），点此临时显示；组本身与分流不受影响'}
+renderPolicies()}
 function viaOptions(self,cur){const names=Object.keys(PROXIES).filter(n=>n!=='GLOBAL'&&n!==self);
-  return `<option value="">无前置（直连出口）</option>`+names.map(n=>`<option value="${esc(n)}" ${n===cur?'selected':''}>${isGroup(n)?'📁 ':''}${esc(n)}</option>`).join('')}
+return `<option value="">无前置（直连出口）</option>`+names.map(n=>`<option value="${esc(n)}" ${n===cur?'selected':''}>${isGroup(n)?'📁 ':''}${esc(n)}</option>`).join('')}
 async function setVia(name,via){try{toast('正在校验并应用…');const j=await api('/api/via','PUT',{name,via});VIA=j.via||{};toast(j.message);loadProxies();if(TAB==='策略组')loadGroupsPage()}catch(e){toast(e.message);loadProxies()}}
 function editVia(el,n){el.outerHTML=`<select class="via-sel" onclick="event.stopPropagation()" onchange="setVia(${jsq(n)},this.value)">${viaOptions(n,VIA[n]||'')}</select>`;
 document.querySelector('.via-sel')?.focus()}
@@ -677,8 +675,9 @@ if(!b.name)return toast('请填写名称');const btn=$('#cg-save');btn.disabled=
 try{toast('正在校验并应用…');const j=await api('/api/groups','POST',b);toast(j.message);closeCG();await loadGroupsPage()}catch(e){toast(e.message)}btn.disabled=false}
 async function delCG(i){const n=GI.custom[i].name;const refs=cgRefs(n);
 if(!confirm(`删除策略组「${n}」？`+(refs?`\n有 ${refs} 处引用（规则 / 规则集 / DNS 会改为「🚀 节点选择」，其他组中会移除它）`:'')))return;
-try{let j;try{j=await api('/api/groups','DELETE',{name:n,force:refs>0})}
-catch(e){if(e.status!==409||!(e.data&&e.data.users)||!confirm(e.message+'\n\n仍要删除？'))throw e;j=await api('/api/groups','DELETE',{name:n,force:true})}
+try{let j;const f={name:n,force:refs>0};for(let k=0;;k++){try{j=await api('/api/groups','DELETE',f);break}
+catch(e){const x=e.data||{};if(k>2||e.status!==409||!(x.users||x.aggregates||x.via)||!confirm(e.message+'\n\n仍要删除？'))throw e;
+f.force=true;if((x.aggregates||[]).length||(x.via||[]).length)f.drop_aggs=true}}
 toast(j.message)}catch(e){toast(e.message)}loadGroupsPage()}
 async function refreshAgg(){if(TAB==='节点'){await loadAggData();loadProxies()}else await loadGroupsPage()}
 let AGF=null;
@@ -734,10 +733,10 @@ const used=(si.Upload||0)+(si.Download||0);const exp=si.Expire?new Date(si.Expir
 const exc=s.exclude===undefined?STATE.default_exclude:s.exclude;
 const pct=si.Total?Math.min(100,used/si.Total*100):0,ex=subExpire(si.Expire,Date.now()),days=ex?ex.days:null;
 return `<tr><td class="subn" title="${esc(s.url)}"><div class="subu" style="font-size:inherit">${esc(s.name)}</div><div class="mut subu">${esc(s.url)}</div>${s.last_err?`<div class="warn small" style="white-space:normal">⚠ 上次更新失败（${new Date(s.last_err.t*1000).toLocaleString('zh-CN',{hour12:false})}）：${esc(s.last_err.msg)}${s.last_ok?'；上次成功 '+new Date(s.last_ok*1000).toLocaleString('zh-CN',{hour12:false}):''}；旧节点已保留</div>`:''}</td><td>${(p.proxies||[]).length}${(s.removed||[]).length?`<div><button class="btn g sm" title="查看 / 恢复从订阅删除的节点" onclick="showRemoved(${jsq(encodeURIComponent(s.name))})">已删 ${s.removed.length}</button></div>`:''}</td>
-<td class="subf" title="${esc((s.filter?'保留：'+s.filter+'\n':'')+(exc?'排除：'+exc:'不过滤'))}">${s.filter?'<div>保留：'+esc(s.filter)+'</div>':''}${exc?'<div class="mut">排除：'+esc(exc)+'</div>':'<div class="mut">不过滤</div>'}</td>
-<td class="num0">${si.Total?`${fmt(used)} / ${fmt(si.Total)} <span class="mut small">${pct<0.1&&used>0?'<0.1':pct.toFixed(pct<10?1:0)}%</span><div class="ubar" role="img" aria-label="已用 ${pct.toFixed(1)}%"><i class="${pct>90?'bad':pct>70?'warn':''}" style="width:${pct.toFixed(1)}%"></i></div>`:'-'}</td>
-<td>${exp}${days!==null?`<div class="small ${ex.cls}">${ex.txt}</div>`:''}</td><td>${p.updatedAt?new Date(p.updatedAt).toLocaleString('zh-CN',{hour12:false}):'-'}</td>
-<td><button class="btn g sm" onclick="updSub(${jsq(encodeURIComponent(s.name))},this)">更新</button> <button class="btn g sm" onclick="editSub(${jsq(encodeURIComponent(s.name))})">编辑</button> <button class="btn r sm" onclick="delSub(${jsq(encodeURIComponent(s.name))})">删除</button></td></tr>`}).join('')||'<tr><td colspan="7"><div class="empty"><div class="et">还没有订阅</div><div class="mut small">粘贴机场给的订阅链接（Clash / Mihomo YAML 或 Base64 节点链接），添加后自动生成地区分组</div><button class="btn" onclick="goAddSub()">添加订阅</button></div></td></tr>';
+    <td class="subf" title="${esc((s.filter?'保留：'+s.filter+'\n':'')+(exc?'排除：'+exc:'不过滤'))}">${s.filter?'<div>保留：'+esc(s.filter)+'</div>':''}${exc?'<div class="mut">排除：'+esc(exc)+'</div>':'<div class="mut">不过滤</div>'}</td>
+    <td class="num0">${si.Total?`${fmt(used)} / ${fmt(si.Total)} <span class="mut small">${pct<0.1&&used>0?'<0.1':pct.toFixed(pct<10?1:0)}%</span><div class="ubar" role="img" aria-label="已用 ${pct.toFixed(1)}%"><i class="${pct>90?'bad':pct>70?'warn':''}" style="width:${pct.toFixed(1)}%"></i></div>`:'-'}</td>
+    <td>${exp}${days!==null?`<div class="small ${ex.cls}">${ex.txt}</div>`:''}</td><td>${p.updatedAt?new Date(p.updatedAt).toLocaleString('zh-CN',{hour12:false}):'-'}</td>
+    <td><button class="btn g sm" onclick="updSub(${jsq(encodeURIComponent(s.name))},this)">更新</button> <button class="btn g sm" onclick="editSub(${jsq(encodeURIComponent(s.name))})">编辑</button> <button class="btn r sm" onclick="delSub(${jsq(encodeURIComponent(s.name))})">删除</button></td></tr>`}).join('')||'<tr><td colspan="7"><div class="empty"><div class="et">还没有订阅</div><div class="mut small">粘贴机场给的订阅链接（Clash / Mihomo YAML 或 Base64 节点链接），添加后自动生成地区分组</div><button class="btn" onclick="goAddSub()">添加订阅</button></div></td></tr>';
 renderRemoved();renderNodes(prov)}
 function editSub(n){const s=STATE.subs.find(x=>x.name===decodeURIComponent(n));if(!s)return;EDIT_SUB=s.name;
 $('#sub-name').value=s.name;$('#sub-name').disabled=true;$('#sub-url').value=s.url;$('#sub-filter').value=s.filter||'';
