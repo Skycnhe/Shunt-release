@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.61-preview.1098+bf0b8f6"
+PANEL_VERSION = "9.3.1-preview.1100+bb0973e"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -403,7 +403,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.61-preview.1098+bf0b8f6"
+PANEL_VERSION = "9.3.1-preview.1100+bb0973e"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -12266,23 +12266,71 @@ def agh_sync_rules():
     return add
 
 
+AGH_DASH_TTL = 30  # 概览「域名过滤」读 AdGuard Home 统计的缓存秒数（顶栏每 15 秒、概览每次刷新都会读）
+AGH_DASH_TOP = 10
 _BLK = {"t": 0.0, "v": None}
+_BLK_LOCK = threading.Lock()
+
+
+def _n(v):
+    try:
+        return max(0, int(v or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def agh_dash_parse(s):
+    """/control/stats → 概览用的拦截统计：
+    blocked = 过滤规则拦截 + 安全浏览 + 家长控制（后两项没开时 AdGuard Home 记 0，等于只算过滤规则）；
+    hours = 按小时的拦截数（旧→新，最多 24 个；统计周期不是按小时时为 None）；top = [[域名, 次数], …]；
+    span_h = 统计覆盖的小时数（面板写的配置是 24 小时；用户在后台改成按天统计时按天数 × 24）"""
+    if not isinstance(s, dict):
+        return None
+    keys = ("blocked_filtering", "replaced_safebrowsing", "replaced_parental")
+    blocked = _n(s.get("num_blocked_filtering")) + _n(s.get("num_replaced_safebrowsing")) + _n(s.get("num_replaced_parental"))
+    unit = s.get("time_units") or "hours"
+    series = [x if isinstance(x, list) else [] for x in (s.get(k) for k in keys)]
+    ln = max((len(x) for x in series), default=0)
+    per = [sum(_n(x[i - (ln - len(x))]) for x in series if i - (ln - len(x)) >= 0) for i in range(ln)]
+    hours, span_h = None, 24
+    if unit == "hours":
+        if len(per) > 24:  # 统计周期长于 24 小时但仍按小时给：只取最近 24 小时，数字和曲线同一口径
+            per = per[-24:]
+            blocked = sum(per)
+        hours = per
+    elif unit == "days":
+        span_h = max(1, ln) * 24
+    top = []
+    for x in s.get("top_blocked_domains") or []:
+        if isinstance(x, dict):
+            for k, v in x.items():
+                if isinstance(k, str) and k:
+                    top.append([k, _n(v)])
+        if len(top) >= AGH_DASH_TOP:
+            break
+    return {"blocked": blocked, "queries": _n(s.get("num_dns_queries")), "filtering": _n(s.get("num_blocked_filtering")),
+            "hours": hours, "top": top[:AGH_DASH_TOP], "span_h": span_h}
 
 
 def agh_blocked(d=None):
-    """AdGuard Home 在服务时，它近 24 小时的拦截数 / 查询数（{"blocked", "queries"}，10 秒缓存）；否则 None。
-    顶栏和概览的「今日拦截广告」在 AdGuard Home 接管后改显示它（面板自己的广告拦截这时是关的）"""
+    """AdGuard Home 在服务时它的拦截统计（agh_dash_parse 的结果，含 blocked / queries / hours / top）；否则 None。
+    顶栏和概览的「今日拦截广告」、概览「域名过滤」的已拦截与排行在 AdGuard Home 接管后改显示它。
+    30 秒缓存（读失败也缓存，AdGuard Home 卡住时不让每次请求都等 2 秒）；另一个请求正在读时不等，直接用上一次的结果"""
     if not agh_serving(d):
         return None
-    if time.time() - _BLK["t"] < 10:
+    if time.time() - _BLK["t"] < AGH_DASH_TTL:
+        return _BLK["v"]
+    if not _BLK_LOCK.acquire(blocking=False):
         return _BLK["v"]
     try:
-        s = agh_api("stats", timeout=2)
-        v = {"blocked": int(s.get("num_blocked_filtering") or 0), "queries": int(s.get("num_dns_queries") or 0)}
-    except Exception:
-        v = None
-    _BLK.update(t=time.time(), v=v)
-    return v
+        try:
+            v = agh_dash_parse(agh_api("stats", timeout=2))
+        except Exception:
+            v = None
+        _BLK.update(t=time.time(), v=v)
+        return v
+    finally:
+        _BLK_LOCK.release()
 
 
 def agh_stats():
@@ -12410,8 +12458,15 @@ def agh_unpark_lists(d):
     d["agh"] = a
 
 
+def agh_dash_reset():
+    """切换 AdGuard Home 开关时清掉概览统计的缓存：再次开启时不先显示上一次开着时（最多 30 秒前）的旧数"""
+    _BLK.update(t=0.0, v=None)
+
+
 def agh_set_enabled(on):
-    """开：记下面板广告拦截的原状态并关掉它；关：恢复。返回修改前的 data（给 reload_core 回滚）"""
+    """开：记下面板广告拦截的原状态并关掉它；关：恢复。返回修改前的 data（给 reload_core 回滚）。
+    v9.3.1：关时没有记录（恢复备份 / 快照得到的「两边都开」等）按面板拦截当前的开关，不再一律关掉；
+    过滤列表、开关、生效范围两种模式共用同一份（data.json adblock.lists），切换时不改动"""
     def fn(d):
         a = agh_cfg(d)
         ab = d.setdefault("adblock", {})
@@ -12419,11 +12474,14 @@ def agh_set_enabled(on):
             a["ab_was"] = bool(ab.get("enabled"))
             ab["enabled"] = False
         elif not on and a.get("enabled"):
-            ab["enabled"] = bool(a.pop("ab_was", False))
+            ab["enabled"] = bool(a.pop("ab_was", ab.get("enabled", False)))
+        if not on:
+            a.pop("ab_was", None)
         a["enabled"] = bool(on)
         d["agh"] = a
         if not on:
             agh_unpark_lists(d)
+    agh_dash_reset()
     return update(fn)
 
 
@@ -17211,6 +17269,41 @@ def ab_apply():
 
 
 AB_WAIT = 150  # 并发下载广告列表整体最多等这么多秒
+
+
+def ab_resume_ids(d, meta=None, now=None):
+    """关掉 AdGuard Home、面板自带拦截恢复时要补下载的列表：已启用、但本地没有转换好的文件 / 不知道格式 / 上次下载失败，
+    或超过自动更新间隔没更新（AdGuard Home 接管期间原生格式、范围为全部的列表由它自己下载，面板这边的文件停在接管前）"""
+    meta = meta if meta is not None else ab_meta()
+    now = time.time() if now is None else now
+    ab = d.get("adblock") or {}
+    iv = int(ab.get("interval") or 0)
+    out = []
+    for l in ab.get("lists") or []:
+        if not isinstance(l, dict) or not l.get("id") or not l.get("enabled", True):
+            continue
+        m = meta.get(l["id"]) or {}
+        if not os.path.isfile(os.path.join(AB_DIR, l["id"] + ".txt")) or m.get("fmt") not in ("clash", "native") or m.get("error") \\
+                or (iv and now - float(m.get("updated") or 0) >= iv):
+            out.append(l["id"])
+    return out
+
+
+def ab_resume_start(ids):
+    """后台补下载（正在更新时等它结束再下，最多等 AB_WAIT + 30 秒）；返回是否安排了"""
+    if not ids:
+        return False
+
+    def run():
+        end = time.time() + AB_WAIT + 30
+        while AB_STATE["updating"] and time.time() < end:
+            time.sleep(1)
+        d = load()
+        if not d["adblock"].get("enabled") or _agh_on(d):  # 等的这会儿又交给 AdGuard Home / 关掉了：不下
+            return
+        adblock_update(ids)
+    threading.Thread(target=run, daemon=True).start()
+    return True
 
 
 def _agh_on(d):
@@ -23111,6 +23204,7 @@ class RulesAPI:
             return self.send(400, {"message": f"AdGuard Home 没有当前 CPU 架构（{os.uname().machine}）的版本"})
         if on == aghome.agh_enabled():
             return self.send(200, {"message": "没有变化"})
+        busy = on and aghome.AGH_STATE["busy"]  # 正在下载 / 更新程序：开关照记，装好后由安装任务（或看护）拉起，不和替换文件抢
         prev = aghome.agh_set_enabled(on)
         if (prev.get("adblock") or {}).get("enabled") != load()["adblock"].get("enabled"):
             ab_compose(load())
@@ -23122,9 +23216,18 @@ class RulesAPI:
         aghome.AGH_STATE.update(fails=0, next_start=0)
         if not on:
             aghome.agh_stop()
+            aghome.AGH_WATCH["pid"] = 0
             aghome.agh_sync_redirect()
-            return self.send(200, {"message": "已关闭 AdGuard Home，DNS 回到核心直接解析" +
-                                   ("，面板广告拦截已恢复" if load()["adblock"].get("enabled") else "")})
+            d = load()
+            if not d["adblock"].get("enabled"):
+                return self.send(200, {"message": "已关闭 AdGuard Home，DNS 回到核心直接解析（面板自带的广告拦截在开启 AdGuard Home 之前是关着的，需要时在本页打开）"})
+            # 面板规则层按同一份列表 / 开关 / 范围恢复；接管期间没下载过或已过期的列表在后台补下载，下完自动生效
+            ids = adblock.ab_resume_ids(d)
+            adblock.ab_resume_start(ids)
+            return self.send(200, {"message": "已关闭 AdGuard Home，DNS 回到核心直接解析，面板广告拦截已恢复" +
+                                   (f"（{len(ids)} 个列表正在后台更新）" if ids else "")})
+        if busy:
+            return self.send(200, {"message": "已开启，AdGuard Home 正在下载 / 更新，完成后自动接管"})
         if not os.path.isfile(aghome.AGH_BIN):
             aghome.agh_install_start(load().get("gh_proxy") or "")
             return self.send(200, {"message": "已开启，正在下载 AdGuard Home，装好后自动接管 DNS"})
