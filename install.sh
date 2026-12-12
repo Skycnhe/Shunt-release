@@ -104,7 +104,7 @@ t = get(f"https://api.github.com/repos/{repo}/git/trees/{c['commit']['tree']['sh
 open(out, "w").write("".join(f"{x['sha']} {x['path']}\n" for x in t["tree"] if x["type"] == "blob"))
 print(c["sha"])
 PY
-)
+) || REF=""  # set -e 下 API 不通（python3 非零退出）时以前整个脚本静默退出，走不到下面的 SHA256SUMS 兜底
   SUMS="$SRC/.sha256sums"
   if [ -z "$REF" ]; then
     REF="$BRANCH"; rm -f "$MAN"

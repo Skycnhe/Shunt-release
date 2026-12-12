@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.58"
+PANEL_VERSION = "9.2.59-preview.1094+0695c59"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -394,7 +394,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.58"
+PANEL_VERSION = "9.2.59-preview.1094+0695c59"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -2349,6 +2349,24 @@ def sub_removed(s):
     return [x for x in v if isinstance(x, str) and x] if isinstance(v, list) else []
 
 
+def keep_name(n):
+    """指定节点名（带宽择优 / 链式代理前置 / 聚合成员）：保留原名首尾空格（v9.2.59）。
+    订阅节点名可以带首尾空格，mihomo provider 不改名，以前保存时 strip 后再也对不上原名（指定无效）；
+    只有全是空白的名字视为空"""
+    n = "" if n is None else str(n)
+    return n if n.strip() else ""
+
+
+def name_match(n, pool):
+    """在 pool 里找节点名 n：先精确匹配；没有时按去掉首尾空格后比较，唯一命中才算（sing-box 的 tag 去掉了首尾空格，
+    旧版本保存的指定节点名也被 strip 过，切换内核 / 升级后仍能对上）。找不到返回 None"""
+    if n in pool:
+        return n
+    k = str(n).strip()
+    hits = [p for p in pool if str(p).strip() == k]
+    return hits[0] if len(hits) == 1 else None
+
+
 def node_name_ok(n):
     return isinstance(n, str) and 0 < len(n) <= NODE_NAME_MAX and "\\n" not in n and "\\r" not in n
 
@@ -2453,7 +2471,7 @@ def bw_resolve(d, names):
     同一显示名分属多个订阅时都算上；已删除 / 已不在订阅里的跳过。空输入时三项都为空，调用方按“全部节点”处理。"""
     want = []
     for n in names or []:
-        n = str(n).strip()
+        n = keep_name(n)
         if n and n not in want:
             want.append(n)
     if not want:
@@ -2471,26 +2489,36 @@ def bw_resolve(d, names):
                 tag2orig.setdefault(tag, []).append((s, str(p.get("name") or "")))
     except Exception:
         tag2orig = {}
+    sb = active_core(d) == "singbox"
     manual, subs, display = [], {}, []
     for n in want:
-        if n in manual_names:  # 显示名即手动节点名；同名订阅节点是另一个代理（去重后叫“名 (2)”），不混
-            manual.append(n)
-            display.append(n)
+        mn = n if n in manual_names else None
+        if mn is None and not any(n in v for v in orig.values()) and n not in tag2orig:
+            mn = name_match(n, manual_names)
+        if mn is not None:  # 显示名即手动节点名；同名订阅节点是另一个代理（去重后叫“名 (2)”），不混
+            if mn not in manual:
+                manual.append(mn)
+                display.append(mn)
             continue
-        hit = False
+        hit, ohit = False, None
         for s, names_in_sub in orig.items():
-            if n in names_in_sub:
+            o = name_match(n, names_in_sub)
+            if o is not None:
+                ohit = ohit or o
                 subs.setdefault(s, [])
-                if n not in subs[s]:
-                    subs[s].append(n)
+                if o not in subs[s]:
+                    subs[s].append(o)
                 hit = True
-        for s, o in tag2orig.get(n, []):
+        t = name_match(n, tag2orig)
+        for s, o in tag2orig.get(t, []) if t is not None else []:
             subs.setdefault(s, [])
             if o and o not in subs[s]:
                 subs[s].append(o)
             hit = True
-        if hit and n not in display:
-            display.append(n)
+        # 显示名 = 核心里看到的代理名：sing-box 是去重后的 tag，mihomo 是 provider 原名
+        disp = (t if t is not None else n) if sb else (ohit if ohit is not None else n)
+        if hit and disp not in display:
+            display.append(disp)
     return {"manual": manual, "subs": {k: v for k, v in subs.items() if v}, "display": display}
 
 
@@ -2640,7 +2668,7 @@ override.dialer-proxy，原 provider 用 exclude-filter 排除，避免同名重
 """
 from .errlog import log_err
 from .base import BUILTIN_POLICIES, G_AUTO, G_MANUAL, G_SEL
-from .groups import names_rx, rx, sub_orig_nodes
+from .groups import keep_name, name_match, names_rx, rx
 
 VIA_DIRECT = "DIRECT"
 VIA_MAX = 2000  # 映射条目上限（防手改 data.json 塞爆）
@@ -2653,8 +2681,8 @@ def via_map(d):
         return {}
     out = {}
     for k, x in list(v.items())[:VIA_MAX]:
-        k, x = str(k or "").strip(), str(x or "").strip()
-        if k and x and x != VIA_DIRECT:
+        k, x = keep_name(k), keep_name(x)  # v9.2.59：节点名保留首尾空格（订阅原名可能带空格）
+        if k and x and x.strip() != VIA_DIRECT:
             out[k] = x
     return out
 
@@ -2673,12 +2701,12 @@ def aggregates(d):
         if not isinstance(a, dict):
             continue
         name = str(a.get("name") or "").strip()
-        front = str(a.get("front") or "").strip()
+        front = keep_name(a.get("front"))
         if not name or not front or name in seen:
             continue
         members = []
         for m in (a.get("members") or [])[:AGG_MEMBER_MAX]:
-            m = str(m or "").strip()
+            m = keep_name(m)
             if m and m not in members:
                 members.append(m)
         if members:
@@ -2718,7 +2746,8 @@ def group_members(d, name, manual, sub_names, seen=None):
     seen.add(name)
     a = _agg(d).get(name)
     if a:  # 聚合名被当作组引用时展开为成员出口
-        return {m for m in a["members"] if m in manual or m in sub_names}
+        pool = set(manual) | set(sub_names)
+        return {x for x in (name_match(m, pool) for m in a["members"]) if x is not None}
     g = _custom(d).get(name)
     if not g:
         return set()
@@ -2752,6 +2781,14 @@ def effective(d, manual, sub_names, group_names, landing_names=()):
     nodes = manual | sub_names
     known = nodes | group_names | set(BUILTIN_POLICIES)
     eff, bad = {}, []
+    def fix(n):
+        """名字对到当前配置里真实的名字：精确优先，否则去首尾空格后唯一匹配（sing-box tag 不带首尾空格）"""
+        if n in known:
+            return n
+        return name_match(n, nodes) or n
+
+    vm = {(tgt if tgt in _custom(d) else fix(tgt)): fix(via) for tgt, via in vm.items()}
+    ae = {fix(m): fix(front) for m, front in ae.items()}
     for tgt, via in vm.items():  # 先节点自己的，再组展开（不覆盖已有的）
         if tgt in nodes and tgt not in landing_names:
             eff[tgt] = via
@@ -2800,8 +2837,8 @@ def effective(d, manual, sub_names, group_names, landing_names=()):
 
 def via_check(d, name, via, manual, sub_names, group_names, landing_names=()):
     """保存前校验单个设置，返回错误提示或 None（via 为空 / DIRECT = 取消，永远合法）"""
-    name, via = str(name or "").strip(), str(via or "").strip()
-    if not via or via == VIA_DIRECT:
+    name, via = keep_name(name), keep_name(via)
+    if not via or via.strip() == VIA_DIRECT:
         return None
     if name in landing_names:
         return "落地节点的前置在「链式代理 / 落地」里设置"
@@ -3212,7 +3249,7 @@ from .base import (
 )
 from .data import LB_KINDS, auto_name, lb_name, region_label, rs_file, safe
 from . import gguard, hotswitch, landing, ruledup, via as via_mod
-from .groups import bw_resolve, clean_custom_group, gcfg, group_opts, names_rx, pick_plan, provider_nodes, region_plan, rx, rx_or, sub_orig_nodes, sub_removed
+from .groups import bw_resolve, keep_name, clean_custom_group, gcfg, group_opts, names_rx, pick_plan, provider_nodes, region_plan, rx, rx_or, sub_orig_nodes, sub_removed
 from .lbsel import lb_apply_all
 from .ruleutil import AB_RULE_ONLY, DOMAIN_RX, LOGICAL_RX, adblock_providers, adblock_scopes, complete_rule, dns_policy_of, norm_rule, \\
     rule_policy_index, split_rule
@@ -3548,7 +3585,7 @@ def build_config(d, strict=False):
             anames.append(a["name"])
     # 🚀 带宽择优组：指定了节点时只含指定节点（手动节点写 proxies，订阅节点用 use + 原名精确 filter）；
     # 没指定时与手动选择同成员；指定节点全失效时回退全部节点（测速会报错提示重新选择）
-    _bw_names = [str(n).strip() for n in ((d.get("bw_cfg") or {}).get("nodes") or []) if str(n).strip()]
+    _bw_names = [keep_name(n) for n in ((d.get("bw_cfg") or {}).get("nodes") or []) if keep_name(n)]
     if _bw_names:
         _br = bw_resolve(d, _bw_names)
         if _br["manual"] or _br["subs"]:
@@ -4503,6 +4540,19 @@ def clean_adblock(v):
     return v
 
 
+def _node_str(v, label, empty=False):
+    """节点名（链式代理目标 / 前置、聚合前置 / 成员）：校验同 _str，但保留首尾空格（v9.2.59，订阅原名可能带空格）"""
+    if not isinstance(v, str):
+        raise ValueError(f"{label}应为文本")
+    if not v.strip():
+        if empty:
+            return ""
+        raise ValueError(f"{label}不能为空")
+    if "\\n" in v or "\\r" in v:
+        raise ValueError(f"{label}不能换行")
+    return v
+
+
 def clean_via(v):
     """链式代理前置映射 {目标名: 前置名}：只查形状，引用是否存在 / 成环在生成配置与保存接口里查"""
     if not isinstance(v, dict):
@@ -4511,8 +4561,8 @@ def clean_via(v):
         raise ValueError("链式代理前置条目过多")
     out = {}
     for k, x in v.items():
-        k, x = _str(k, "链式代理目标名"), _str(x, "链式代理前置名", empty=True)
-        if x and x != "DIRECT":
+        k, x = _node_str(k, "链式代理目标名"), _node_str(x, "链式代理前置名", empty=True)
+        if x and x.strip() != "DIRECT":
             out[k] = x
     return out
 
@@ -4529,10 +4579,10 @@ def clean_aggregates(v):
         if name in seen:
             raise ValueError(f"聚合重名：{name}")
         seen.add(name)
-        front = _str(a.get("front"), f"聚合「{name}」的前置")
+        front = _node_str(a.get("front"), f"聚合「{name}」的前置")
         members = []
         for m in _list(a.get("members") or [], f"聚合「{name}」的成员"):
-            m = _str(m, f"聚合「{name}」的成员名")
+            m = _node_str(m, f"聚合「{name}」的成员名")
             if m not in members:
                 members.append(m)
         if not members:
@@ -6950,7 +7000,7 @@ from .base import (
 from .errlog import log_err
 from . import hotswitch, ruledup
 from .data import _atomic_write, auto_name, lb_dropped_names, lb_names, lb_old_name, load, rs_file, safe, write_json
-from .groups import bw_resolve, clean_custom_group, gcfg, pick_plan, prio_groups, prov_set, rx, sub_orig_nodes
+from .groups import bw_resolve, keep_name, clean_custom_group, gcfg, pick_plan, prio_groups, prov_set, rx, sub_orig_nodes
 from .lbsel import lb_apply_all
 from .mihomo import BUILTIN_GEO, mh_has_gvisor, RS_SB_EXTS, build_config, build_rule_providers, dns_cfg, migrate_ruleset_cache, policy_parts, tun_params, write_atomic, write_config
 from .corehttp import core_json
@@ -7259,14 +7309,14 @@ def sb_custom_picks(d, sub_out, prov_names):
     # 🚀 带宽择优指定节点：mihomo 的 filter 用原名，这里按原名映射回本次生成配置里去重改名后的 tag。
     # 指定节点全失效时不写 picks——mihomo 侧已回退全部节点，sing-box 侧也按 use+filter 走全部节点。
     for a in via_mod.aggregates(d):  # 节点聚合（v9.2.52）：成员按原名 / 显示名映射到去重后的 tag，聚合组在 mihomo 侧是 url-test，这里展开成 urltest
-        want = set(a["members"])
+        want = set(a["members"]) | {m.strip() for m in a["members"]}  # sing-box 的名字去掉了首尾空格（v9.2.59）
         tags = []
         for sname, lst in sub_out.items():
             alive = set(prov_names.get(sname) or [])
             tags += [tag for tag, p in lst if (str(p.get("name") or "") in want or tag in want) and tag in alive and tag not in tags]
         if tags:
             out[a["name"]] = ("", tags)
-    bw_names = [str(n).strip() for n in ((d.get("bw_cfg") or {}).get("nodes") or []) if str(n).strip()]
+    bw_names = [keep_name(n) for n in ((d.get("bw_cfg") or {}).get("nodes") or []) if keep_name(n)]
     if bw_names:
         r = bw_resolve(d, bw_names)
         if r["manual"] or r["subs"]:
@@ -9056,7 +9106,18 @@ def remote_version(src):
     return m.group(1).decode() if m else "?"
 
 
-def self_update(apply=False, gh="", channel="stable"):
+def ver_cmp(a, b):
+    """比较面板版本号 a、b（9.2.58 这类点分数字）：a 新返回 1、一样 0、a 旧 -1；任一读不出版本（"?"）返回 None"""
+    pa, pb = re.findall(r"\\d+", str(a or "")), re.findall(r"\\d+", str(b or ""))
+    if not pa or not pb:
+        return None
+    ta, tb = [int(x) for x in pa[:4]], [int(x) for x in pb[:4]]
+    n = max(len(ta), len(tb))
+    ta, tb = ta + [0] * (n - len(ta)), tb + [0] * (n - len(tb))
+    return (ta > tb) - (ta < tb)
+
+
+def self_update(apply=False, gh="", channel="stable", force=False):
     """检查 / 应用 GitHub 上的新版面板：下载全部文件 → 校验 → 备份 → 替换 → 重启面板"""
     # 只检查不替换时不占用忙标志；真正更新时与内核更新 / 切换 / 回滚互斥（内核替换到一半时重启面板会留下半截二进制）
     if apply and not upd_begin("panel"):
@@ -9098,8 +9159,21 @@ def self_update(apply=False, gh="", channel="stable"):
             info["warning"] = "未校验：" + ("；".join(errs) or "拿不到校验值") + "（文件只从 GitHub 直接下载，未走加速镜像）"
         elif algo == "sha256":
             info["note"] = "GitHub API 不可用（" + "；".join(errs) + "），已改用发布分支里的 SHA256SUMS 校验"
+        # v9.2.59：只有远端版本不比当前旧时才算「有更新」。以前只要文件不同就提示，预览版装了更新的版本、
+        # 或远端分支回退时，也提示「有更新」，点了反而降级
+        cmp = ver_cmp(info["remote"], PANEL_VERSION)
+        info["older"] = cmp is not None and cmp < 0
+        info["update"] = bool(changed) and not info["older"]
         if not apply:
-            info["message"] = ("已是最新" if not changed else f"有 {len(changed)} 个文件可更新") + ("（未校验）" if not shas else "")
+            if info["older"] and changed:
+                info["message"] = f"已是最新：{name} v{info['remote']} 比当前 v{PANEL_VERSION} 旧"
+            else:
+                info["message"] = ("已是最新" if not changed else f"有 {len(changed)} 个文件可更新")
+            info["message"] += "（未校验）" if not shas else ""
+            return True, info
+        if info["older"] and changed and not force:
+            info["message"] = f"{name} v{info['remote']} 比当前 v{PANEL_VERSION} 旧，未更新（确认要降级时再点一次「更新」并确认）"
+            info["changed"] = []
             return True, info
         if not changed:
             info["message"] = "已是最新，无需更新"
@@ -14968,7 +15042,7 @@ from .corehttp import core, core_json
 from .data import load, read_json, safe, update, write_json
 from .errlog import log_err
 from .health import merge_delay
-from .groups import bw_resolve
+from .groups import bw_resolve, keep_name
 from .mihomo import mh_bin
 from .nodeprobe import fill_absent, manual_nodes, probe_nodes
 from .sb_common import SB_BIN, active_core
@@ -15361,7 +15435,7 @@ def run_round():
         cfg = bw_cfg(d)
         # 指定节点时只测指定节点（过滤掉改名/删除/已不在订阅里的；全失效则不跑，给出可读提示）
         pool = None
-        designated = [str(n).strip() for n in (cfg.get("nodes") or []) if str(n).strip()]
+        designated = [keep_name(n) for n in (cfg.get("nodes") or []) if keep_name(n)]
         if designated:
             pool = bw_resolve(d, designated)["display"]
             if not pool:
@@ -21113,7 +21187,7 @@ from . import stats
 from .base import BUILTIN_POLICIES, GROUP_TYPES, G_SEL, LB_STRATEGIES, PRIMARY_REGIONS, REGIONS
 from .data import auto_name, lb_names, load, update
 from .links import add_links
-from .groups import all_node_names, clean_custom_group, gcfg, prio_groups, region_plan, rx
+from .groups import all_node_names, keep_name, clean_custom_group, gcfg, prio_groups, region_plan, rx
 from .mihomo import build_config
 from .core import conns_snapshot, refresh_regions, reload_core
 from .sb_common import active_core
@@ -21276,7 +21350,9 @@ class NodesAPI:
     @api_route("/api/via", "PUT")
     def api_via_put(self, m, p, b, q):
         """给节点 / 自定义策略组设前置：{name, via}，via 为空或 DIRECT = 取消。走 update() 产生配置快照"""
-        name, via = str(b.get("name") or "").strip(), str(b.get("via") or "").strip()
+        name, via = keep_name(b.get("name")), keep_name(b.get("via"))  # v9.2.59：保留节点原名首尾空格
+        if via.strip() == "DIRECT":
+            via = "DIRECT"
         if not name:
             return self.send(400, {"message": "缺少目标名称"})
         d = load()
@@ -22111,7 +22187,7 @@ from .base import (
 )
 from .data import config_version, load, migrate_names, normalize, save, update
 from .links import q1
-from .groups import provider_rev
+from .groups import keep_name, provider_rev
 from .mihomo import dns_cfg, mh_bin, mh_has_gvisor, safe_dev
 from .core import reload_core
 from .corehttp import core
@@ -22478,7 +22554,7 @@ class SysAPI:
             update(lambda d: d.__setitem__("update_channel", ch))
             return self.send(200, {"message": "已切换到" + ("预览版" if ch == "preview" else "正式版") + "通道", "channel": ch})
         d = load()
-        ok, info = self_update(True, d.get("gh_proxy") or "", d.get("update_channel") or "stable")
+        ok, info = self_update(True, d.get("gh_proxy") or "", d.get("update_channel") or "stable", force=bool(b.get("force")))
         return self.send(200 if ok else 500, info)
 
     @api_route("/api/warp", "GET")
@@ -22899,7 +22975,7 @@ class SysAPI:
                 return self.send(400, {"ok": False, "message": "指定节点应为节点名列表"})
             clean = []
             for n in ns:
-                n = str(n).strip()
+                n = keep_name(n)  # v9.2.59：保留原名首尾空格（订阅节点名可能带空格，strip 后对不上）
                 if n and n not in clean:
                     clean.append(n)
             if len(clean) > 100:
