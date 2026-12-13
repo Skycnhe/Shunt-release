@@ -3,7 +3,6 @@
 # mihomo 旁路由透明代理规则 (nftables)。
 # 用法: tproxy.sh start|dns|stop|apply|status
 #   start  TProxy 模式：TCP/UDP 打标记转发到 mihomo 的 7893，DNS 劫持到 1053
-#          （内置 AdGuard Home 在服务时 tp_env 给出 DNS_PORT=5335：DNS 先到它，它再转给核心 1053；它没在监听时仍是 1053）
 #   dns    TUN 模式：只保留 “发往本机 53 端口的 DNS 重定向到 1053”（流量本身由 mihomo TUN 的 auto-route 接管）
 #   stop   删除本脚本创建的全部规则
 #   standby  核心停止后的 DNS 待机（v9.2.60，面板在手动停止核心 / 看门狗改为直连时调用）：撤掉透明代理，
@@ -34,6 +33,7 @@ load_env() {
   else
     ENV=$(python3 "$SERVER" --tpenv 2>/dev/null) && eval "$ENV"
   fi
+  DNS_PORT=1053  # v9.3.3 起 53 固定重定向到核心 DNS：旧版 tp_env 里残留的 DNS_PORT（内置 DNS 过滤程序的端口）不再生效
   if [ -z "$MODE" ]; then  # 面板脚本不可用时直接读 data.json
     if grep -q '"proxy_mode": *"tun"' "$DATA" 2>/dev/null; then MODE=tun
     elif grep -q '"proxy_mode": *"off"' "$DATA" 2>/dev/null; then MODE=off
@@ -227,7 +227,6 @@ standby() {
   # 核心停止后（手动停止 / 看门狗改为直连）以前 stop 把 53 的重定向一起撤了：局域网设备的 DNS 指着旁路由，却没有任何程序
   # 在 53 应答，全屋「能上网但打不开网页」。现在只撤透明代理（流量直连），53 的查询原样转发给直连 DNS（内核 DNAT，不依赖任何进程）。
   # 不会泄露：核心停止时全部流量本来就直连，用直连 DNS 解析与之一致；核心一启动，start_post / 看门狗恢复时的 apply 整表替换回重定向。
-  # 不转给 AdGuard Home：它唯一的上游是核心 1053，核心停了它也解析不了
   load_env
   case "$MODE" in tproxy|tun) ;; *) stop; return 0 ;; esac
   if [ -z "$STANDBY_DNS" ] || port_up udp 0035; then stop; return 0; fi

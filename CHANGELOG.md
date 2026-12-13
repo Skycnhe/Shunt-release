@@ -1,5 +1,14 @@
 # 更新记录与详细说明
 
+## v9.3.3 预览版：移除内置 AdGuard Home，已装的设备升级后自动卸载；广告拦截回到面板自带的规则层拦截
+data.json 去掉 agh 设置（升级后第一次读取时自动去掉并写回）。
+- 移除：开着内置 AdGuard Home 时局域网 DNS 多绕一跳（53 → AdGuard Home → 核心），科学上网明显变慢、关掉就正常，功能整体去掉：「广告拦截」页的 AdGuard Home 卡片 / 开关 / 安装 / 重启 / 管理页入口（/agh/ 反向代理与 /api/agh* 接口）、概览「域名过滤」与顶栏的 AdGuard Home 统计分支、看护与快速回落线程、诊断 / DNS 防泄露里的相关检查、为它转换列表的代码（按范围生成本地过滤器、修饰符 / 通配规则提取、列表目录里的 <id>.agh.txt）。透明代理的 53 重定向固定为核心 DNS 1053（tproxy.sh 不再采用旧版参数文件里的其他 DNS 端口）
+- 保留：面板自带的广告拦截、过滤列表、生效范围（国内直连 / 国外代理）、推荐预设、分范围黑名单、DNS 层拦截、列表格式识别（Clash 写法照常解析）。概览「域名过滤」显示面板自身的已拦截数、拦截率与被拦截域名排行
+- 升级后自动卸载（一次性，面板启动时在后台检查，没有残留时什么都不做，可重复运行，不需要手动重启）：先把 53 重定向改回 1053（代理方式为关闭时撤掉），再停掉面板拉起的 AdGuard Home 进程（只认命令行带面板目录的，用户自己另装的不动；不响应 SIGTERM 时 8 秒后 SIGKILL）、删除指向面板目录的服务脚本（如有），然后删除整个 /etc/mihomo-panel/adguardhome/（程序、配置、查询记录与统计等历史、panel-filters/）以及 geosite-cn.list 缓存、<id>.agh.txt。每一步单独兜底，失败只记日志、不影响面板启动，删不干净的下次启动再删
+- 面板广告拦截恢复：AdGuard Home 开着时面板拦截是让位关掉的。记下过接管前的开关就恢复成它，没记下就开启；v9.2.47–v9.2.60 停用的过滤列表按原开关恢复；过滤列表、黑白名单、生效范围、更新间隔原样保留。恢复为开启时重新生成核心拦截规则并让核心生效（mihomo / sing-box 都支持），接管期间停在旧版本或缺文件的列表在后台补下载。恢复旧快照 / 备份带回 agh 设置时同样处理
+- 修复：data.json 的 adblock 被手改 / 残缺成 null、数组，或 lists 不是数组时，以前读广告拦截的接口全部 500，现在按默认值补齐
+- 测试：删除仅 AdGuard Home 的用例（test_agh、test_agh_audit_1211，test_v9260 / test_v9261 / test_v931 / test_v932 中的对应部分，test_fakeip_agh_fix 改名 test_fakeip_fix 并改写 53 重定向诊断）；新增 tests/test_v933.py（data.json 迁移：有无接管前记录、关着、lists_was、各种残缺写法、空数据、幂等；卸载：运行中 / 安装中 / 进程已死 / 装好未开 × mihomo / sing-box × TProxy / TUN / 关闭全组合，53 回到 1053、列表与范围不丢、重复运行无副作用、目录不存在时只修重定向、无残留时零操作、先改重定向再停进程、SIGTERM 无效时 SIGKILL、不碰用户自装的、单步失败隔离；恢复旧快照；tproxy.sh 忽略旧 DNS 端口；接口 / 前端无残留；概览卡片）；全量单元测试通过
+
 ## v9.3.2 预览版：AdGuard DNS filter 等原生列表不再被误当成 Clash 格式转换；需要转换的列表保留 AdGuard Home 的修饰符与例外
 data.json 格式不变（列表的 meta.json 多记 cosmetic / agh_extra / agh_skip，列表目录多一个 <id>.agh.txt）。
 - 修复（原生列表被转换、丢规则）：v9.2.61 实机上「AdGuard DNS filter」（范围全部）被转换成 panel-filters/76da8346.txt、文件头写「无法转换、已跳过：752 条」，「悬浮广告」jiekouAD.txt 跳过 854 条，同为全部的 anti-AD 却按 URL 订阅。原因是格式判定碰到第一条以点开头的行就把整份列表判成 Clash：AdGuard DNS filter 里有 `.bbelements.com^`、jiekouAD 里有 `.xyz/$domain=…` 这类 ABP 规则。现在按两类特征计票：只有 `.a.com` 这种前导点纯域名（Clash domain-set）、`+.a.com`、`DOMAIN-SUFFIX,`、YAML payload 算 Clash，带 `^` `$` `*` `|` `@@`、元素隐藏、hosts 写法的算原生，Clash 多于原生才判成 Clash。原生格式 + 范围全部的列表照 v9.2.61 设计直接用 URL 由 AdGuard Home 订阅，$denyallow / $client / $dnstype / 正则 / IP 规则 / @@ 例外全部由它自己解析。解析器版本升到 5：升级后已下载的列表会尽快重新下载、重新判定格式，下一次同步时自动把误转换的本地过滤器换回原地址并删掉本地文件

@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.3.2-preview.1102+d45a2c1"
+PANEL_VERSION = "9.3.3-preview.1104+357c837"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -50,8 +50,6 @@ MODULES = [
     "core_update",
     "core_cache",
     "sysopt",
-    "aghome",
-    "aghlists",
     "notify",
     "warp",
     "landing",
@@ -79,6 +77,7 @@ MODULES = [
     "auth",
     "update_guard",
     "svcmigrate",
+    "legacy_cleanup",
     "static",
     "share",
     "perf",
@@ -347,7 +346,7 @@ AB_VIDEO_ALLOW += ["wxsnsdy.tc.qq.com", "wxsnsdythumb.wxs.qq.com", "wxsnsdyvip.w
 # 推荐列表（v9.2.61 按 DNS 层效果重排）：scope 是点击添加时的默认生效范围（all 全部 / cn 只拦国内直连 / proxy 只拦国外代理），
 # 添加后用户可以在列表里改；alt 是内容大量重叠、一般二选一的另一个预设（已添加它时点这个会先提示）。
 # 移出推荐（已订阅的不受影响，用户自己删）：AdGuard 中文、EasyList China（以网页元素规则为主，DNS 层能用的整域名规则很少）、
-# blackmatrix7 的「小米电视广告」「隐私追踪」（Clash 格式，以前在 AdGuard Home 里一条都不生效；小米改推 HaGeZi 小米原生追踪）。
+# blackmatrix7 的「小米电视广告」「隐私追踪」（Clash 格式；小米改推 HaGeZi 小米原生追踪）。
 # Clash 格式的转换仍保留，给用户自己添加的 Clash 列表用
 HAGEZI = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/"
 AB_PRESETS = [
@@ -403,7 +402,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.3.2-preview.1102+d45a2c1"
+PANEL_VERSION = "9.3.3-preview.1104+357c837"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -694,6 +693,16 @@ def normalize(d):
             sc["sub_update"] = "04:00"
         d["sched_rev"] = 1
         dirty = True
+    if not isinstance(d.get("adblock"), dict):  # 手改 / 残缺成 null、数组时：按默认值（以前所有读 adblock 的接口都会 500）
+        d["adblock"] = copy.deepcopy(DEFAULT["adblock"])
+        dirty = True
+    elif not isinstance(d["adblock"].get("lists"), list):
+        d["adblock"]["lists"] = []
+        dirty = True
+    if "agh" in d:  # v9.3.3 移除内置 AdGuard Home：去掉它的设置，面板自带的广告拦截按接管前的状态恢复
+        if drop_agh_keys(d):
+            mark_ab_resume()
+        dirty = True
     if any(k in d for k in OLD_PW_KEYS):  # v6.8.2 起面板不再有密码：清掉旧版留下的密码字段
         for k in OLD_PW_KEYS:
             d.pop(k, None)
@@ -889,6 +898,37 @@ def migrate_names(d, st=None):
 
 
 _CONFIG_VERSION = [0]  # data.json 每次 save() 自增：/api/ping 用它判断配置是否变化
+
+
+AB_RESUME_FLAG = os.path.join(PANEL_DIR, ".ab_resume")  # 面板拦截刚由迁移恢复：面板启动后重新合成规则、补下载列表（legacy_cleanup）
+
+
+def drop_agh_keys(d):
+    """去掉 data.json 里内置 AdGuard Home 的设置（v9.3.3 移除）。它开着时面板广告拦截是让位关掉的：
+    记下过接管前的开关（ab_was）就恢复成它，没记下就开启；v9.2.47–v9.2.60 停用的过滤列表（lists_was）按原开关恢复。
+    过滤列表、黑白名单、生效范围原样保留。返回面板拦截是否由此恢复为开启（需要重新合成规则 / 补下载列表）"""
+    a = d.pop("agh", None)
+    if not isinstance(a, dict):
+        return False
+    ab = d.get("adblock")
+    if not isinstance(ab, dict):
+        return False
+    was = a.get("lists_was")
+    if isinstance(was, dict):
+        for x in ab.get("lists") or []:
+            if isinstance(x, dict) and str(x.get("id")) in was:
+                x["enabled"] = bool(was[str(x["id"])])
+    if not a.get("enabled"):
+        return False
+    ab["enabled"] = bool(a["ab_was"]) if "ab_was" in a else True
+    return ab["enabled"]
+
+
+def mark_ab_resume():
+    try:
+        _atomic_write(AB_RESUME_FLAG, b"1")
+    except OSError:
+        pass
 
 
 def config_version():
@@ -11328,6 +11368,13 @@ def sh(cmd, timeout=60):
         return 1, str(e)
 
 
+def dns_redirect_port():
+    """tproxy.sh 当前把局域网 53 重定向到哪个端口（0 = 没挂重定向规则）。正常只会是核心 DNS 1053"""
+    code, out = sh("nft list table inet mihomo_panel 2>/dev/null", 5)
+    m = re.search(r"dport 53 redirect to :(\\d+)", out or "") if code == 0 else None
+    return int(m.group(1)) if m else 0
+
+
 _ANSI = re.compile(r"\\x1b\\[[0-9;]*m")
 _RC_BUSY = re.compile(r"already (?:starting|stopping)|is (?:starting|stopping)|has started, but is inactive", re.I)
 
@@ -11774,1791 +11821,6 @@ def favicon(url, allowed=None):
         del FAV_FAIL[min(FAV_FAIL, key=FAV_FAIL.get)]  # 淘汰最旧的一条
     FAV_FAIL[host] = time.time()
     return None, None
-'''
-_SRC['shunt.aghome'] = '''"""内置 AdGuard Home（预览版）：面板自己下载、配置、启停、看护 AdGuard Home，由它负责广告拦截与按设备的查询记录。
-
-链路：局域网设备 :53 → nftables 重定向 → AdGuard Home :5335 → 唯一上游 127.0.0.1:1053（核心 DNS：国内 / 国外分流、Fake-IP、防污染）。
-- AdGuard Home 的上游由面板锁定为核心 DNS：它不能绕过核心直接向公共 DNS 解析（否则国外域名被污染、DNS 泄露）
-- 它的管理页只监听 127.0.0.1，经面板 /agh/ 反向代理（需要面板登录），自身不设账号
-- 它没在监听时（没装好、崩溃、启动中）tproxy.sh 的 53 端口重定向自动回到 1053：全屋不断网
-- 开启后面板自带的「广告拦截」关闭（记下原状态，关掉 AdGuard Home 时恢复）；首次生成配置时把面板的黑白名单迁移过去，
-  面板「过滤列表」之后一直同步过去（含生效范围与 Clash 格式转换，见 aghlists.py）
-"""
-import json, os, re, shlex, shutil, signal, subprocess, threading, time, urllib.request
-
-from .errlog import log_err
-from .base import AB_VIDEO_ALLOW, PANEL_DIR, UA
-from .sysopt import sh
-from .data import load, update
-
-AGH_REPO = os.environ.get("AGH_REPO", "https://github.com/AdguardTeam/AdGuardHome/releases")
-AGH_DIR = os.environ.get("PANEL_AGH_DIR") or os.path.join(PANEL_DIR, "adguardhome")
-AGH_BIN = os.path.join(AGH_DIR, "AdGuardHome")
-AGH_CONF = os.path.join(AGH_DIR, "AdGuardHome.yaml")
-AGH_PID = os.path.join(AGH_DIR, "AdGuardHome.pid")
-AGH_LOG = os.path.join(AGH_DIR, "AdGuardHome.log")
-AGH_SYNCED = os.path.join(AGH_DIR, "panel_rules.json")  # 面板补进 user_rules 的放行规则记录（agh_sync_rules）
-AGH_DL = os.path.join(AGH_DIR, ".download.tar.gz")  # agh_fetch 的下载临时文件
-# 它自己的运行日志（-l AGH_LOG）按 lumberjack 轮转：AdGuard Home 默认 max_size 100 MB、max_backups 0（不限个数，只按 3 天清），
-# 核心重启 / 卡住时每条查询记一行「exchange failed」，几小时就能写出几百 MB。面板把它限成 1 MB × 保留 1 份
-AGH_LOG_MAX_MB = 1
-AGH_LOG_BACKUPS = 1
-# 查询记录（data/querylog.json*）没有大小上限，只按保留时长轮转：面板生成的配置以前写 168h（7 天），整个局域网的查询
-# 一周可达几百 MB，装在 /etc 等小分区上会把空间写满。超过 AGH_QL_CAP（磁盘小时按剩余空间的 1/4，最少 8 MB）时把保留时长逐级缩短
-AGH_QL_CAP = 64 * 2**20
-AGH_QL_STEPS_H = (24, 6)
-AGH_DNS_PORT = int(os.environ.get("PANEL_AGH_DNS_PORT") or 5335)
-AGH_WEB_PORT = int(os.environ.get("PANEL_AGH_WEB_PORT") or 3053)
-AGH_UPSTREAM = "127.0.0.1:1053"  # 核心 DNS（mihomo / sing-box 的 dns-in 都监听 1053）：AdGuard Home 唯一的上游
-AGH_STATE = {"busy": False, "stage": "", "msg": "", "ok": None, "t": 0, "fails": 0, "next_start": 0.0, "last_err": "", "enforced": 0.0}
-_AGH_LOCK = threading.Lock()  # 启停 / 安装互斥
-# 快速回落（v9.2.60）：以前它崩溃后要等看护下一轮（最长 30 秒）才把 53 改回 1053，这段时间全屋 DNS 没有回应。
-# 现在记下正在服务的进程号，轻量线程每 AGH_WATCH_SEC 秒读一次 /proc/<pid>/cmdline（不起进程、不发查询、不读 /proc/net），
-# 进程没了立即同步重定向；面板自己拉起的进程另有 wait() 线程，退出当下就触发
-AGH_WATCH_SEC = float(os.environ.get("PANEL_AGH_WATCH_SEC") or 2)
-AGH_WATCH = {"pid": 0}
-AGH_STABLE_TAG = re.compile(r"v\\d+\\.\\d+\\.\\d+")
-
-
-def agh_cfg(d=None):
-    a = (d if d is not None else load()).get("agh")
-    return a if isinstance(a, dict) else {}
-
-
-def agh_enabled(d=None):
-    return bool(agh_cfg(d).get("enabled"))
-
-
-def agh_arch():
-    m = os.uname().machine
-    return {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64", "armv7l": "armv7", "armv8l": "armv7",
-            "armv6l": "armv6", "armv5tel": "armv5", "armv5tejl": "armv5", "i686": "386", "i386": "386",
-            "riscv64": "riscv64", "ppc64le": "ppc64le"}.get(m, "")
-
-
-def agh_bin_version(path=AGH_BIN):
-    if not os.path.isfile(path):
-        return ""
-    code, out = sh(f"{shlex.quote(path)} --version", timeout=15)
-    m = re.search(r"version\\s+(v\\S+)", out or "") if code == 0 else None
-    return m.group(1) if m else ""
-
-
-# ---------------------------------------------------------------- 进程
-def _agh_pid():
-    try:
-        with open(AGH_PID) as f:
-            pid = int(f.read().strip() or 0)
-    except (OSError, ValueError):
-        return 0
-    try:
-        with open(f"/proc/{pid}/cmdline", "rb") as f:
-            cmd = f.read()
-    except OSError:
-        return 0
-    return pid if b"AdGuardHome" in cmd else 0  # pid 被别的进程复用时不算
-
-
-def agh_port_listening(port):
-    """/proc/net/udp(6) 里有没有本机 UDP 端口在监听：不发查询（核心卡住时 AdGuard Home 的转发会超时，不能当成它挂了）"""
-    hexp = f":{port:04X}"
-    for fn in ("/proc/net/udp", "/proc/net/udp6"):
-        try:
-            with open(fn) as f:
-                for line in f.readlines()[1:]:
-                    parts = line.split()
-                    if len(parts) > 2 and parts[1].endswith(hexp) and parts[2].endswith(":0000"):
-                        return True
-        except OSError:
-            pass
-    return False
-
-
-def agh_running():
-    return bool(_agh_pid())
-
-
-def agh_serving(d=None):
-    """AdGuard Home 已启用、进程在、DNS 端口在监听：这时才把 53 重定向到它（tproxy.sh 读 tp_env 的 DNS_PORT）"""
-    return agh_enabled(d) and os.path.isfile(AGH_BIN) and agh_running() and agh_port_listening(AGH_DNS_PORT)
-
-
-def agh_dns_port(d=None):
-    return AGH_DNS_PORT if agh_serving(d) else 1053
-
-
-def agh_tp_env_line(d):
-    """tp_env 追加的一行：AdGuard Home 在服务时 DNS_PORT=5335；没启用 / 没在监听时为空（tproxy.sh 默认 1053）"""
-    try:
-        return f"\\nDNS_PORT={AGH_DNS_PORT}" if agh_serving(d) else ""
-    except Exception as e:
-        log_err("AdGuard Home 状态", e)
-        return ""
-
-
-def agh_start():
-    with _AGH_LOCK:
-        if _agh_pid() or not os.path.isfile(AGH_BIN):
-            return
-        if not os.path.isfile(AGH_CONF):
-            agh_write_config(load())
-        args = [AGH_BIN, "-w", AGH_DIR, "-c", AGH_CONF, "--web-addr", f"127.0.0.1:{AGH_WEB_PORT}", "--pidfile", AGH_PID,
-                "--no-check-update", "-l", AGH_LOG]
-        if os.geteuid() != 0:
-            args.append("--no-permcheck")  # 非 root（容器 / 测试）：跳过它的权限检查
-        try:
-            os.remove(AGH_PID)
-        except OSError:
-            pass
-        _agh_trim_log()
-        agh_bound_log_conf()  # 它没在运行：改配置不会被它用内存里的旧值写回
-        p = subprocess.Popen(args, cwd=AGH_DIR, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             close_fds=True, start_new_session=True)  # 独立会话：面板重启 / 更新时 AdGuard Home 不跟着退出，DNS 不中断
-        threading.Thread(target=_agh_reap, args=(p,), daemon=True).start()
-
-
-def _pid_is_agh(pid):
-    try:
-        with open(f"/proc/{pid}/cmdline", "rb") as f:
-            return b"AdGuardHome" in f.read()  # 僵尸进程的 cmdline 为空，也算退出
-    except OSError:
-        return False
-
-
-def _agh_exited(pid):
-    """正在服务的 AdGuard Home（pid）退出了：53 立即改回核心 1053（不等看护下一轮）。返回是否做了同步"""
-    if not pid or AGH_WATCH["pid"] != pid:
-        return False
-    AGH_WATCH["pid"] = 0
-    try:
-        return agh_sync_redirect()
-    except Exception as e:
-        log_err("AdGuard Home 退出后同步 DNS 重定向", e)
-        return False
-
-
-def _agh_reap(p):
-    """面板拉起的 AdGuard Home：等它退出（顺带回收，不留僵尸），退出当下同步 53 的重定向"""
-    try:
-        p.wait()
-    except Exception:
-        return
-    _agh_exited(p.pid)
-
-
-def agh_watch_once():
-    """快速探测一次：记下的进程没了就同步重定向。返回是否做了同步"""
-    pid = AGH_WATCH["pid"]
-    if pid and not _pid_is_agh(pid):
-        return _agh_exited(pid)
-    return False
-
-
-def agh_watch_loop():
-    while True:
-        time.sleep(AGH_WATCH_SEC)
-        try:
-            agh_watch_once()
-        except Exception as e:
-            log_err("AdGuard Home 快速探测", e)
-
-
-def agh_stop():
-    with _AGH_LOCK:
-        pid = _agh_pid()
-        if not pid:
-            return
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except OSError:
-            return
-        end = time.time() + 8
-        while time.time() < end and _agh_pid():
-            time.sleep(0.2)
-        if _agh_pid():
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except OSError:
-                pass
-
-
-def _agh_trim_log():
-    try:
-        if os.path.getsize(AGH_LOG) > 2 * 2**20:
-            os.replace(AGH_LOG, AGH_LOG + ".1")
-    except OSError:
-        pass
-
-
-_LOG_KEY = re.compile(r"^(  (max_size|max_backups):[ \\t]*)(\\S*)(.*)$")
-
-
-def agh_bound_log_conf(path=None, dry=False):
-    """把 AdGuardHome.yaml 顶层 log: 段的 max_size / max_backups 限到 AGH_LOG_MAX_MB / AGH_LOG_BACKUPS（0 = 不限，也改）。
-    只改这两个值、不动其他行；没有 log: 段（老 schema，首次启动后它自己补上）时不动。只在它没运行时调用。
-    dry=True 只判断要不要改。返回是否改动（需要改动）"""
-    path = path or AGH_CONF
-    try:
-        with open(path, encoding="utf-8") as f:
-            lines = f.read().split("\\n")
-    except (OSError, UnicodeDecodeError):
-        return False
-    lim = {"max_size": AGH_LOG_MAX_MB, "max_backups": AGH_LOG_BACKUPS}
-    inlog, changed = False, False
-    for i, line in enumerate(lines):
-        if line and not line[0].isspace():
-            inlog = line.rstrip() == "log:"
-            continue
-        m = _LOG_KEY.match(line) if inlog else None
-        if not m:
-            continue
-        try:
-            v = int(m.group(3))
-        except ValueError:
-            v = 0
-        if v <= 0 or v > lim[m.group(2)]:
-            lines[i] = f"{m.group(1)}{lim[m.group(2)]}{m.group(4)}"
-            changed = True
-    if changed and not dry:
-        tmp = path + ".tmp"
-        try:
-            with open(tmp, "w", encoding="utf-8") as f:
-                f.write("\\n".join(lines))
-            os.chmod(tmp, 0o600)
-            os.replace(tmp, path)
-        except OSError:
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
-            return False
-    return changed
-
-
-def agh_querylog_size():
-    """查询记录文件（data/querylog.json 与轮转出的 .1）合计字节数"""
-    n = 0
-    for fn in ("querylog.json", "querylog.json.1"):
-        try:
-            n += os.path.getsize(os.path.join(AGH_DIR, "data", fn))
-        except OSError:
-            pass
-    return n
-
-
-def agh_bound_querylog():
-    """查询记录超过上限时把它的保留时长逐级缩短（24 小时 → 6 小时），记录本身不删：到期由它自己轮转掉。返回新的保留小时数或 0"""
-    size = agh_querylog_size()
-    try:
-        free = shutil.disk_usage(AGH_DIR).free
-    except OSError:
-        free = AGH_QL_CAP * 4
-    cap = max(8 * 2**20, min(AGH_QL_CAP, (free + size) // 4))
-    if size <= cap:
-        return 0
-    cfg = agh_api("querylog/config", timeout=3)
-    try:
-        cur_h = int(cfg.get("interval") or 0) / 3600000
-    except (TypeError, ValueError):
-        return 0
-    new_h = next((h for h in AGH_QL_STEPS_H if h < cur_h), 0)
-    if not new_h:
-        return 0
-    body = {k: cfg[k] for k in ("enabled", "anonymize_client_ip", "ignored", "ignored_enabled") if k in cfg}
-    body["interval"] = new_h * 3600000
-    agh_api("querylog/config/update", body, timeout=5, method="PUT")
-    log_err("AdGuard Home", f"查询记录已占用 {size // 2**20} MB（上限 {cap // 2**20} MB），保留时长从 {cur_h:g} 小时缩短为 {new_h} 小时")
-    return new_h
-
-
-def agh_clean_leftovers():
-    """面板在安装 / 写配置中途被重启或出错时留下的临时文件（下载包、未替换的新程序各约 30 MB）。只在没有安装任务时调用"""
-    for p in (AGH_DL, AGH_BIN + ".new", AGH_CONF + ".tmp", AGH_SYNCED + ".tmp"):
-        try:
-            os.remove(p)
-        except OSError:
-            pass
-
-
-def agh_log_tail(n=20):
-    try:
-        with open(AGH_LOG, "rb") as f:
-            f.seek(max(0, os.path.getsize(AGH_LOG) - 16384))
-            return f.read().decode("utf-8", "replace").splitlines()[-n:]
-    except OSError:
-        return []
-
-
-# ---------------------------------------------------------------- 配置
-def _agh_q(s):
-    return json.dumps(str(s), ensure_ascii=False)  # JSON 字符串就是合法的 YAML 双引号标量
-
-
-# 面板为 AdGuard Home 额外放行的国内短视频 App 必需域名（与 Go aghome.AppAllow 一致）。
-# 默认列表在 AdGuard Home 里会拦掉它们（面板自己的广告拦截不认通配规则，以前拦不到 tnc*）：
-# - 字节 TNC 网络调度 tnc*.zijieapi.com / snssdk.com / bytedance.com / toutiaoapi.com（AdGuard DNS filter 的 ||tnc*.zijieapi.com^ 与 anti-AD 逐个拦），
-#   拦了抖音拿不到接入点与播放调度配置，刷新、起播变慢；vcs.zijieapi.com 配置 / 版本服务；i.snssdk.com 设置页接口
-# - sf1-ttcdn-tos.pstatp.com 资源下发（sf3 已在内置视频白名单）
-# - 快手直播拉流 / PCDN *.pull.yximgs.com、pcdn.yximgs.com（anti-AD 逐个拦，先失败再回落 CDN）
-# 字节 / 快手的广告、统计、HTTPDNS（dig.bdurl.net 等，被拦时 App 立即回落普通 DNS）照拦
-AGH_APP_ALLOW = ["@@||tnc*.zijieapi.com^$important", "@@||tnc*.snssdk.com^$important", "@@||tnc*.bytedance.com^$important",
-                 "@@||tnc*.toutiaoapi.com^$important", "@@||vcs.zijieapi.com^$important", "@@||i.snssdk.com^$important",
-                 "@@||sf1-ttcdn-tos.pstatp.com^$important", "@@||pull.yximgs.com^$important", "@@||pcdn.yximgs.com^$important"]
-
-
-def _agh_conv(x):
-    """面板自定义规则的一行（非 ABP 写法）→ AdGuard 规则主体（||域名^ 含子域 / |域名^ 仅该域名），按面板自己的解析器理解：
-    「0.0.0.0 a.com b.com」hosts 写法（面板说明里写着支持）、「a.com # 注释」行内注释、中文域名（转 punycode）。
-    以前一律拼成 ||原文^：hosts 行变成「||0.0.0.0 a.com^」、带注释的变成「||a.com # 注释^」，AdGuard Home 里都不生效（迁移后静默丢失）"""
-    from .adblock import parse_filter  # 只在生成配置时用：不拖慢面板启动
-    bs, be = parse_filter(x, plain_suffix=True)[:2]
-    if not bs and not be:  # 面板也认不出的（保存时会被拒绝，不该出现）：按以前的方式
-        return [f"||{x.lstrip('+.').lstrip('*.').strip()}^"]
-    return [f"||{h}^" for h in sorted(bs)] + [f"|{h}^" for h in sorted(be)]
-
-
-def agh_rule_lines(ab):
-    """面板黑白名单 → AdGuard 规则：白名单用 $important 保证优先（与面板「白名单优先」一致），黑名单 ||域名^"""
-    out = []
-    for x in list(ab.get("white") or []) + AB_VIDEO_ALLOW + AGH_APP_ALLOW:
-        x = str(x).strip()
-        if not x or x.startswith(("!", "#")):
-            continue
-        out += [x] if x.startswith("@@") else [f"@@{r}$important" for r in _agh_conv(x)]
-    for key in ("black", "black_cn", "black_proxy"):
-        for x in ab.get(key) or []:
-            x = str(x).strip()
-            if not x or x.startswith(("!", "#")):
-                continue
-            out += [x] if x.startswith(("||", "@@", "/", "|")) else _agh_conv(x)
-    return list(dict.fromkeys(out))
-
-
-def agh_config_text(d):
-    """首次生成的 AdGuardHome.yaml：之后由用户在 AdGuard Home 里改（列表、规则、客户端），面板只锁定上游与端口"""
-    from .mihomo import lan_dns
-    ab = d.get("adblock") or {}
-    was = agh_cfg(d).get("lists_was") or {}
-    binds = ["0.0.0.0"] + (["::"] if d.get("ipv6") else [])
-    gw = ""
-    try:
-        gw = lan_dns(d)
-    except Exception:
-        pass
-    L = ["http:", f"  address: 127.0.0.1:{AGH_WEB_PORT}", "  session_ttl: 720h", "users: []", "dns:",
-         "  bind_hosts:"] + [f"    - {b}" for b in binds] + [
-        f"  port: {AGH_DNS_PORT}",
-        f"  upstream_dns:\\n    - {AGH_UPSTREAM}", f"  bootstrap_dns:\\n    - {AGH_UPSTREAM}", "  fallback_dns: []",
-        "  upstream_mode: load_balance",
-        "  ratelimit: 0",  # 默认每 /24 网段 20 次 / 秒：整个局域网共用一个网段，必须关掉
-        "  cache_enabled: false",  # 核心自己有缓存；Fake-IP 的假地址不能被它缓存到核心重启之后
-        "  enable_dnssec: false", "  refuse_any: true", "  aaaa_disabled: false",
-        "  use_private_ptr_resolvers: true",
-        "  local_ptr_upstreams:" + (f"\\n    - {gw}" if gw else " []"),  # 局域网设备名靠主路由反查，查询记录里才显示设备名
-        # 查询记录保留 24 小时（以前 168h：一周的全屋查询可达几百 MB，没有大小上限）；运行日志 1 MB × 保留 1 份（见 AGH_LOG_MAX_MB）
-        "querylog:", "  enabled: true", "  file_enabled: true", "  interval: 24h", "  size_memory: 1000",
-        "statistics:", "  enabled: true", "  interval: 24h",
-        "filtering:", "  protection_enabled: true", "  filtering_enabled: true", "  filters_update_interval: 24",
-        "  blocking_mode: default", "  blocked_response_ttl: 10",
-        # 新版只允许加载这里列出的本地文件：面板把限定范围 / Clash 格式的列表转换后放在 panel-filters/ 里
-        "  safe_fs_patterns:", f"    - {_agh_q(os.path.join(AGH_DIR, 'panel-filters', '*.txt'))}",
-        "filters:"]
-    lists = [x for x in ab.get("lists") or [] if isinstance(x, dict) and str(x.get("url") or "").startswith(("http://", "https://"))]
-    had = bool(lists)
-    if had:
-        # 限定范围 / Clash 格式的列表不直接搬地址（AdGuard Home 不认范围和 Clash 格式）：开启后由面板转换成本地文件再加上（aghlists）
-        from .aghlists import list_mode
-        from .adblock import ab_meta
-        meta = ab_meta()
-        lists = [x for x in lists if not x.get("id") or list_mode(x, meta) == "url"]
-    if not had:  # 面板里没订阅过列表：给两个常用的（国内 + 国外）
-        lists = [{"name": "anti-AD", "url": "https://anti-ad.net/easylist.txt", "enabled": True},
-                 {"name": "AdGuard DNS filter", "url": "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt", "enabled": True}]
-    for i, x in enumerate(lists, 1):
-        on = was.get(str(x.get("id")), x.get("enabled", True))  # 面板列表已因 AdGuard Home 停用：按停用前的开关迁移
-        L += [f"  - enabled: {'true' if on else 'false'}", f"    url: {_agh_q(x['url'])}",
-              f"    name: {_agh_q(x.get('name') or x['url'])}", f"    id: {i}"]
-    rules = agh_rule_lines(ab)
-    L += ["whitelist_filters: []", "user_rules:" + ("" if rules else " []")] + [f"  - {_agh_q(r)}" for r in rules]
-    L += ["dhcp:", "  enabled: false",
-          "log:", "  enabled: true", '  file: ""', f"  max_backups: {AGH_LOG_BACKUPS}", f"  max_size: {AGH_LOG_MAX_MB}", "  max_age: 3",
-          "  compress: false", "  local_time: false", "  verbose: false",
-          "schema_version: 34", ""]  # 34：v0.107.x 起都认，新版会自动迁移
-    return "\\n".join(L)
-
-
-def agh_write_config(d):
-    os.makedirs(AGH_DIR, exist_ok=True)
-    tmp = AGH_CONF + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(agh_config_text(d))
-    os.replace(tmp, AGH_CONF)
-
-
-# ---------------------------------------------------------------- 管理接口（127.0.0.1）
-def agh_api(path, body=None, timeout=5, method=None):
-    req = urllib.request.Request(f"http://127.0.0.1:{AGH_WEB_PORT}/control/{path}",
-                                 data=None if body is None else json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json", "User-Agent": UA},
-                                 method=method or ("GET" if body is None else "POST"))
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(req, timeout=timeout) as r:
-        raw = r.read(4 << 20)
-    try:
-        return json.loads(raw or b"{}")
-    except ValueError:
-        return {}
-
-
-AGH_LOCKED = {"upstream_dns": [AGH_UPSTREAM], "bootstrap_dns": [AGH_UPSTREAM], "fallback_dns": [], "upstream_dns_file": "",
-          "cache_enabled": False, "ratelimit": 0}
-
-
-def agh_enforce():
-    """把上游锁回核心 DNS（用户在 AdGuard Home 里改了上游、限速或缓存时改回来）；返回改了哪些"""
-    info = agh_api("dns_info")
-    # 没有 upstream_dns_file、fallback_dns 为 null 都等于锁定值（与 sbp 线 Go Enforce 一致）：以前把 null 当成被改动，
-    # 每 5 分钟 POST 一次 dns_config，AdGuard Home 每次都重启 DNS 模块
-    bad = {k: v for k, v in AGH_LOCKED.items() if info.get(k) != v
-           and not (k == "upstream_dns_file" and not info.get(k)) and not (k == "fallback_dns" and info.get(k) is None)}
-    if bad:
-        agh_api("dns_config", bad)
-        log_err("AdGuard Home", f"上游设置被改动，已改回核心 DNS：{', '.join(bad)}")
-    AGH_STATE["enforced"] = time.time()
-    return list(bad)
-
-
-def agh_managed_rules():
-    """面板管理的放行规则：内置视频白名单 + AGH_APP_ALLOW（首次生成配置时写进 user_rules）"""
-    return agh_rule_lines({})
-
-
-def agh_sync_rules():
-    """把以后新增的面板管理放行规则补进已装好的 AdGuard Home（配置只在首次生成，老装机拿不到新加的规则）。
-    只追加，不动用户自己的规则与顺序；补过的记在 AdGuard Home 目录的 panel_rules.json（不写 data.json：不产生配置快照），
-    用户在 AdGuard Home 里删掉的不再补回。还没有这个文件的老装机：首次生成配置时已写进去的（内置视频白名单）算已补过，只补 AGH_APP_ALLOW。
-    返回补了哪些"""
-    st = agh_api("filtering/status")
-    cur = st.get("user_rules") if isinstance(st.get("user_rules"), list) else []
-    have = {x.strip() for x in cur if isinstance(x, str)}
-    managed = agh_managed_rules()
-    try:
-        with open(AGH_SYNCED, encoding="utf-8") as f:
-            raw = json.load(f)
-        synced = {x for x in raw if isinstance(x, str)} if isinstance(raw, list) else set()
-    except OSError:
-        synced = {r for r in managed if r not in AGH_APP_ALLOW}
-    except (ValueError, TypeError):
-        synced = set()
-    add = [r for r in managed if r not in have and r not in synced]
-    if add:
-        agh_api("filtering/set_rules", {"rules": list(cur) + add}, timeout=10)
-        log_err("AdGuard Home", "已补上面板内置放行规则：" + " ".join(add))
-    if add or synced != set(managed):
-        tmp = AGH_SYNCED + ".tmp"
-        try:
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(managed, f, ensure_ascii=False)
-            os.replace(tmp, AGH_SYNCED)
-        except OSError:
-            pass
-    return add
-
-
-AGH_DASH_TTL = 30  # 概览「域名过滤」读 AdGuard Home 统计的缓存秒数（顶栏每 15 秒、概览每次刷新都会读）
-AGH_DASH_TOP = 10
-_BLK = {"t": 0.0, "v": None}
-_BLK_LOCK = threading.Lock()
-
-
-def _n(v):
-    try:
-        return max(0, int(v or 0))
-    except (TypeError, ValueError):
-        return 0
-
-
-def agh_dash_parse(s):
-    """/control/stats → 概览用的拦截统计：
-    blocked = 过滤规则拦截 + 安全浏览 + 家长控制（后两项没开时 AdGuard Home 记 0，等于只算过滤规则）；
-    hours = 按小时的拦截数（旧→新，最多 24 个；统计周期不是按小时时为 None）；top = [[域名, 次数], …]；
-    span_h = 统计覆盖的小时数（面板写的配置是 24 小时；用户在后台改成按天统计时按天数 × 24）"""
-    if not isinstance(s, dict):
-        return None
-    keys = ("blocked_filtering", "replaced_safebrowsing", "replaced_parental")
-    blocked = _n(s.get("num_blocked_filtering")) + _n(s.get("num_replaced_safebrowsing")) + _n(s.get("num_replaced_parental"))
-    unit = s.get("time_units") or "hours"
-    series = [x if isinstance(x, list) else [] for x in (s.get(k) for k in keys)]
-    ln = max((len(x) for x in series), default=0)
-    per = [sum(_n(x[i - (ln - len(x))]) for x in series if i - (ln - len(x)) >= 0) for i in range(ln)]
-    hours, span_h = None, 24
-    if unit == "hours":
-        if len(per) > 24:  # 统计周期长于 24 小时但仍按小时给：只取最近 24 小时，数字和曲线同一口径
-            per = per[-24:]
-            blocked = sum(per)
-        hours = per
-    elif unit == "days":
-        span_h = max(1, ln) * 24
-    top = []
-    for x in s.get("top_blocked_domains") or []:
-        if isinstance(x, dict):
-            for k, v in x.items():
-                if isinstance(k, str) and k:
-                    top.append([k, _n(v)])
-        if len(top) >= AGH_DASH_TOP:
-            break
-    return {"blocked": blocked, "queries": _n(s.get("num_dns_queries")), "filtering": _n(s.get("num_blocked_filtering")),
-            "hours": hours, "top": top[:AGH_DASH_TOP], "span_h": span_h}
-
-
-def agh_blocked(d=None):
-    """AdGuard Home 在服务时它的拦截统计（agh_dash_parse 的结果，含 blocked / queries / hours / top）；否则 None。
-    顶栏和概览的「今日拦截广告」、概览「域名过滤」的已拦截与排行在 AdGuard Home 接管后改显示它。
-    30 秒缓存（读失败也缓存，AdGuard Home 卡住时不让每次请求都等 2 秒）；另一个请求正在读时不等，直接用上一次的结果"""
-    if not agh_serving(d):
-        return None
-    if time.time() - _BLK["t"] < AGH_DASH_TTL:
-        return _BLK["v"]
-    if not _BLK_LOCK.acquire(blocking=False):
-        return _BLK["v"]
-    try:
-        try:
-            v = agh_dash_parse(agh_api("stats", timeout=2))
-        except Exception:
-            v = None
-        _BLK.update(t=time.time(), v=v)
-        return v
-    finally:
-        _BLK_LOCK.release()
-
-
-def agh_stats():
-    out = {}
-    try:
-        st = agh_api("status", timeout=3)
-        out["version"] = st.get("version") or ""
-        out["protection"] = bool(st.get("protection_enabled"))
-        s = agh_api("stats", timeout=3)
-        q, b = int(s.get("num_dns_queries") or 0), int(s.get("num_blocked_filtering") or 0)
-        out.update(queries=q, blocked=b, ratio=round(b * 100 / q, 1) if q else 0.0,
-                   avg_ms=round(float(s.get("avg_processing_time") or 0) * 1000, 1),
-                   top_blocked=[{"name": k, "n": v} for x in (s.get("top_blocked_domains") or [])[:5] for k, v in x.items()],
-                   top_clients=[{"name": k, "n": v} for x in (s.get("top_clients") or [])[:5] for k, v in x.items()])
-        f = agh_api("filtering/status", timeout=3)
-        fl = f.get("filters") or []
-        out["filters"] = len([x for x in fl if x.get("enabled")])
-        out["rules"] = sum(int(x.get("rules_count") or 0) for x in fl if x.get("enabled"))
-    except Exception as e:
-        out["error"] = str(e)[:120]
-    return out
-
-
-# ---------------------------------------------------------------- 重定向与看护
-def agh_redirect_port():
-    """tproxy.sh 当前把 53 重定向到哪个端口（0 = 没挂规则）"""
-    code, out = sh("nft list table inet mihomo_panel 2>/dev/null", 5)
-    m = re.search(r"dport 53 redirect to :(\\d+)", out or "") if code == 0 else None
-    return int(m.group(1)) if m else 0
-
-
-def agh_sync_redirect(d=None):
-    """53 的重定向端口跟 AdGuard Home 的状态走：它在服务 → 5335，否则 1053。不一致时按当前设置重新加载规则"""
-    d = d or load()
-    if d.get("proxy_mode") == "off":
-        return False
-    cur = agh_redirect_port()
-    if not cur or cur == agh_dns_port(d):
-        return False
-    from .webapi_base import tp_apply
-    tp_apply(fresh=True)
-    return True
-
-
-def agh_bound_running_log():
-    """已在运行的老装机：配置里的日志轮转还是 100 MB × 不限个数，且日志已超过 4 MB 时，改好配置后重启它一次
-    （它运行时会用内存里的旧值把配置写回，只能停了再改）。改过之后日志由它自己按 1 MB 轮转，不会再触发。返回是否重启"""
-    try:
-        if os.path.getsize(AGH_LOG) <= 4 * 2**20:
-            return False
-    except OSError:
-        return False
-    if not agh_bound_log_conf(dry=True):  # 已限好（或配置里没有 log: 段）：不为它重启
-        return False
-    agh_stop()
-    agh_bound_log_conf()
-    agh_start()
-    for _ in range(40):
-        if agh_port_listening(AGH_DNS_PORT):
-            break
-        time.sleep(0.25)
-    log_err("AdGuard Home", f"运行日志超过 4 MB，已改为按 {AGH_LOG_MAX_MB} MB 轮转、保留 {AGH_LOG_BACKUPS} 份并重启")
-    return True
-
-
-def agh_tick():
-    """看门狗每轮调用（30 秒）：启用时拉起 / 重启、锁定上游、同步重定向；关闭时停掉"""
-    if AGH_STATE["busy"]:
-        return
-    agh_clean_leftovers()
-    d = load()
-    if not agh_enabled(d):
-        if agh_running():
-            agh_stop()
-        agh_sync_redirect(d)
-        return
-    if not os.path.isfile(AGH_BIN):
-        agh_sync_redirect(d)
-        return
-    if not agh_running():
-        if time.time() >= AGH_STATE["next_start"]:
-            AGH_STATE["fails"] += 1
-            AGH_STATE["next_start"] = time.time() + min(600, 30 * AGH_STATE["fails"])  # 连续起不来逐步拉长间隔
-            AGH_STATE["last_err"] = "\\n".join(agh_log_tail(5))
-            agh_start()
-            time.sleep(3)
-    elif agh_port_listening(AGH_DNS_PORT):
-        AGH_STATE["fails"] = 0
-        if time.time() - AGH_STATE["enforced"] > 300:
-            try:
-                agh_enforce()
-            except Exception as e:
-                log_err("AdGuard Home 锁定上游", e)
-            try:
-                agh_sync_rules()
-            except Exception as e:
-                log_err("AdGuard Home 补放行规则", e)
-            try:
-                agh_bound_querylog()
-            except Exception as e:
-                log_err("AdGuard Home 查询记录上限", e)
-            agh_bound_running_log()
-        try:  # 面板过滤列表 → AdGuard Home（有变化才在后台同步）
-            from .aghlists import lf_tick as lists_tick
-            lists_tick()
-        except Exception as e:
-            log_err("AdGuard Home 列表同步", e)
-    # 在服务（含本轮刚拉起的）：交给快速探测盯着，崩溃时立即回落 1053
-    AGH_WATCH["pid"] = _agh_pid() if agh_serving(d) else 0
-    agh_sync_redirect(d)
-
-
-# ---------------------------------------------------------------- 开关与安装
-def agh_unpark_lists(d):
-    """v9.2.47–v9.2.60 开 AdGuard Home 时停用了面板过滤列表（开关记在 agh.lists_was）。v9.2.61 起不再停用：面板列表就是
-    AdGuard Home 里由面板托管的列表（aghlists 同步，第一次同步时按 AdGuard Home 里的开关恢复并删掉 lists_was）。
-    还没同步过就关掉 AdGuard Home 时，按记下的开关恢复"""
-    a = agh_cfg(d)
-    was = a.pop("lists_was", None)
-    if not isinstance(was, dict):
-        return
-    for x in (d.get("adblock") or {}).get("lists") or []:
-        if isinstance(x, dict) and str(x.get("id")) in was:
-            x["enabled"] = bool(was[str(x["id"])])
-    d["agh"] = a
-
-
-def agh_dash_reset():
-    """切换 AdGuard Home 开关时清掉概览统计的缓存：再次开启时不先显示上一次开着时（最多 30 秒前）的旧数"""
-    _BLK.update(t=0.0, v=None)
-
-
-def agh_set_enabled(on):
-    """开：记下面板广告拦截的原状态并关掉它；关：恢复。返回修改前的 data（给 reload_core 回滚）。
-    v9.3.1：关时没有记录（恢复备份 / 快照得到的「两边都开」等）按面板拦截当前的开关，不再一律关掉；
-    过滤列表、开关、生效范围两种模式共用同一份（data.json adblock.lists），切换时不改动"""
-    def fn(d):
-        a = agh_cfg(d)
-        ab = d.setdefault("adblock", {})
-        if on and not a.get("enabled"):
-            a["ab_was"] = bool(ab.get("enabled"))
-            ab["enabled"] = False
-        elif not on and a.get("enabled"):
-            ab["enabled"] = bool(a.pop("ab_was", ab.get("enabled", False)))
-        if not on:
-            a.pop("ab_was", None)
-        a["enabled"] = bool(on)
-        d["agh"] = a
-        if not on:
-            agh_unpark_lists(d)
-    agh_dash_reset()
-    return update(fn)
-
-
-def _agh_job(stage, msg=None, ok=None):
-    AGH_STATE.update(stage=stage, t=time.time())
-    if msg is not None:
-        AGH_STATE["msg"] = msg
-    if ok is not None:
-        AGH_STATE.update(ok=ok, busy=False)
-
-
-def agh_fetch(gh):
-    """下载最新正式版到临时目录并校验能运行；返回 (程序临时路径, 版本)"""
-    import tarfile  # 只有安装时才用：不拖慢面板启动
-    from .core_update import HashReader, gh_atom_tags, open_url, release_digest
-    arch = agh_arch()
-    if not arch:
-        raise ValueError(f"AdGuard Home 没有当前 CPU 架构（{os.uname().machine}）的版本")
-    os.makedirs(AGH_DIR, exist_ok=True)
-    free = shutil.disk_usage(AGH_DIR).free
-    if free < 60 * 2**20:
-        raise ValueError(f"{AGH_DIR} 剩余空间不足（{free // 2**20} MB，至少需要 60 MB）")
-    tag = next((t for t in gh_atom_tags(AGH_REPO) if AGH_STABLE_TAG.fullmatch(t)), "")
-    if not tag:
-        raise IOError("没找到 AdGuard Home 的正式版")
-    name = f"AdGuardHome_linux_{arch}.tar.gz"
-    digest = release_digest(AGH_REPO, tag, name)
-    if not digest:
-        gh = ""  # 拿不到校验值：不走加速镜像
-    _agh_job("下载", f"下载 AdGuard Home {tag}（{name}）")
-    tgz = AGH_DL
-    try:
-        with open_url(f"{AGH_REPO}/download/{tag}/{name}", gh, timeout=30) as r, open(tgz, "wb") as f:
-            hr = HashReader(r, None, int(r.headers.get("Content-Length") or 0))
-            n = 0
-            while True:
-                chunk = hr.read(1 << 16)
-                if not chunk:
-                    break
-                n += len(chunk)
-                if n > 100 * 2**20:
-                    raise ValueError("下载的文件异常过大，已中止")
-                f.write(chunk)
-        if digest and hr.h.hexdigest() != digest:
-            raise ValueError("SHA256 与 GitHub 不一致（可能被加速镜像篡改），未安装")
-        _agh_job("解压", "校验通过，正在解压" if digest else "未能获取校验值（已改为直连 / 代理下载），正在解压")
-        tmp = AGH_BIN + ".new"
-        with tarfile.open(tgz) as t:
-            m = next((x for x in t.getmembers() if x.isfile() and x.name.rstrip("/").endswith("AdGuardHome/AdGuardHome")), None)
-            if not m or m.size > 200 * 2**20:
-                raise ValueError("压缩包里没有 AdGuardHome 程序")
-            src = t.extractfile(m)
-            try:
-                with open(tmp, "wb") as f:
-                    shutil.copyfileobj(src, f)
-            except Exception:
-                if os.path.exists(tmp):  # 解压到一半（磁盘满等）：不留下半截 AdGuardHome.new（与 Go 一致）
-                    os.remove(tmp)
-                raise
-        os.chmod(tmp, 0o755)
-        ver = agh_bin_version(tmp)
-        if not ver:
-            os.remove(tmp)
-            raise ValueError("新下载的 AdGuard Home 无法运行（架构不匹配或文件损坏）")
-        return tmp, ver
-    finally:
-        try:
-            os.remove(tgz)
-        except OSError:
-            pass
-
-
-def agh_install_job(gh):
-    tmp = ""
-    try:
-        tmp, ver = agh_fetch(gh)
-        was = agh_running()
-        if was:
-            _agh_job("替换", "停止旧版本")
-            agh_stop()
-        try:
-            os.replace(tmp, AGH_BIN)
-        except OSError:
-            if os.path.exists(tmp):  # 替换失败：不留下 AdGuardHome.new（与 Go 一致）
-                os.remove(tmp)
-            raise
-        if not os.path.isfile(AGH_CONF):
-            agh_write_config(load())
-        if agh_enabled():
-            _agh_job("启动", "启动 AdGuard Home")
-            AGH_STATE.update(fails=0, next_start=0)
-            agh_start()
-            for _ in range(40):
-                if agh_port_listening(AGH_DNS_PORT):
-                    break
-                time.sleep(0.25)
-            agh_sync_redirect()
-        _agh_job("完成", f"AdGuard Home {ver} 已安装" + ("并在运行" if agh_running() else ""), ok=True)
-    except Exception as e:
-        log_err("AdGuard Home 安装", e)
-        _agh_job("失败", f"安装失败：{e}", ok=False)
-        if tmp:  # 下载好但没换上（停旧版 / 替换出错）：不留约 30 MB 的 AdGuardHome.new
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
-
-
-def agh_install_start(gh):
-    if AGH_STATE["busy"]:
-        return False
-    AGH_STATE.update(busy=True, ok=None, stage="准备", msg="", t=time.time())
-    threading.Thread(target=agh_install_job, args=(gh,), daemon=True).start()
-    return True
-
-
-def agh_status():
-    d = load()
-    on = agh_enabled(d)
-    inst = os.path.isfile(AGH_BIN)
-    run = agh_running()
-    out = {"enabled": on, "installed": inst, "running": run, "serving": agh_serving(d), "arch": agh_arch() or os.uname().machine,
-           "version": agh_bin_version() if inst else "", "dns_port": AGH_DNS_PORT, "upstream": AGH_UPSTREAM, "redirect": agh_redirect_port(),
-           "proxy_mode": d.get("proxy_mode") or "", "busy": AGH_STATE["busy"], "stage": AGH_STATE["stage"], "msg": AGH_STATE["msg"],
-           "ok": AGH_STATE["ok"], "fails": AGH_STATE["fails"], "ab_was": bool(agh_cfg(d).get("ab_was"))}
-    if run:
-        out["stats"] = agh_stats()
-    if on:
-        try:
-            from .aghlists import lf_status as lists_status
-            out["lists"] = lists_status()
-        except Exception as e:
-            out["lists"] = {"err": str(e)[:120]}
-    elif on and inst:
-        out["log"] = agh_log_tail(8)
-    return out
-
-
-def agh_fix_test(raw):
-    """AdGuard Home「测试上游」用 A 查询保留域名 test.，要求返回空答案；核心开着 Fake-IP，任何域名都给一个 198.18.x.x，
-    它就报「wrong response / 通过语法检查但测试失败」。这只说明核心在用 Fake-IP，连接是通的：把核心 DNS 的这一条改成 OK。
-    其他上游、其他错误（连不上、超时）原样返回"""
-    try:
-        obj = json.loads(raw)
-    except Exception:
-        return raw
-    if not isinstance(obj, dict):
-        return raw
-    hit = False
-    for k, v in obj.items():
-        if AGH_UPSTREAM in k and isinstance(v, str) and "wrong response" in v:
-            obj[k], hit = "OK", True
-    return json.dumps(obj).encode() if hit else raw
-'''
-_SRC['shunt.aghlists'] = '''"""内置 AdGuard Home 的过滤列表同步（v9.2.61）：面板「广告拦截 → 过滤列表」就是 AdGuard Home 里由面板托管的那一组列表。
-
-以前开 AdGuard Home 时只在第一次生成配置时把列表 URL 原样搬过去，之后面板里的增删、开关不再同步；「生效范围」（只拦国内直连 /
-只拦国外代理）被丢掉；Clash 格式（DOMAIN-SUFFIX,x）的列表 AdGuard Home 不认，规则数照样显示几万、一条都不命中。现在：
-- 每个面板列表在 AdGuard Home 里对应一个过滤器：
-  · 范围为「全部」、格式是 AdGuard Home 原生认的（AdGuard / ABP、hosts、纯域名）：直接用列表 URL，由 AdGuard Home 自己下载
-  · 范围是「国内直连」/「国外代理」，或是 Clash 格式：面板用自己的解析器转换，写成本地文件 <AGH_DIR>/panel-filters/<id>.txt
-    （||域名^ 含子域、|域名^ 仅该域名），AdGuard Home 以本地文件过滤器加载（safe_fs_patterns 里声明这个目录）
-- 范围按 geosite:cn 计算，与核心规则层 AND((RULE-SET,ad-x),(GEOSITE,cn)) / (NOT,((GEOSITE,cn))) 逐个域名的结果一致（按后缀匹配）：
-  · 国内直连（交集）：||D^ 中 D 本身或上级在 geosite:cn → 原样；否则只保留 D 之下属于 geosite:cn 的域名
-  · 国外代理（差集）：D 本身或上级在 geosite:cn → 去掉；D 之下有 geosite:cn 域名 → ||D^$denyallow=那些域名（AdGuard Home 原生语法，
-    被排除的域名连同子域都不拦）；|D^ 按 D 是否属于 geosite:cn 取舍
-  geosite:cn 优先读当前核心用的那份（sing-box：geosite-cn.srs 反编译；mihomo / Smart：GeoSite.dat 里的 CN），都没有时下载
-  MetaCubeX meta-rules-dat 的文本版（与两者同源），缓存 7 天
-- 开关同步：面板改了（与上次同步的不同）→ 推到 AdGuard Home；AdGuard Home 后台改了托管过滤器的开关 → 拉回面板（两边同时改，以面板为准）。
-  在 AdGuard Home 后台删掉托管的过滤器 = 在面板里停用它（面板里再打开时重新加上）。
-  用户在 AdGuard Home 后台自己加的过滤器（URL 不是面板列表的）、自定义规则、白名单过滤器一概不动
-- 何时重建：面板保存广告拦截设置、列表下载完成、开关 / 范围变化、列表文件或 geosite 文件变化（看护每 30 秒比较一次签名，只看文件时间与大小）。
-  本地文件内容变了时调用 AdGuard Home 的 filtering/refresh 重新读取，不重启它。
-  只有老装机配置里没有声明本地文件目录时，第一次需要停一下 AdGuard Home 写入 safe_fs_patterns 再启动（它运行时会用内存里的旧值把配置写回）
-"""
-import hashlib, json, os, re, threading, time
-
-from .errlog import log_err
-from .base import AB_DIR, CONF_DIR, PANEL_DIR
-from .data import load, update
-from . import aghome
-
-LF_DIR = os.path.join(aghome.AGH_DIR, "panel-filters")
-LF_STATE = os.path.join(aghome.AGH_DIR, "panel_filters.json")
-LF_PATTERN = os.path.join(LF_DIR, "*.txt")
-GS_URL = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.list"
-GS_CACHE = os.path.join(PANEL_DIR, "geosite-cn.list")
-GS_MAX_AGE = 7 * 86400
-DENYALLOW_MAX = 300  # 国外代理范围：一条 ||D^ 之下属于 geosite:cn 的域名超过这么多时整条跳过（记为无法转换）
-SCOPE_LABEL = {"all": "全部", "cn": "只拦国内直连", "proxy": "只拦国外代理"}
-CLASH_URL = re.compile(r"(\\.list|\\.ya?ml)(\\?.*)?$|/clash/", re.I)
-_SYNC_LOCK = threading.Lock()
-LF_STATE_MEM = {"running": False, "gs_fail": 0.0, "last": 0.0}
-
-
-# ---------------------------------------------------------------- 列表方式
-def list_fmt(l, meta):
-    """列表格式：下载时记下的 meta.fmt（clash / native）；还没按新版下载过时按地址猜（.list / .yaml / 路径含 /Clash/）"""
-    f = (meta.get(l.get("id")) or {}).get("fmt")
-    if f in ("clash", "native"):
-        return f
-    return "clash" if CLASH_URL.search(str(l.get("url") or "")) else "native"
-
-
-def list_mode(l, meta):
-    """file：面板转换成本地文件；url：AdGuard Home 直接订阅原地址"""
-    if (l.get("scope") or "all") in ("cn", "proxy") or list_fmt(l, meta) == "clash":
-        return "file"
-    return "url"
-
-
-def lf_path(lid):
-    return os.path.join(LF_DIR, f"{lid}.txt")
-
-
-def agh_url(l, meta):
-    return lf_path(l["id"]) if list_mode(l, meta) == "file" else str(l["url"]).strip()
-
-
-def lf_download_ids(d, meta=None):
-    """AdGuard Home 开着时需要面板自己下载的列表：本地转换方式的已启用列表，以及还不知道格式的已启用列表（下载一次才能确定）。
-    原生格式、范围为全部的列表由 AdGuard Home 自己下载，面板不重复下载"""
-    meta = meta if meta is not None else _meta()
-    out = []
-    for l in (d.get("adblock") or {}).get("lists") or []:
-        if not isinstance(l, dict) or not l.get("id") or not l.get("enabled", True):
-            continue
-        if list_mode(l, meta) == "file" or (meta.get(l["id"]) or {}).get("fmt") not in ("clash", "native"):
-            out.append(l["id"])
-    return out
-
-
-def lf_missing_ids(d, meta=None):
-    """需要面板下载、但还从没下载成功的（没有转换好的文件，或不知道格式）"""
-    meta = meta if meta is not None else _meta()
-    return [i for i in lf_download_ids(d, meta)
-            if not os.path.isfile(os.path.join(AB_DIR, i + ".txt")) or (meta.get(i) or {}).get("fmt") not in ("clash", "native")]
-
-
-def _meta():
-    from .adblock import ab_meta
-    m = ab_meta()
-    return m if isinstance(m, dict) else {}
-
-
-# ---------------------------------------------------------------- geosite:cn
-def _varint(b, i):
-    r = s = 0
-    while True:
-        c = b[i]
-        i += 1
-        r |= (c & 0x7F) << s
-        s += 7
-        if c < 0x80:
-            return r, i
-
-
-def _pb_fields(b, i, end):
-    """protobuf 字段：(编号, 线型, 值 / (起, 止))"""
-    while i < end:
-        k, i = _varint(b, i)
-        f, t = k >> 3, k & 7
-        if t == 0:
-            v, i = _varint(b, i)
-            yield f, t, v
-        elif t == 2:
-            n, i = _varint(b, i)
-            yield f, t, (i, i + n)
-            i += n
-        elif t == 5:
-            i += 4
-        elif t == 1:
-            i += 8
-        else:
-            raise ValueError("geosite.dat 格式不对")
-
-
-def gs_from_dat(path, code="CN"):
-    """v2ray / mihomo GeoSite.dat（GeoSiteList{GeoSite{country_code=1, domain=2{type=1, value=2}}}）里的一个分类：
-    type 0 关键字 / 1 正则 / 2 域名（含子域）/ 3 完整域名。返回 dict 或 None"""
-    with open(path, "rb") as f:
-        b = f.read()
-    for fno, t, v in _pb_fields(b, 0, len(b)):
-        if fno != 1 or t != 2:
-            continue
-        s, e = v
-        cc, doms = None, []
-        for f2, t2, v2 in _pb_fields(b, s, e):
-            if f2 == 1 and t2 == 2:
-                cc = b[v2[0]:v2[1]].decode("utf-8", "replace")
-                if cc.upper() != code:
-                    break
-            elif f2 == 2 and t2 == 2:
-                doms.append(v2)
-        if not cc or cc.upper() != code:
-            continue
-        out = _gs_empty()
-        for ds, de in doms:
-            typ, val = 0, ""
-            for f3, t3, v3 in _pb_fields(b, ds, de):
-                if f3 == 1 and t3 == 0:
-                    typ = v3
-                elif f3 == 2 and t3 == 2:
-                    val = b[v3[0]:v3[1]].decode("utf-8", "replace").strip().lower()
-            key = {0: "kw", 1: "rx", 2: "suffix", 3: "exact"}.get(typ)
-            if val and key:
-                out[key].add(val)
-        return out
-    return None
-
-
-def _gs_empty():
-    return {"suffix": set(), "exact": set(), "kw": set(), "rx": set(), "src": ""}
-
-
-def gs_from_srs(path):
-    """sing-box 规则集 geosite-cn.srs：用本机 sing-box 反编译成 JSON（domain / domain_suffix / domain_keyword / domain_regex）"""
-    import shlex
-    from .sb_common import SB_BIN
-    from .sysopt import sh
-    if not (os.path.isfile(SB_BIN) and os.path.isfile(path)):
-        return None
-    tmp = os.path.join(aghome.AGH_DIR, f".geosite-cn.{os.getpid()}.json")
-    try:
-        code, _ = sh(f"{shlex.quote(SB_BIN)} rule-set decompile {shlex.quote(path)} -o {shlex.quote(tmp)}", timeout=60)
-        if code != 0:
-            return None
-        with open(tmp, encoding="utf-8") as f:
-            rules = json.load(f).get("rules") or []
-    except (OSError, ValueError, AttributeError):
-        return None
-    finally:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-    out = _gs_empty()
-    for r in rules:
-        if not isinstance(r, dict):
-            continue
-        for k, key in (("domain", "exact"), ("domain_suffix", "suffix"), ("domain_keyword", "kw"), ("domain_regex", "rx")):
-            for x in r.get(k) or []:
-                x = str(x).strip().lower()
-                if key == "suffix":
-                    x = x.lstrip(".")  # 「.a.com」只含子域：按含 a.com 本身处理（geosite 里没有这种写法）
-                if x:
-                    out[key].add(x)
-    return out if any(out[k] for k in ("suffix", "exact")) else None
-
-
-def gs_from_text(text):
-    """meta-rules-dat 的文本版 cn.list：+.a.com 含子域、a.com 完整域名；也认 DOMAIN-SUFFIX / DOMAIN / DOMAIN-KEYWORD 写法"""
-    out = _gs_empty()
-    for line in str(text or "").splitlines():
-        s = line.strip().lower()
-        if not s or s[0] in "#!":
-            continue
-        if s.startswith(("domain-suffix,", "domain,", "domain-keyword,", "domain-regex,")):
-            k, _, v = s.partition(",")
-            v = v.split(",")[0].strip()
-            out[{"domain-suffix": "suffix", "domain": "exact", "domain-keyword": "kw", "domain-regex": "rx"}[k]].add(v)
-        elif s.startswith("+."):
-            out["suffix"].add(s[2:])
-        elif s.startswith("."):
-            out["suffix"].add(s[1:])
-        else:
-            out["exact"].add(s)
-    return out if len(out["suffix"]) + len(out["exact"]) > 1000 else None
-
-
-def gs_sources(d):
-    """按当前核心排的 geosite:cn 来源 [(kind, path)]：先用核心自己在用的那份，结果才与规则层的 GEOSITE,cn 一致"""
-    from .sb_common import SB_RULE_DIR, active_core
-    srs = ("srs", os.path.join(SB_RULE_DIR, "geosite-cn.srs"))
-    dats = [("dat", os.path.join(CONF_DIR, n)) for n in ("GeoSite.dat", "geosite.dat")]
-    order = [srs] + dats if active_core(d) == "singbox" else dats + [srs]
-    return order + [("text", GS_CACHE)]
-
-
-def gs_stamp(d):
-    """当前会用到的 geosite 来源文件的路径 + 修改时间 + 大小（签名用，变了就重建限定范围的列表）"""
-    for kind, p in gs_sources(d):
-        try:
-            st = os.stat(p)
-        except OSError:
-            continue
-        return f"{kind}:{p}:{int(st.st_mtime)}:{st.st_size}"
-    return ""
-
-
-def geosite_cn(d, net=True):
-    """读取 geosite:cn；返回 dict（suffix / exact / kw / rx 集合与 src 说明）或 None"""
-    for kind, p in gs_sources(d):
-        if not os.path.isfile(p):
-            continue
-        try:
-            if kind == "srs":
-                g = gs_from_srs(p)
-            elif kind == "dat":
-                g = gs_from_dat(p)
-            else:
-                if time.time() - os.path.getmtime(p) > GS_MAX_AGE and net:
-                    continue  # 文本缓存过期：先试下载，下载失败再回来用旧的
-                with open(p, encoding="utf-8") as f:
-                    g = gs_from_text(f.read())
-        except Exception as e:
-            log_err(f"读取 geosite:cn（{p}）", e)
-            g = None
-        if g:
-            g["src"] = {"srs": "sing-box geosite-cn.srs", "dat": "mihomo GeoSite.dat", "text": "meta-rules-dat cn.list（缓存）"}[kind]
-            return g
-    if net:
-        try:
-            from .adblock import download
-            text = download(GS_URL, timeout=60)
-            g = gs_from_text(text)
-            if g:
-                tmp = GS_CACHE + ".tmp"
-                with open(tmp, "w", encoding="utf-8") as f:
-                    f.write(text)
-                os.replace(tmp, GS_CACHE)
-                g["src"] = "meta-rules-dat cn.list（下载）"
-                return g
-        except Exception as e:
-            log_err("下载 geosite:cn 文本版", e)
-        if os.path.isfile(GS_CACHE):  # 下载失败：用过期的缓存
-            try:
-                with open(GS_CACHE, encoding="utf-8") as f:
-                    g = gs_from_text(f.read())
-                if g:
-                    g["src"] = "meta-rules-dat cn.list（过期缓存）"
-                    return g
-            except OSError:
-                pass
-    return None
-
-
-# ---------------------------------------------------------------- 转换
-def _parents(dom, include_self=True):
-    parts = dom.split(".")
-    for i in range(0 if include_self else 1, len(parts)):
-        yield ".".join(parts[i:])
-
-
-class CnIndex:
-    """geosite:cn 的查询：域名是否属于它（后缀匹配，与核心 GEOSITE 一致），以及某个域名之下有哪些 geosite:cn 条目"""
-
-    def __init__(self, g, wanted=()):
-        self.suffix, self.exact = g["suffix"], g["exact"]
-        self.kw = sorted(g.get("kw") or ())
-        rxs = []
-        for x in g.get("rx") or ():
-            try:
-                rxs.append(re.compile(x))
-            except re.error:
-                pass
-        self.rx = rxs
-        self.under = {}  # 列表里的域名 → 它之下（不含自身）的 geosite:cn 后缀 / 完整条目
-        want = set(wanted)
-        if want:
-            for kind, src in (("s", self.suffix), ("e", self.exact)):
-                for s in src:
-                    for a in _parents(s, False):
-                        if a in want:
-                            self.under.setdefault(a, ([], []))[0 if kind == "s" else 1].append(s)
-
-    def covered(self, dom):
-        """dom 及其全部子域都属于 geosite:cn：自身或上级是后缀条目、或含有关键字（子域也含）"""
-        return any(p in self.suffix for p in _parents(dom)) or any(k in dom for k in self.kw)
-
-    def has(self, dom):
-        """dom 本身属于 geosite:cn"""
-        return self.covered(dom) or dom in self.exact or any(r.search(dom) for r in self.rx)
-
-    def below(self, dom):
-        s, e = self.under.get(dom, ([], []))
-        return s, e
-
-
-def _read(path):
-    suf, ex = set(), set()
-    try:
-        with open(path, encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if line.startswith("+."):
-                    suf.add(line[2:])
-                elif line:
-                    ex.add(line)
-    except OSError:
-        pass
-    return suf, ex
-
-
-def _top(doms):
-    """去掉已被集合里上级域名覆盖的（denyallow 只需写最上层）"""
-    st = set(doms)
-    return sorted(x for x in st if not any(p in st for p in _parents(x, False)))
-
-
-def _with_mods(rule, mods):
-    """规则后面接上修饰符；两边都有 $denyallow 时合并成一个（AdGuard Home 一条规则只认一个 denyallow）"""
-    if not mods:
-        return rule
-    base, _, have = rule.partition("$")
-    items = [x for x in have.split(",") if x] + [x.strip() for x in mods.split(",") if x.strip()]
-    deny, rest = [], []
-    for x in items:
-        if x.lower().startswith("denyallow="):
-            deny += [y for y in x.split("=", 1)[1].split("|") if y]
-        else:
-            rest.append(x)
-    if deny:
-        rest.append("denyallow=" + "|".join(dict.fromkeys(deny)))
-    return base + "$" + ",".join(dict.fromkeys(rest))
-
-
-def _scoped(pipes, x, scope, cn, mods=""):
-    """一条拦截规则（pipes：|| 含子域 / | 仅该域名）按范围转换。返回 (规则行, 是否因排除项太多而跳过)"""
-    if scope == "all":
-        return [_with_mods(f"{pipes}{x}^", mods)], False
-    if pipes == "|":
-        return ([_with_mods(f"|{x}^", mods)] if cn.has(x) == (scope == "cn") else []), False
-    if scope == "cn":  # 交集：只拦属于 geosite:cn 的
-        if cn.covered(x):
-            return [_with_mods(f"||{x}^", mods)], False
-        s, e = cn.below(x)
-        out = [_with_mods(f"||{y}^", mods) for y in s] + [_with_mods(f"|{y}^", mods) for y in e]
-        if x in cn.exact or any(r.search(x) for r in cn.rx):
-            out.append(_with_mods(f"|{x}^", mods))
-        return out, False
-    if cn.covered(x):  # proxy 差集：只拦不属于 geosite:cn 的
-        return [], False
-    s, e = cn.below(x)
-    self_cn = x in cn.exact or any(r.search(x) for r in cn.rx)
-    rules = _proxy_rules(x, self_cn, set(s), set(e))
-    if rules is None:
-        return [], True
-    return [_with_mods(r, mods) for r in rules], False
-
-
-def _read_lines(path):
-    try:
-        with open(path, encoding="utf-8") as f:
-            return [x.rstrip("\\r\\n") for x in f if x.strip()]
-    except OSError:
-        return []
-
-
-def extra_domains(lid):
-    """<id>.agh.txt 里要按范围判断的域名（带修饰符的 ||域名^ 与通配规则的 x.com）：geosite:cn 索引要预先算出它们之下的条目"""
-    from .adblock import ABP_RX
-    out = set()
-    for r in _read_lines(os.path.join(AB_DIR, lid + ".agh.txt")):
-        if "\\t" in r:
-            d = r.split("\\t", 1)[0]
-            if d:
-                out.add(d)
-            continue
-        m = ABP_RX.match(r)
-        if m and not m.group(1) and m.group(2) == "||":
-            out.add(m.group(3))
-    return out
-
-
-def convert_list(l, cn=None):
-    """面板已转换好的列表文件（AB_DIR/<id>.txt 等）→ AdGuard Home 规则行。返回 (lines, 规则数, 无法转换数)。
-    scope 为 cn / proxy 时 cn 必须是 CnIndex。
-    v9.3.2：$important 在限定范围的列表里也保留（AdGuard Home 认，面板规则层仍按普通处理）；<id>.agh.txt 里
-    带 $denyallow / $client / $dnstype / $dnsrewrite / $ctag 的规则按同样的范围转换后带着修饰符写进去，@@ 例外原样保留，不再跳过"""
-    from .adblock import ABP_RX
-    lid, scope = l["id"], l.get("scope") or "all"
-    bs, be = _read(os.path.join(AB_DIR, lid + ".txt"))
-    as_, ae = _read(os.path.join(AB_DIR, lid + ".allow.txt"))
-    ims, ime = _read(os.path.join(AB_DIR, lid + ".imp.txt"))
-    ias, iae = _read(os.path.join(AB_DIR, lid + ".impallow.txt"))
-    keep, skip = set(), 0
-    for pipes, xs, imp in (("||", bs, ims), ("|", be, ime)):
-        for x in xs:
-            rules, sk = _scoped(pipes, x, scope, cn, "important" if x in imp else "")
-            keep.update(rules)
-            skip += sk
-    extra_allow = []
-    for r in _read_lines(os.path.join(AB_DIR, lid + ".agh.txt")):
-        if "\\t" in r:  # 通配规则：只命中 d 的子域，按 d 判断范围（一部分在 geosite:cn 里、一部分不在时跳过）
-            d, _, rule = r.partition("\\t")
-            if not d:
-                extra_allow.append(rule)
-            elif scope == "all" or (cn.covered(d) if scope == "cn" else
-                                    not cn.covered(d) and not any(cn.below(d)) and not any(x.search(d) for x in cn.rx)):
-                keep.add(rule)
-            elif scope == "cn" and not any(cn.below(d)):
-                pass  # 整个不在 geosite:cn：本来就不在国内直连范围里
-            elif scope == "proxy" and cn.covered(d):
-                pass  # 整个在 geosite:cn：本来就不在国外代理范围里
-            else:
-                skip += 1
-            continue
-        m = ABP_RX.match(r)
-        if not m:
-            continue
-        allow, pipes, dom, mods = m.groups()
-        if allow:  # 例外与面板规则层一样不分范围（列表的 @@ 在核心里也是全局放行）
-            extra_allow.append(r)
-            continue
-        rules, sk = _scoped(pipes, dom, scope, cn, mods or "")
-        keep.update(rules)
-        skip += sk
-    out = sorted(x for x in keep if x.startswith("||")) + sorted(x for x in keep if not x.startswith("||")) if scope == "all" else sorted(keep)
-    allow = sorted(f"@@||{x}^" for x in as_) + sorted(f"@@|{x}^" for x in ae)
-    allow += sorted(f"@@||{x}^$important" for x in ias) + sorted(f"@@|{x}^$important" for x in iae)
-    allow += sorted(set(extra_allow))
-    return out + allow, len(out) + len(allow), skip
-
-
-def _proxy_rules(root, self_cn, sufs, exs):
-    """国外代理范围里一条 ||root^ 的等价写法：拦 root 及子域，但排除属于 geosite:cn 的。
-    sufs / exs：root 之下的 geosite:cn 后缀 / 完整域名条目。后缀条目连同子域整个排除（$denyallow）；
-    完整域名条目 E 只排除它本身，E 的子域另用 ||*.E^ 拦回（其下再有 cn 条目时同样递归排除）。
-    root 本身是完整域名条目时用 ||*.root^（只拦子域）。排除项太多时返回 None（整条跳过）"""
-    out = []
-    todo = [(root, self_cn, sufs, exs)]
-    while todo:
-        r, rself, ss, es = todo.pop()
-        deny = sorted(x for x in ss | es if not any(p in ss for p in _parents(x, False))
-                      and not any(p in es and p != x for p in _parents(x, False)))
-        if len(deny) > DENYALLOW_MAX or len(out) > DENYALLOW_MAX:
-            return None
-        base = f"||*.{r}^" if rself else f"||{r}^"
-        out.append(base + ("$denyallow=" + "|".join(deny) if deny else ""))
-        for e in deny:
-            if e in es and e not in ss:  # 完整域名条目：子域照拦，再排除其下的 cn 条目
-                sub_s = {y for y in ss if y.endswith("." + e)}
-                sub_e = {y for y in es if y.endswith("." + e)}
-                todo.append((e, True, sub_s, sub_e))
-    return out
-
-
-def file_text(l, lines, skipped, src, cosmetic=0):
-    head = [f"! Shunt 面板托管的过滤列表：{l.get('name') or l['id']}（{SCOPE_LABEL.get(l.get('scope') or 'all', '全部')}）",
-            f"! 来源：{l.get('url')}",
-            "! 由面板转换生成，会被自动覆盖，请在面板「广告拦截 → 过滤列表」里修改" + (f"；geosite:cn 来自 {src}" if src else "")]
-    if skipped:
-        head.append(f"! 无法转换、已跳过：{skipped} 条（正则、通配符、网址规则、AdGuard Home 不支持的修饰符，或排除项过多）")
-    if cosmetic:
-        head.append(f"! 网页元素隐藏规则 {cosmetic} 条：只对浏览器扩展有用，DNS 过滤用不到，未收录")
-    return "\\n".join(head + lines) + "\\n"
-
-
-# ---------------------------------------------------------------- AdGuard Home 配置里的本地文件目录
-def fs_pattern_ok(path=None):
-    """AdGuardHome.yaml 的 filtering.safe_fs_patterns 里有没有面板的本地文件目录（新版 AdGuard Home 只允许其中的本地文件）"""
-    try:
-        with open(path or aghome.AGH_CONF, encoding="utf-8") as f:
-            text = f.read()
-    except OSError:
-        return False
-    return LF_PATTERN in text or json.dumps(LF_PATTERN) in text
-
-
-def fs_pattern_patch(path=None):
-    """在 filtering: 段里写入 safe_fs_patterns（已有这一项就追加一条，没有就新加），其余行不动。只在它没运行时调用。返回是否改动"""
-    path = path or aghome.AGH_CONF
-    try:
-        with open(path, encoding="utf-8") as f:
-            lines = f.read().split("\\n")
-    except OSError:
-        return False
-    if any(LF_PATTERN in x for x in lines):
-        return False
-    item = f"    - {aghome._agh_q(LF_PATTERN)}"
-    fi = next((i for i, x in enumerate(lines) if x.rstrip() == "filtering:"), -1)
-    if fi < 0:
-        lines += ["filtering:", "  safe_fs_patterns:", item]
-    else:
-        end = next((i for i in range(fi + 1, len(lines)) if lines[i] and not lines[i][0].isspace()), len(lines))
-        ki = next((i for i in range(fi + 1, end) if lines[i].startswith("  safe_fs_patterns:")), -1)
-        if ki < 0:
-            lines[fi + 1:fi + 1] = ["  safe_fs_patterns:", item]
-        elif lines[ki].split(":", 1)[1].strip() in ("[]", ""):
-            lines[ki] = "  safe_fs_patterns:"
-            lines.insert(ki + 1, item)
-        else:  # 行内写法 [a, b]：改成多行
-            vals = [v.strip().strip("'\\"") for v in lines[ki].split(":", 1)[1].strip().strip("[]").split(",") if v.strip()]
-            lines[ki:ki + 1] = ["  safe_fs_patterns:"] + [f"    - {aghome._agh_q(v)}" for v in vals] + [item]
-    tmp = path + ".tmp"
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write("\\n".join(lines))
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
-    except OSError:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        return False
-    return True
-
-
-def ensure_fs_pattern():
-    """老装机的配置里没有面板的本地文件目录：停一下 AdGuard Home、写入、再启动（停的一两秒里 53 自动回到核心）。返回是否重启过"""
-    if fs_pattern_ok():
-        return False
-    was = aghome.agh_running()
-    if was:
-        aghome.agh_stop()
-    changed = fs_pattern_patch()
-    if was:
-        aghome.agh_start()
-        for _ in range(40):
-            if aghome.agh_port_listening(aghome.AGH_DNS_PORT):
-                break
-            time.sleep(0.25)
-        try:
-            aghome.agh_sync_redirect()
-        except Exception as e:
-            log_err("AdGuard Home 同步 DNS 重定向", e)
-    if changed:
-        log_err("AdGuard Home", f"已在配置里允许面板的本地过滤列表目录 {LF_DIR}" + ("（重启了一次）" if was else ""))
-    return was
-
-
-# ---------------------------------------------------------------- 同步
-def lf_load_state():
-    try:
-        with open(LF_STATE, encoding="utf-8") as f:
-            s = json.load(f)
-        if isinstance(s, dict) and isinstance(s.get("lists"), dict):
-            return s
-    except (OSError, ValueError):
-        pass
-    return {"lists": {}, "sig": ""}
-
-
-def lf_save_state(s):
-    os.makedirs(aghome.AGH_DIR, exist_ok=True)
-    tmp = LF_STATE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(s, f, ensure_ascii=False)
-    os.replace(tmp, LF_STATE)
-
-
-def _fstamp(p):
-    try:
-        st = os.stat(p)
-        return f"{int(st.st_mtime)}:{st.st_size}"
-    except OSError:
-        return "-"
-
-
-def lf_signature(d, meta):
-    """会影响生成结果的输入：列表 id / 地址 / 开关 / 范围 / 方式 + 本地转换列表的源文件时间与大小 + geosite 来源"""
-    parts = []
-    scoped = False
-    for l in (d.get("adblock") or {}).get("lists") or []:
-        if not isinstance(l, dict) or not l.get("id"):
-            continue
-        m = list_mode(l, meta)
-        parts.append([l["id"], l.get("url"), bool(l.get("enabled", True)), l.get("scope") or "all", m, l.get("name")])
-        if m == "file":
-            parts[-1] += [_fstamp(os.path.join(AB_DIR, l["id"] + s)) for s in (".txt", ".allow.txt", ".imp.txt", ".impallow.txt", ".agh.txt")]
-            parts[-1].append(_fstamp(lf_path(l["id"])))
-            scoped = scoped or (l.get("scope") or "all") != "all"
-    if scoped:
-        parts.append(gs_stamp(d))
-    return hashlib.sha1(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()
-
-
-def _filters():
-    st = aghome.agh_api("filtering/status", timeout=10)
-    return {str(f.get("url")): f for f in (st.get("filters") or []) if isinstance(f, dict) and f.get("url")}
-
-
-def _set_enabled(f, on):
-    aghome.agh_api("filtering/set_url", {"url": f["url"], "whitelist": False,
-                                          "data": {"name": f.get("name") or f["url"], "url": f["url"], "enabled": bool(on)}}, timeout=30)
-
-
-def _add(url, name, on):
-    aghome.agh_api("filtering/add_url", {"name": name, "url": url, "whitelist": False}, timeout=120)
-    if not on:
-        _set_enabled({"url": url, "name": name}, False)
-
-
-def _remove(url):
-    aghome.agh_api("filtering/remove_url", {"url": url, "whitelist": False}, timeout=30)
-
-
-def _name(l, mode):
-    nm = l.get("name") or l["id"]
-    sc = l.get("scope") or "all"
-    if mode == "url":
-        return nm
-    return f"{nm}（面板转换·{SCOPE_LABEL.get(sc, '全部')}）"
-
-
-def lf_needs_work(d=None):
-    """看护每轮的轻量判断：签名变了、或 AdGuard Home 里托管过滤器的开关与上次同步的不同"""
-    d = d or load()
-    st = lf_load_state()
-    meta = _meta()
-    sig = lf_signature(d, meta)
-    if st.get("err") and st.get("sig_try") == sig and time.time() - float(st.get("t") or 0) < 300:
-        return False  # 上次同步出错、输入没变：5 分钟后再试，不每 30 秒重做一遍转换
-    if st.get("sig") != sig or "lists_was" in aghome.agh_cfg(d):
-        return True
-    try:
-        fl = _filters()
-    except Exception:
-        return False
-    for lid, rec in st["lists"].items():
-        f = fl.get(rec.get("url"))
-        if rec.get("in") and (f is None or bool(f.get("enabled")) != bool(rec.get("on"))):
-            return True
-    return False
-
-
-def lf_sync(force=False):
-    """把面板过滤列表同步到 AdGuard Home。返回结果说明（dict）。只在 AdGuard Home 开着且管理接口能连上时做事"""
-    with _SYNC_LOCK:
-        LF_STATE_MEM["running"] = True
-        try:
-            return _sync(force)
-        finally:
-            LF_STATE_MEM["running"] = False
-            LF_STATE_MEM["last"] = time.time()
-
-
-def _sync(force):
-    d = load()
-    if not aghome.agh_enabled(d) or not aghome.agh_running():
-        return {"skipped": "AdGuard Home 没在运行"}
-    meta = _meta()
-    lists = [l for l in (d.get("adblock") or {}).get("lists") or [] if isinstance(l, dict) and l.get("id") and l.get("url")]
-    st = lf_load_state()
-    fl = _filters()
-    legacy = aghome.agh_cfg(d).get("lists_was")  # v9.2.47–v9.2.60 开 AdGuard Home 时停用了面板列表、开关记在这里
-    pulled, errs, log = {}, [], []
-    report = {"added": 0, "removed": 0, "toggled": 0, "pulled": 0, "refreshed": False, "files": 0}
-
-    # 1) 决定每个列表在 AdGuard Home 里应当的开关（面板改了推、AdGuard Home 改了拉）
-    want = {}
-    for l in lists:
-        lid = l["id"]
-        P = bool(l.get("enabled", True))
-        rec = st["lists"].get(lid)
-        url_now = agh_url(l, meta)
-        if rec is None:  # 第一次见：AdGuard Home 里有同地址的过滤器（首次开启时迁移过去的）→ 以它的开关为准
-            f = fl.get(str(l["url"]).strip()) or fl.get(url_now)
-            if f is not None:
-                on = bool(f.get("enabled"))
-            elif isinstance(legacy, dict) and lid in legacy:
-                on = bool(legacy[lid])
-            else:
-                on = P
-        else:
-            f = fl.get(rec.get("url"))
-            A = None if f is None else bool(f.get("enabled"))
-            S = bool(rec.get("on"))
-            if P != S:
-                on = P  # 面板改了：以面板为准
-            elif rec.get("in") and A is None:
-                on = False  # 用户在 AdGuard Home 后台删掉了：等于停用
-            elif A is not None and A != S:
-                on = A  # 用户在 AdGuard Home 后台改了开关
-            else:
-                on = P
-        want[lid] = on
-        if on != P:
-            pulled[lid] = on
-
-    # 2) 生成本地文件（只为要开着的本地转换列表；源文件还没下载的先不动 AdGuard Home 里的旧过滤器）
-    need_cn = [l for l in lists if want[l["id"]] and list_mode(l, meta) == "file" and (l.get("scope") or "all") != "all"
-               and os.path.isfile(os.path.join(AB_DIR, l["id"] + ".txt"))]
-    cn = None
-    if need_cn:
-        if time.time() - LF_STATE_MEM["gs_fail"] < 600 and not force:
-            g = geosite_cn(d, net=False)
-        else:
-            g = geosite_cn(d)
-        if g is None:
-            LF_STATE_MEM["gs_fail"] = time.time()
-            errs.append("geosite:cn 读取 / 下载失败，限定范围的列表暂未转换（10 分钟后重试）")
-        else:
-            wanted = set()
-            for l in need_cn:
-                wanted |= _read(os.path.join(AB_DIR, l["id"] + ".txt"))[0]
-                wanted |= extra_domains(l["id"])
-            cn = CnIndex(g, wanted)
-            report["geosite"] = g["src"]
-            del g
-    ready, changed_files, info = set(), set(), {}
-    files = [l for l in lists if want[l["id"]] and list_mode(l, meta) == "file"]
-    if files and not fs_pattern_ok():
-        ensure_fs_pattern()
-        fl = _filters()
-    for l in files:
-        lid = l["id"]
-        if not os.path.isfile(os.path.join(AB_DIR, lid + ".txt")):
-            continue
-        if (l.get("scope") or "all") != "all" and cn is None:
-            if os.path.isfile(lf_path(lid)) and (st["lists"].get(lid) or {}).get("scope") == l.get("scope"):
-                ready.add(lid)  # 沿用上次生成的
-            continue
-        lines, n, sk = convert_list(l, cn)
-        m = meta.get(lid) or {}
-        # v9.3.2：只计替 AdGuard Home 转换时真正丢掉的（正则 / 通配符 / 网址规则等）；元素隐藏规则 DNS 层用不到，另行说明。
-        # 旧版下载的（没有 agh_skip）沿用总的跳过数，下次更新列表后改过来
-        sk += int(m.get("agh_skip", m.get("skipped")) or 0)
-        text = file_text(l, lines, sk, report.get("geosite", "") if (l.get("scope") or "all") != "all" else "", int(m.get("cosmetic") or 0))
-        os.makedirs(LF_DIR, exist_ok=True)
-        p = lf_path(lid)
-        try:
-            with open(p, encoding="utf-8") as f:
-                old = f.read()
-        except OSError:
-            old = None
-        if old != text:
-            tmp = p + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                f.write(text)
-            os.chmod(tmp, 0o644)
-            os.replace(tmp, p)
-            changed_files.add(lid)
-        ready.add(lid)
-        info[lid] = {"rules": n, "skipped": sk}
-        if sk:
-            log.append(f"{l.get('name') or lid}：{sk} 条无法转换已跳过")
-    report["files"] = len(ready)
-
-    # 3) 对齐 AdGuard Home 里的过滤器
-    new_state = {}
-    for l in lists:
-        lid = l["id"]
-        try:
-            rec2 = _align(l, want[lid], meta, st["lists"].get(lid) or {}, fl, ready, changed_files, report)
-        except Exception as e:
-            errs.append(f"{l.get('name') or lid}：{str(e)[:100]}")
-            rec2 = st["lists"].get(lid)
-            pulled.pop(lid, None)
-        if rec2:
-            new_state[lid] = dict(rec2, **info.get(lid, {}))
-    # 面板里删掉的列表：删掉它托管的过滤器和本地文件
-    keep = {l["id"] for l in lists}
-    for lid, rec in st["lists"].items():
-        if lid in keep:
-            continue
-        u = rec.get("url")
-        try:
-            if u and u in fl:
-                _remove(u)
-                report["removed"] += 1
-        except Exception as e:
-            errs.append(f"删除 {u}：{str(e)[:80]}")
-            new_state[lid] = rec
-            continue
-        try:
-            os.remove(lf_path(lid))
-        except OSError:
-            pass
-    # 4) 内容变了的本地文件：让 AdGuard Home 重新读取
-    if changed_files & {k for k, v in new_state.items() if v.get("in") and v.get("on")}:
-        try:
-            aghome.agh_api("filtering/refresh", {"whitelist": False}, timeout=120)
-            report["refreshed"] = True
-        except Exception as e:
-            errs.append(f"刷新过滤器：{str(e)[:80]}")
-
-    # 5) 开关拉回面板；旧版停用记录用过就删
-    if pulled or legacy is not None:
-        def fn(dd):
-            for x in (dd.get("adblock") or {}).get("lists") or []:
-                if isinstance(x, dict) and x.get("id") in pulled:
-                    x["enabled"] = pulled[x["id"]]
-            a = dd.get("agh")
-            if isinstance(a, dict):
-                a.pop("lists_was", None)
-        update(fn)
-        report["pulled"] = len(pulled)
-        d = load()
-    sig = lf_signature(d, _meta())
-    st2 = {"lists": new_state, "sig": "" if errs else sig, "sig_try": sig, "t": int(time.time()),
-           "err": "；".join(errs)[:400], "geosite": report.get("geosite") or st.get("geosite") or ""}
-    lf_save_state(st2)
-    if errs:
-        log_err("AdGuard Home 列表同步", "；".join(errs)[:300])
-    if log and changed_files:
-        log_err("AdGuard Home 列表转换", "；".join(log)[:300])
-    report["errors"] = errs
-    return report
-
-
-def _align(l, on, meta, rec, fl, ready, changed_files, report):
-    """让一个面板列表在 AdGuard Home 里的过滤器与 on 一致；返回新的同步记录（None = 不记录）"""
-    lid, mode, url = l["id"], list_mode(l, meta), agh_url(l, meta)
-    orig = str(l["url"]).strip()
-    others = [u for u in dict.fromkeys((rec.get("url"), orig)) if u and u != url and u in fl]  # 以前用的地址（含首次迁移过去的原地址）
-    scope = l.get("scope") or "all"
-    if mode == "file" and lid not in ready:
-        # 本地文件还没有（停用、还没下载好、geosite 暂不可用）：不换过滤器，只保证开关；记下现在 AdGuard Home 里对应的那个
-        cur = url if url in fl else (others[0] if others else "")
-        if cur and bool(fl[cur].get("enabled")) != on and not on:
-            _set_enabled(fl[cur], False)
-            report["toggled"] += 1
-        if not cur:
-            if not on:  # 停用（含用户在 AdGuard Home 后台删掉）：记成不在 AdGuard Home 里
-                return {"url": url, "on": False, "in": False, "mode": mode, "scope": scope}
-            return dict(rec) if rec else None  # 要开着但文件还没好：下轮再来
-        return {"url": cur, "on": bool(fl[cur].get("enabled")) if on else False, "in": True, "mode": "url" if cur == orig else mode,
-                "scope": scope}
-    for u in others:  # 方式 / 范围变了：换掉旧的过滤器
-        _remove(u)
-        fl.pop(u, None)
-        report["removed"] += 1
-    if mode == "url" and rec.get("mode") == "file":
-        try:
-            os.remove(lf_path(lid))
-        except OSError:
-            pass
-    f = fl.get(url)
-    if f is None:
-        if not on:
-            return {"url": url, "on": False, "in": False, "mode": mode, "scope": scope}  # 停用且不在 AdGuard Home 里：不加
-        _add(url, _name(l, mode), True)
-        report["added"] += 1
-        changed_files.discard(lid)  # 新加的过滤器加上时已读过文件
-    elif bool(f.get("enabled")) != on:
-        _set_enabled(f, on)
-        report["toggled"] += 1
-        if on:
-            changed_files.discard(lid)  # 打开时会重新读文件
-    return {"url": url, "on": on, "in": True, "mode": mode, "scope": scope}
-
-
-def lf_kick(force=False):
-    """后台同步一次（已有同步在跑就跳过）。先同步（把 AdGuard Home 后台改的开关拉回面板），
-    再把需要转换、还没下载过的列表交给面板下载，下载完 adblock_update 会再同步一次"""
-    if LF_STATE_MEM["running"]:
-        return False
-
-    def run():
-        try:
-            lf_sync(force)
-            miss = lf_missing_ids(load())
-            if miss:
-                from .adblock import AB_STATE, adblock_update
-                if not AB_STATE["updating"]:
-                    adblock_update(miss)
-        except Exception as e:
-            log_err("AdGuard Home 列表同步", e)
-    threading.Thread(target=run, daemon=True).start()
-    return True
-
-
-def lf_tick():
-    """看护每轮（AdGuard Home 在服务时）：有变化才后台同步"""
-    if LF_STATE_MEM["running"]:
-        return False
-    try:
-        if lf_needs_work():
-            return lf_kick()
-    except Exception as e:
-        log_err("AdGuard Home 列表同步检查", e)
-    return False
-
-
-def lf_status():
-    """给 /api/agh：面板托管了多少列表、几个本地转换、跳过多少条、上次同步的错误"""
-    st = lf_load_state()
-    ls = st.get("lists") or {}
-    on = [v for v in ls.values() if v.get("on") and v.get("in")]
-    return {"managed": len(on), "files": sum(1 for v in on if v.get("mode") == "file"),
-            "rules": sum(int(v.get("rules") or 0) for v in on if v.get("mode") == "file"),
-            "skipped": sum(int(v.get("skipped") or 0) for v in on if v.get("mode") == "file"),
-            "geosite": st.get("geosite") or "", "err": st.get("err") or "", "t": st.get("t") or 0,
-            "running": LF_STATE_MEM["running"]}
 '''
 _SRC['shunt.notify'] = '''"""Telegram 通知"""
 import json, os, signal, socket, threading, time, urllib.request, urllib.error
@@ -15296,7 +13558,6 @@ from .sysopt import proxy_opener
 from .nodeprobe import fill_group, probe_nodes
 from .groups import gcfg
 from .lbsel import LB_PROBE_BUDGET, lb_tick
-from . import aghome
 from .notify import WD, check_nodes, core_alive, load_notified, notify, watchdog_tick
 # 核心只在内存里保存最近几次测速记录：重载配置、重启、切换内核后全部清空，订阅节点的记录又分散在
 # /proxies 与 /providers/proxies 两处，前端轮询时就会「一会有一会没有」。面板把每个节点最近一次的
@@ -15676,18 +13937,13 @@ def regions_tick():
 
 def monitor_loop():
     n = 0
-    time.sleep(3)  # 面板（重）启动后先看一次 AdGuard Home：不用等一整轮，53 的重定向尽快对上
-    try:
-        aghome.agh_tick()
-    except Exception as e:
-        log_err("AdGuard Home 看护", e)
     while True:
         time.sleep(WD_INTERVAL)
         n += 1
-        for fn, every in ((watchdog_tick, 1), (aghome.agh_tick, 1), (check_nodes, 20), (check_subs, 120), (regions_tick, 20)):
+        for fn, every in ((watchdog_tick, 1), (check_nodes, 20), (check_subs, 120), (regions_tick, 20)):
             if n % every == 0 or (fn is check_subs and n == 2):
                 try:
-                    if fn in (watchdog_tick, aghome.agh_tick) or WD["status"] in ("ok", "off"):  # AdGuard Home 的看护不随核心状态暂停
+                    if fn is watchdog_tick or WD["status"] in ("ok", "off"):
                         fn()
                 except Exception as e:
                     print("monitor error", fn.__name__, e, flush=True)
@@ -16980,7 +15236,7 @@ def ticket_use(t):
     exp = TICKETS.pop(str(t or ""), 0)
     return exp > time.time()
 '''
-_SRC['shunt.adblock'] = '''"""广告拦截（AdGuard Home 风格的域名过滤）"""
+_SRC['shunt.adblock'] = '''"""广告拦截（AdGuard / ABP 语法的域名过滤）"""
 import copy, hashlib, ipaddress, json, os, re, secrets, threading, time, urllib.request, urllib.error
 from collections import deque
 from urllib.parse import quote
@@ -17001,7 +15257,7 @@ from .ruleutil import DOMAIN_RX, adblock_providers, idna_domain, strip_comment
 from .sb_yaml import text_lines, trim_line
 # 订阅 AdGuard/ABP（||domain^、@@||domain^）、hosts（0.0.0.0 domain）与纯域名列表，转换为 mihomo
 # behavior=domain / format=text 的本地 rule-provider 文件：
-#   ||a.com^ → "+.a.com"（含子域）；hosts / 纯域名 → "a.com"（仅该域名，与 AdGuard Home 语义一致）
+#   ||a.com^ → "+.a.com"（含子域）；hosts / 纯域名 → "a.com"（仅该域名，与 AdGuard 过滤语法语义一致）
 # 规则：AND,((RULE-SET,ad-xxx),(NOT,((RULE-SET,ad-allow)))),REJECT  —— 白名单优先，且被放行的域名继续走正常分流
 CLASH_RX = re.compile(r"^(domain|domain-suffix),([^,\\s]+)(?:,.*)?$")
 # ||a.com^ 拦截 a.com 及子域；|a.com^（AdGuard DNS 语法）只拦截 a.com 本身
@@ -17034,12 +15290,10 @@ def norm_domain(s):
 # 元素隐藏 / 脚本注入规则（example.com##.ad、#@#、#?#、#$#、#%#）：只作用于页面元素，不能当成整站拦截
 COSMETIC_RX = re.compile(r"#[@$?%]{0,3}#")
 AB_PARSER = 5  # 解析器版本：变了就让已下载的列表尽快按新规则重新转换（见 schedule.ab_last_update）。
-# 5（v9.3.2）：格式判定不再把「.a.com^」这类 ABP 写法当成 Clash；记下 AdGuard Home 能用的带修饰符规则（<id>.agh.txt）
+# 5（v9.3.2）：格式判定不再把「.a.com^」这类 ABP 写法当成 Clash
 
 
 AB_MODS = {"important", "badfilter"}  # 能用域名规则等价表达的修饰符；其余（$client= / $dnstype= / $denyallow= …）整条跳过
-# AdGuard Home（DNS 过滤）支持的修饰符：核心规则层表达不了、整条跳过的这类规则，面板替 AdGuard Home 转换列表时原样保留（<id>.agh.txt）
-AGH_MODS = {"important", "badfilter", "denyallow", "client", "dnstype", "dnsrewrite", "ctag"}
 
 
 def parse_filter(text, plain_suffix=False, imp=None):
@@ -17213,10 +15467,9 @@ _PURE_DOT = re.compile(r"^\\.[a-z0-9_-]+(?:\\.[a-z0-9_-]+)*\\.?$")
 
 
 def list_format(text, limit=20000):
-    """列表格式：clash（Clash 规则 DOMAIN-SUFFIX,x / YAML payload / +.a.com / .a.com 写法，AdGuard Home 不认）或 native
-    （AdGuard / ABP、hosts、纯域名，AdGuard Home 原生支持）。只看前 limit 行有效内容，两类特征计票：
-    v9.3.2 起「.a.com^」「.xyz/$domain=…」这类以点开头的 ABP 规则算 native（AdGuard DNS filter、jiekouAD 里有几十条，
-    以前碰到第一条就整份判成 Clash，开 AdGuard Home 时被转换成本地文件、丢掉 $denyallow / $client 等规则）；
+    """列表格式（显示在列表信息里）：clash（Clash 规则 DOMAIN-SUFFIX,x / YAML payload / +.a.com / .a.com 写法）或 native
+    （AdGuard / ABP、hosts、纯域名）。只看前 limit 行有效内容，两类特征计票：
+    「.a.com^」「.xyz/$domain=…」这类以点开头的 ABP 规则算 native（AdGuard DNS filter、jiekouAD 里有几十条）；
     只有「.a.com」这种纯域名写法（Clash domain-set）才算 clash；纯域名行两边都不算"""
     n = clash = native = 0
     for raw in text_lines(text):
@@ -17233,46 +15486,6 @@ def list_format(text, limit=20000):
         if n >= limit:
             break
     return "clash" if clash > native else "native"
-
-
-# 通配 / 以点开头的规则：||ad*.x.com^、.x.com^ 只会命中 x.com 的子域，范围可按 x.com 判断
-AGH_PAT_RX = re.compile(r"^(@@)?((?:\\|\\|)?(?:[a-z0-9_*.-]*\\*[a-z0-9_*.-]*\\.|\\.))((?:[a-z0-9_-]+\\.)+[a-z0-9-]+)(\\^\\|?|\\|)?(?:\\$(.*))?$")
-
-
-def _agh_mods_ok(mods, need_extra):
-    mset = {x.strip().split("=", 1)[0].lower() for x in (mods or "").split(",")} - {""}
-    return not (mset - AGH_MODS) and (bool(mset - AB_MODS) or not need_extra)
-
-
-def agh_extra(text):
-    """替 AdGuard Home 转换（限定范围 / Clash 格式）时要额外带上的规则——面板规则层表达不了、parse_filter 跳过的那部分里
-    AdGuard Home 认的。每行一种：
-    - 「[@@]||域名^$修饰符」：带 $denyallow / $client / $dnstype / $dnsrewrite / $ctag 等修饰符的域名规则，按域名分范围
-    - 「x.com<TAB>规则」：||ad*.x.com^、.x.com^ 这类只命中 x.com 子域的通配规则，按 x.com 分范围
-    - 「<TAB>@@规则」：上面那种通配写法的例外，不分范围
-    返回 (规则行, 元素隐藏等 DNS 用不到的条数)"""
-    out, cosmetic = [], 0
-    for raw in text_lines(text):
-        line = trim_line(raw)
-        if not line or line[0] in "!#[":
-            continue
-        line = strip_comment(line)
-        if COSMETIC_RX.search(line):
-            cosmetic += 1
-            continue
-        m = ABP_RX.match(line)
-        if m and "*" not in m.group(3):
-            allow, pipes, dom, mods = m.groups()
-            dom = norm_domain(dom)
-            if mods and dom and _agh_mods_ok(mods, True):
-                out.append(f"{allow or ''}{pipes}{dom}^${mods.strip()}")
-            continue
-        p = AGH_PAT_RX.match(line.lower())
-        if p and _agh_mods_ok(p.group(5), False) and norm_domain(p.group(3)):
-            allow, d = p.group(1), norm_domain(p.group(3))
-            rule = line.strip()
-            out.append(("\\t" + rule) if allow else f"{d}\\t{rule}")
-    return list(dict.fromkeys(out)), cosmetic
 
 
 def ab_fetch(lst, late=None, sfx=".new"):
@@ -17293,14 +15506,10 @@ def ab_fetch(lst, late=None, sfx=".new"):
     # $important 拦截 / @@…$important 例外：单独存一份，由 ab_compose 汇总成 important.txt / allow-important.txt
     write_lines(os.path.join(AB_DIR, lst["id"] + ".imp.txt" + sfx), domain_lines(imp.get("bs", set()), imp.get("be", set()))[0])
     write_lines(os.path.join(AB_DIR, lst["id"] + ".impallow.txt" + sfx), domain_lines(imp.get("as", set()), imp.get("ae", set()))[0])
-    extra, cosmetic = agh_extra(text)
-    write_lines(os.path.join(AB_DIR, lst["id"] + ".agh.txt" + sfx), extra)
-    # agh_skip：替 AdGuard Home 转换时真正丢掉的（正则、通配符、网址规则、它不支持的修饰符）；元素隐藏规则 DNS 层本来就用不到，另记
-    return {"count": n, "allow": na, "skipped": skipped, "updated": int(time.time()), "error": "", "parser": AB_PARSER, "fmt": fmt,
-            "cosmetic": cosmetic, "agh_extra": len(extra), "agh_skip": max(0, skipped - cosmetic - len(extra))}
+    return {"count": n, "allow": na, "skipped": skipped, "updated": int(time.time()), "error": "", "parser": AB_PARSER, "fmt": fmt}
 
 
-AB_LIST_FILES = (".txt", ".allow.txt", ".imp.txt", ".impallow.txt", ".agh.txt")  # 每个订阅列表转换出的文件
+AB_LIST_FILES = (".txt", ".allow.txt", ".imp.txt", ".impallow.txt")  # 每个订阅列表转换出的文件
 
 
 # 分范围的自定义黑名单：(设置键, 文件名)；对应 rule-provider ad-customcn / ad-customproxy
@@ -17403,8 +15612,8 @@ AB_WAIT = 150  # 并发下载广告列表整体最多等这么多秒
 
 
 def ab_resume_ids(d, meta=None, now=None):
-    """关掉 AdGuard Home、面板自带拦截恢复时要补下载的列表：已启用、但本地没有转换好的文件 / 不知道格式 / 上次下载失败，
-    或超过自动更新间隔没更新（AdGuard Home 接管期间原生格式、范围为全部的列表由它自己下载，面板这边的文件停在接管前）"""
+    """面板自带拦截恢复时（v9.3.3 移除内置 DNS 过滤程序后的一次性迁移）要补下载的列表：已启用、但本地没有转换好的文件 /
+    不知道格式 / 上次下载失败，或超过自动更新间隔没更新（交给那个程序期间面板这边的文件停在接管前）"""
     meta = meta if meta is not None else ab_meta()
     now = time.time() if now is None else now
     ab = d.get("adblock") or {}
@@ -17430,16 +15639,11 @@ def ab_resume_start(ids):
         while AB_STATE["updating"] and time.time() < end:
             time.sleep(1)
         d = load()
-        if not d["adblock"].get("enabled") or _agh_on(d):  # 等的这会儿又交给 AdGuard Home / 关掉了：不下
+        if not d["adblock"].get("enabled"):  # 等的这会儿被关掉了：不下
             return
         adblock_update(ids)
     threading.Thread(target=run, daemon=True).start()
     return True
-
-
-def _agh_on(d):
-    a = (d or {}).get("agh")
-    return isinstance(a, dict) and bool(a.get("enabled"))
 
 
 def adblock_update(ids=None, apply=True):
@@ -17450,14 +15654,6 @@ def adblock_update(ids=None, apply=True):
         AB_STATE.update(updating=True, msg="正在下载规则列表…")
     try:
         d = load()
-        agh = _agh_on(d)
-        if agh and not ids and not d["adblock"].get("enabled"):
-            # AdGuard Home 接管时：面板只下载要转换的列表（限定范围 / Clash 格式 / 还不知道格式），其余由 AdGuard Home 自己下载
-            from .aghlists import lf_download_ids
-            ids = lf_download_ids(d)
-            if not ids:
-                AB_STATE["msg"] = "没有需要面板下载的列表（其余由 AdGuard Home 自己更新）"
-                return True, AB_STATE["msg"]
         lists = [l for l in d["adblock"]["lists"] if l.get("enabled", True) and (not ids or l["id"] in ids)]
         meta = ab_meta()
         res = {}
@@ -17505,14 +15701,8 @@ def adblock_update(ids=None, apply=True):
         write_json(os.path.join(AB_DIR, "meta.json"), meta)
         ab_compose(load())
         bad = [l["name"] for l in lists if (res.get(l["id"]) or {}).get("error")]
-        # 面板自带的广告拦截关着（含交给 AdGuard Home 时）：核心不引用这些列表，不必刷新 / 重载核心
+        # 面板自带的广告拦截关着：核心不引用这些列表，不必刷新 / 重载核心
         ok, msg = ab_apply() if apply and load()["adblock"].get("enabled") else (True, "")
-        if agh:
-            try:
-                from .aghlists import lf_sync
-                lf_sync()
-            except Exception as e:
-                log_err("AdGuard Home 列表同步", e)
         AB_STATE["last"] = int(time.time())
         AB_STATE["msg"] = ("部分列表下载失败：" + "、".join(bad) if bad else "已更新 %d 个列表" % len(lists)) + ("" if ok else "；" + msg)
         return ok and not bad, AB_STATE["msg"]
@@ -18863,9 +17053,7 @@ def sched_loop():
             except Exception as e:
                 print("background image error", e, flush=True)
             ab = d["adblock"]
-            # 交给 AdGuard Home 时也按间隔更新：面板转换成本地文件的列表（限定范围 / Clash 格式）靠这里刷新
-            agh_on = isinstance(d.get("agh"), dict) and bool(d["agh"].get("enabled"))
-            if (ab.get("enabled") or agh_on) and ab.get("lists") and int(ab.get("interval") or 0):
+            if ab.get("enabled") and ab.get("lists") and int(ab.get("interval") or 0):
                 if time.time() - max(AB_STATE["last"], ab_last_update()) >= int(ab["interval"]):
                     due.append("adblock")
                 elif AB_STATE.get("retry") and time.time() >= AB_STATE["retry"]:
@@ -19057,7 +17245,6 @@ _SRC['shunt.diag'] = '''"""网络诊断"""
 import ipaddress
 import json, os, re, secrets, shutil, socket, threading, time, urllib.request, urllib.error
 
-from . import aghome
 from .errlog import ERRS
 from .base import CONF_DIR, DATA_FILE, FAKEIP_NETS, LAN_DNS_SUFFIX, PANEL_VERSION, TPROXY_SH
 from .data import load
@@ -19065,7 +17252,7 @@ from .mihomo import check_config, dns_cfg, mh_bin, safe_dev
 from .core import conns_snapshot, core
 from .sb_common import CORES, SB_BIN, SB_CONF, SB_STATE, active_core
 from .sb_config import check_sb_config, core_pid, tun_stack_tip
-from .sysopt import proxy_opener, sh
+from .sysopt import dns_redirect_port, proxy_opener, sh
 def dns_probe(server=("127.0.0.1", 1053), name="www.baidu.com"):
     """向 mihomo DNS 端口发一个最小的 A 查询"""
     qid = secrets.randbits(16)
@@ -19151,7 +17338,7 @@ def dns_bypass_devices(conns=None, skip=None):
         sniff = (md.get("sniffHost") or "").strip().lower()
         dip = (md.get("destinationIP") or "").strip()
         sip = (md.get("sourceIP") or "").strip()
-        if not sniff or not dip or not sip or sip in own:  # 旁路由自己（面板 / AdGuard Home 下载列表等）不走局域网 DNS，不算设备绕过
+        if not sniff or not dip or not sip or sip in own:  # 旁路由自己（面板下载列表等）不走局域网 DNS，不算设备绕过
             continue
         try:
             ip = ipaddress.ip_address(dip)
@@ -19168,47 +17355,14 @@ def dns_bypass_devices(conns=None, skip=None):
     return devs
 
 
-def redirect_item(item, d):
-    """53 重定向实际指向的端口（nft 规则里读出来的）与应指向的端口（AdGuard Home 在服务 → 5335，否则 1053）对比。
-    以前只看规则在不在、标题写的是应指向的端口：AdGuard Home 停了而规则还指着 5335（全屋 DNS 不通），或它在服务而规则还是 1053
-    （拦截全部被绕过），都显示「已加载」"""
-    want, cur = aghome.agh_dns_port(d), aghome.agh_redirect_port()
-    if not cur or cur == want:
-        item(f"DNS 重定向 (53 → {want})", True, "已加载" + ("（AdGuard Home，再转给核心 1053）" if want != 1053 else ""))
-    elif want == 1053:
-        item(f"DNS 重定向 (53 → {cur})", False, f"AdGuard Home 没在服务，53 仍重定向到 {cur}：局域网设备的 DNS 查询没有回应",
-             "AdGuard Home 进程退出后约 2 秒、其他情况看护每 30 秒自动改回 1053；仍不恢复时执行 /opt/mihomo-panel/tproxy.sh apply，或在「广告拦截」页重启 AdGuard Home")
+def redirect_item(item, st):
+    """53 重定向实际指向的端口（nft 规则里读出来的）应为核心 DNS 1053。st：tproxy.sh status 的结果"""
+    cur = dns_redirect_port()
+    if not cur or cur == 1053:
+        item("DNS 重定向 (53 → 1053)", True, "已加载")
     else:
-        item(f"DNS 重定向 (53 → {cur})", "warn", f"AdGuard Home 在服务，但 53 仍重定向到 {cur}：查询没经过 AdGuard Home，拦截与查询记录不生效",
-             "看护每 30 秒会自动同步；仍不恢复时执行 /opt/mihomo-panel/tproxy.sh apply")
-
-
-def agh_items(item, d, alive):
-    """内置 AdGuard Home：状态与它自己的 DNS 端口能不能解析（局域网设备的查询实际先到它）"""
-    if not aghome.agh_enabled(d):
-        return
-    port = aghome.AGH_DNS_PORT
-    if not os.path.isfile(aghome.AGH_BIN):
-        item("AdGuard Home", "warn", "已开启但还没装好（正在下载或下载失败），DNS 暂时由核心直接解析", "在「广告拦截」页查看安装进度或重新下载")
-        return
-    if not aghome.agh_serving(d):
-        item("AdGuard Home", "warn",
-             f"进程在，但 DNS 端口 {port} 没在监听（可能正在启动），DNS 暂时由核心直接解析" if aghome.agh_running()
-             else "已开启但没在运行，DNS 暂时由核心直接解析",
-             "在「广告拦截」页重启 AdGuard Home；看它的日志（AdGuardHome.log）里的报错")
-        return
-    if d.get("proxy_mode") == "off":
-        item("AdGuard Home", "warn", "在运行，但透明代理已关闭：没有接管局域网 DNS", "在设置里选择 TProxy 或 TUN")
-        return
-    if not alive:
-        item("AdGuard Home", True, f"在运行（127.0.0.1:{port}），核心没在运行，没做解析测试")
-        return
-    try:
-        ok, ms, rc = dns_probe(("127.0.0.1", port))
-        item(f"AdGuard Home DNS (127.0.0.1:{port})", ok, f"经它解析 www.baidu.com 用时 {ms} ms" if ok else f"返回码 {rc}",
-             "它的上游必须是核心 DNS 127.0.0.1:1053（面板每 5 分钟核对）；确认 www.baidu.com 没被它的自定义规则 / 列表拦截")
-    except Exception as e:
-        item(f"AdGuard Home DNS (127.0.0.1:{port})", False, str(e)[:120], "在「广告拦截」页重启 AdGuard Home")
+        item(f"DNS 重定向 (53 → {cur})", False, f"53 仍重定向到 {cur}（旧版残留规则）：局域网设备的 DNS 查询没有回应",
+             "执行 /opt/mihomo-panel/tproxy.sh apply，或在设置里重新选择代理方式")
 
 
 def diagnose():
@@ -19261,8 +17415,8 @@ def diagnose():
     if mode == "tproxy":
         item("TProxy 规则", st == "tproxy", "nftables 规则已加载" if st == "tproxy" else "未检测到 nftables TProxy 规则",
              "在设置里重新选择「TProxy」，或执行 /opt/mihomo-panel/tproxy.sh start；需要 nftables 与 nft_tproxy 模块")
-        if st == "tproxy" and aghome.agh_enabled(d):  # TProxy 规则里同样带 53 重定向：开着 AdGuard Home 时核对它指向哪
-            redirect_item(item, d)
+        if st == "tproxy" and dns_redirect_port() not in (0, 1053):  # TProxy 规则里同样带 53 重定向：只在指错端口时提示
+            redirect_item(item, st)
     elif mode == "tun":
         dev = safe_dev((d.get("tun") or {}).get("device"))
         has_tun = os.path.exists("/dev/net/tun")
@@ -19272,13 +17426,12 @@ def diagnose():
         item(f"TUN 网卡 {dev}", up, "已创建" if up else "未找到该网卡",
              "确认核心以 root 运行且日志里没有 TUN 报错；" + tun_stack_tip() + "再试")
         if st == "dns":
-            redirect_item(item, d)
+            redirect_item(item, st)
         else:
-            item(f"DNS 重定向 (53 → {aghome.agh_dns_port(d)})", "warn", "未加载，局域网设备需把 DNS 指向本机 1053 或开启后重试",
+            item("DNS 重定向 (53 → 1053)", "warn", "未加载，局域网设备需把 DNS 指向本机 1053 或开启后重试",
                  "执行 /opt/mihomo-panel/tproxy.sh dns")
     else:
         item("代理方式", "warn", "已关闭透明代理，仅 7890 端口（HTTP/SOCKS）可用", "在设置里选择 TProxy 或 TUN")
-    agh_items(item, d, alive)
     if alive:
         try:
             ok, ms, rc = dns_probe()
@@ -19380,12 +17533,11 @@ def diagnose_full():
 _SRC['shunt.dnsleak'] = '''"""DNS 防泄露"""
 import copy, ipaddress, json, os, re, secrets, socket, threading, time
 
-from . import aghome
 from .base import udp_dns_query, CN_DNS, DEFAULT_FAKE_FILTER, DNS_DEFAULT, G_SEL, TPROXY_SH
 from .data import load
 from .mihomo import dns_cfg, dns_policy_of, policy_parts
 from .corehttp import core
-from .sysopt import sh
+from .sysopt import dns_redirect_port, sh
 from .notify import core_alive
 from .unlock import fetch
 from .sb_common import active_core
@@ -19625,25 +17777,12 @@ def leak_check(live=True):
         _, st = sh(TPROXY_SH + " status", timeout=10)
         st = st.strip().splitlines()[-1] if st.strip() else "off"
         okh = st in ("tproxy", "dns") or mode == "tun"
-        port = aghome.agh_dns_port(d)
-        # 以前写的是应指向的端口：规则实际还指着另一个端口（AdGuard Home 停了仍是 5335 → 全屋 DNS 不通；它在服务仍是 1053 → 拦截被绕过）也显示正常
-        cur = aghome.agh_redirect_port() if st in ("tproxy", "dns") else 0
-        if okh and cur and cur != port:
-            item("DNS 劫持", False if port == 1053 else "warn",
-                 f"发往旁路由 53 端口的查询实际重定向到 {cur}，应为 {port}" +
-                 ("（AdGuard Home 没在服务，查询没有回应）" if port == 1053 else "（AdGuard Home 在服务，查询没经过它）"),
-                 "看护每 30 秒会自动同步；仍不恢复时执行 /opt/mihomo-panel/tproxy.sh apply")
+        cur = dns_redirect_port() if st in ("tproxy", "dns") else 0
+        if okh and cur and cur != 1053:  # 规则还指着别的端口（旧版残留）：查询没有回应
+            item("DNS 劫持", False, f"发往旁路由 53 端口的查询实际重定向到 {cur}，应为 1053", "执行 /opt/mihomo-panel/tproxy.sh apply")
         else:
-            item("DNS 劫持", True if okh else False, ("TUN dns-hijack any:53" if mode == "tun" else f"发往旁路由 53 端口的查询重定向到 {port}"
-                                                    + ("（AdGuard Home，再转给核心 1053）" if port != 1053 else ""))
-                 if okh else f"未检测到 53 → {port} 重定向规则", "执行 /opt/mihomo-panel/tproxy.sh apply")
-    if aghome.agh_enabled(d):
-        ok = aghome.agh_serving(d)
-        if ok and mode == "off":  # 透明代理关闭时没有 53 重定向，它在运行也没接管局域网 DNS
-            item("AdGuard Home", "warn", "在运行，但透明代理已关闭：没有接管局域网 DNS", "在设置里选择 TProxy 或 TUN")
-        else:
-            item("AdGuard Home", True if ok else "warn", f"运行中，上游为核心 DNS {aghome.AGH_UPSTREAM}" if ok else "已开启但没在运行，DNS 暂时由核心直接解析",
-                 "在「广告拦截」页查看 AdGuard Home 状态或点重启")
+            item("DNS 劫持", True if okh else False, ("TUN dns-hijack any:53" if mode == "tun" else "发往旁路由 53 端口的查询重定向到 1053")
+                 if okh else "未检测到 53 → 1053 重定向规则", "执行 /opt/mihomo-panel/tproxy.sh apply")
     has6 = bool(re.search(r"inet6 [23]", sh("ip -o -6 addr show scope global 2>/dev/null")[1]))
     if not d.get("ipv6"):
         item("IPv6", "warn" if has6 else True, "本机有公网 IPv6，但 IPv6 透明代理未开启：客户端可能通过主路由下发的 IPv6 DNS（RDNSS）绕过"
@@ -19658,8 +17797,7 @@ def leak_check(live=True):
          ("/etc/resolv.conf：" + "、".join(rs[:3]) + "。面板自身的外网请求经 mihomo 代理（远端解析），规则测试改用 mihomo DNS，本机只解析国内 / 直连目标")
          if rs else "/etc/resolv.conf 没有 nameserver", "把 /etc/resolv.conf 指向主路由或国内 DNS（如 223.5.5.5）")
     out = {"items": items, "live": None, "fakeip": None}
-    # 客户端查询实际走的端口：AdGuard Home 在服务时是它（5335，再转给核心），以前固定问 1053，它坏了也显示正常
-    qport = aghome.agh_dns_port(d) if mode != "off" else 1053
+    qport = 1053
     if live and core_alive():
         try:
             rc, ips = dns_probe_ip("www.google.com", ("127.0.0.1", qport))
@@ -19670,7 +17808,7 @@ def leak_check(live=True):
                      ("（Fake-IP，客户端查询不触发上游解析）" if fake else ""), "检查 Fake-IP 过滤列表是否包含该域名")
         except Exception as e:
             item("客户端查询测试", False, f"向 127.0.0.1:{qport} 查询失败：{e}",
-                 "确认核心 DNS 已监听 1053" + ("；AdGuard Home 在服务时查询先到它，可在「广告拦截」页重启它" if qport != 1053 else ""))
+                 "确认核心 DNS 已监听 1053")
         out["live"] = leak_live()
         lv = out["live"]
         if lv["ok"] is True:
@@ -20556,6 +18694,217 @@ def svc_migrate(delay=20):
             log_err("服务改名迁移", e)
     threading.Thread(target=run, daemon=True).start()
     return True
+'''
+_SRC['shunt.legacy_cleanup'] = '''"""v9.3.3 移除内置 AdGuard Home 后的一次性清理（面板每次启动时在后台检查，没有残留时什么都不做，可重复运行）。
+
+开着它时局域网 DNS 多绕一跳、科学上网变慢，功能整体移除。已装过的设备升级后：
+1. 53 端口的重定向改回核心 DNS 1053（先改，再停它：中间不会有查询打到没人监听的端口）
+2. 停掉面板拉起的那个进程（只认命令行带面板目录的，不碰用户自己另装的），删掉指向面板目录的 init 脚本（面板从不创建，以防万一）
+3. 删除整个程序目录（程序、配置、查询记录 / 统计、面板同步过去的过滤列表），以及面板为它转换列表留下的文件
+4. data.json 里它的设置由 data.normalize 去掉并恢复面板自带的广告拦截（drop_agh_keys）；恢复为开启时这里重新合成规则、
+   让核心生效、在后台补下载接管期间停在旧版本的列表
+任何一步失败只记日志，不影响面板启动
+"""
+import glob, os, shlex, shutil, signal, time
+
+from .base import AB_DIR, PANEL_DIR
+from .errlog import log_err
+
+LC_DIR = os.environ.get("PANEL_AGH_DIR") or os.path.join(PANEL_DIR, "adguardhome")
+LC_PROC = b"AdGuardHome"
+LC_INIT = ("/etc/init.d/AdGuardHome", "/etc/systemd/system/AdGuardHome.service")
+LC_FILES = (os.path.join(PANEL_DIR, "geosite-cn.list"),)  # 替它把列表按国内 / 国外范围转换时缓存的 geosite:cn
+
+
+def lc_log(msg):
+    print(time.strftime("%F %T"), "[upgrade]", msg, flush=True)
+
+
+def lc_old_pids(proc=None):
+    """面板拉起的旧进程：命令行里有程序名，并且带着面板的程序目录（-w / -c 参数）"""
+    from .sysopt import PROC
+    proc = proc or PROC
+    out = []
+    tag = LC_DIR.encode()
+    try:
+        names = os.listdir(proc)
+    except OSError:
+        return out
+    for n in names:
+        if not n.isdigit() or int(n) == os.getpid():
+            continue
+        try:
+            with open(os.path.join(proc, n, "cmdline"), "rb") as f:
+                cmd = f.read()
+        except OSError:
+            continue
+        if LC_PROC in cmd and tag in cmd:
+            out.append(int(n))
+    return out
+
+
+def lc_stop_old(wait=8.0):
+    """SIGTERM，最多等 wait 秒，还在就 SIGKILL。返回结束的进程数"""
+    pids = lc_old_pids()
+    if not pids:
+        return 0
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    end = time.time() + wait
+    while time.time() < end and lc_old_pids():
+        time.sleep(0.2)
+    for pid in lc_old_pids():
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    return len(pids)
+
+
+def lc_remove_init():
+    """删掉指向面板程序目录的服务脚本（面板从不创建；用户手动执行过它的 -s install 时才有）。返回删掉的路径"""
+    from .sysopt import sh
+    out = []
+    for p in LC_INIT:
+        try:
+            with open(p, errors="replace") as f:
+                if LC_DIR not in f.read():
+                    continue  # 用户自己另装的：不动
+        except OSError:
+            continue
+        name = os.path.basename(p)
+        if p.startswith("/etc/init.d/"):
+            sh(f"rc-service {shlex.quote(name)} stop >/dev/null 2>&1; rc-update del {shlex.quote(name)} >/dev/null 2>&1", 30)
+        else:
+            sh(f"systemctl disable --now {shlex.quote(name)} >/dev/null 2>&1", 30)
+        try:
+            os.remove(p)
+            out.append(p)
+        except OSError as e:
+            log_err("移除旧服务脚本", e)
+    return out
+
+
+def lc_remove_files():
+    """删程序目录与转换留下的文件。返回是否删掉了程序目录"""
+    had = os.path.isdir(LC_DIR)
+    if had:
+        shutil.rmtree(LC_DIR, ignore_errors=True)
+        if os.path.isdir(LC_DIR):  # 个别文件删不掉（只读 / 占用）：下次启动再试
+            log_err("删除旧程序目录", f"{LC_DIR} 没有删干净，下次启动再试")
+    for p in list(LC_FILES) + glob.glob(os.path.join(AB_DIR, "*.agh.txt")):
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+    return had
+
+
+def lc_fix_redirect():
+    """53 的重定向还指着别的端口（旧进程的端口）时按当前设置重新加载透明代理规则（代理方式为关闭时即撤掉）。
+    同时重写透明代理参数文件，去掉旧版写进去的 DNS 端口。返回是否重新加载了规则"""
+    from .cli import write_prep
+    from .sysopt import dns_redirect_port
+    try:
+        write_prep()
+    except Exception as e:
+        log_err("写透明代理参数", e)
+    cur = dns_redirect_port()
+    if cur in (0, 1053):
+        return False
+    from .webapi_base import tp_apply
+    tp_apply(fresh=True)
+    lc_log(f"53 端口的 DNS 重定向已从 {cur} 改回核心 DNS 1053")
+    return True
+
+
+LC_CORE_WAIT = 60  # 面板与核心一起启动时，等核心能应答再让拦截规则生效（最多这么多秒）
+
+
+def lc_wait_core(timeout=None):
+    """等核心控制接口能应答；核心被手动停止时不等。返回是否在线"""
+    from .notify import WD, core_alive
+    end = time.time() + (LC_CORE_WAIT if timeout is None else timeout)
+    while True:
+        if WD.get("manual_stop"):
+            return False
+        if core_alive(timeout=3):
+            return True
+        if time.time() >= end:
+            return False
+        time.sleep(2)
+
+
+def lc_resume_adblock():
+    """面板拦截刚恢复为开启：重新合成规则、让核心生效，接管期间没更新的列表后台补下载。返回是否做了"""
+    from .data import AB_RESUME_FLAG, load
+    if not os.path.exists(AB_RESUME_FLAG):
+        return False
+    try:
+        os.remove(AB_RESUME_FLAG)  # 先删：下面出错也不会每次启动都重来
+    except OSError:
+        pass
+    from .adblock import ab_apply, ab_compose, ab_resume_ids, ab_resume_start
+    d = load()
+    if not (d.get("adblock") or {}).get("enabled"):
+        return False
+    ab_compose(d)
+    lc_wait_core()  # 没等到也照常生成：配置写好，核心下次启动 / 看门狗恢复时用上
+    ok, msg = ab_apply()
+    ids = ab_resume_ids(load())
+    ab_resume_start(ids)
+    lc_log(f"面板广告拦截已恢复（{msg or ('已生效' if ok else '核心未生效')}）" + (f"，{len(ids)} 个列表在后台更新" if ids else ""))
+    return True
+
+
+def lc_after_restore():
+    """恢复快照 / 备份带回了旧版的 AdGuard Home 设置（load 时已去掉、面板拦截已恢复）：调用方已重新合成规则并重载核心，
+    这里只补下载接管期间没更新的列表。返回安排补下载的列表数"""
+    from .data import AB_RESUME_FLAG, load
+    if not os.path.exists(AB_RESUME_FLAG):
+        return 0
+    try:
+        os.remove(AB_RESUME_FLAG)
+    except OSError:
+        pass
+    from .adblock import ab_resume_ids, ab_resume_start
+    d = load()
+    if not (d.get("adblock") or {}).get("enabled"):
+        return 0
+    ids = ab_resume_ids(d)
+    ab_resume_start(ids)
+    return len(ids)
+
+
+def lc_needed():
+    from .data import AB_RESUME_FLAG
+    return os.path.isdir(LC_DIR) or bool(lc_old_pids()) or os.path.exists(AB_RESUME_FLAG) \\
+        or any(os.path.exists(p) for p in LC_INIT + LC_FILES) or bool(glob.glob(os.path.join(AB_DIR, "*.agh.txt")))
+
+
+def lc_run():
+    """整套清理；每一步单独兜底。返回做了哪些步骤（测试用）"""
+    done = []
+    try:
+        if not lc_needed():
+            from .sysopt import dns_redirect_port
+            if dns_redirect_port() in (0, 1053):
+                return done
+    except Exception as e:
+        log_err("移除内置 AdGuard Home", e)
+    for name, fn in (("redirect", lc_fix_redirect), ("stop", lc_stop_old), ("init", lc_remove_init), ("files", lc_remove_files),
+                     ("adblock", lc_resume_adblock)):
+        try:
+            if fn():
+                done.append(name)
+        except Exception as e:
+            log_err(f"移除内置 AdGuard Home（{name}）", e)
+    if done:
+        lc_log("已移除内置 AdGuard Home：" + "、".join(done))
+    return done
 '''
 _SRC['shunt.static'] = '''"""静态资源：gzip + ETag"""
 import base64, gzip, hashlib, os, re
@@ -21969,7 +20318,7 @@ import json, os, threading, time
 from urllib.parse import urlparse
 
 from .errlog import log_err
-from . import adblock, aghome
+from . import adblock
 from .base import BUILTIN_POLICIES, LOCK, SVC, TPROXY_SH, CONF_DIR, wd_hold
 from .data import config_version, load, region_lb_set, safe
 from .links import reserved_names
@@ -22261,12 +20610,8 @@ def validate_groups(d):
 
 
 def ad_today():
-    """顶栏「广告拦截」：今天（本地自然日）拦截数，与概览「今日拦截广告」同一口径。
-    AdGuard Home 接管时改为它近 24 小时的拦截数，返回 (数, 来源 "panel" | "agh")"""
-    a = aghome.agh_blocked()
-    if a is not None:
-        return a["blocked"], "agh"
-    return (adblock.AD_STATS.today() if adblock.AD_STATS else 0), "panel"
+    """顶栏「广告拦截」：今天（本地自然日）拦截数，与概览「今日拦截广告」同一口径"""
+    return adblock.AD_STATS.today() if adblock.AD_STATS else 0
 
 
 def sb_group_view(groups, meta, fork=None, prio=()):
@@ -23117,7 +21462,8 @@ _SRC['shunt.webapi_rules'] = '''"""HTTP 接口：规则、规则模式、规则�
 import copy, json, os, threading, time
 from urllib.parse import parse_qs, quote
 
-from . import adblock, aghome
+from . import adblock
+from .legacy_cleanup import lc_after_restore
 from . import ruledup
 from .base import AB_DIR, AB_PRESETS, DNS_DEFAULT, DNS_LISTS, G_SEL, LOCK
 from .data import HISTORY_SKIP, history_list, load, migrate_names, save, update
@@ -23173,8 +21519,6 @@ class RulesAPI:
                "black_cn": clean(b.get("black_cn", cur.get("black_cn") or [])),
                "black_proxy": clean(b.get("black_proxy", cur.get("black_proxy") or [])),
                "interval": int(b.get("interval", cur["interval"]) or 0), "dns": bool(b.get("dns", cur["dns"]))}
-        if new["enabled"] and not cur["enabled"] and aghome.agh_enabled():
-            return self.send(400, {"message": "广告拦截已交给内置 AdGuard Home：先在本页关掉 AdGuard Home，再打开面板自带的广告拦截"})
         if new["interval"] not in (0, 21600, 43200, 86400, 259200, 604800):
             return self.send(400, {"message": "更新间隔无效"})
         for key, label in (("black", "黑名单"), ("black_cn", "国内直连黑名单"), ("black_proxy", "国外代理黑名单"), ("white", "白名单")):
@@ -23190,11 +21534,6 @@ class RulesAPI:
             ab_compose(load())
             return self.send(500, {"message": msg})
         AB_CACHE.clear()
-        if not new["enabled"] and aghome.agh_enabled():
-            # 交给 AdGuard Home 时：过滤列表的增删 / 开关 / 范围同步过去（要转换的列表先下载，下载完再同步）
-            from .aghlists import lf_kick
-            lf_kick()
-            return self.send(200, {"message": "已保存，正在同步到 AdGuard Home"})
         if new["enabled"] and need and not AB_STATE["updating"]:
             threading.Thread(target=adblock_update, args=(need,), daemon=True).start()
             return self.send(200, {"message": "已保存，正在下载新增的列表…"})
@@ -23312,7 +21651,7 @@ class RulesAPI:
             prov = (core_json("/providers/rules") or {}).get("providers") or {}
             loaded = {k: v.get("ruleCount") for k, v in prov.items() if k.startswith("ad-")}
         return self.send(200, {**{k: v for k, v in d["adblock"].items() if k != "lists"}, "lists": lists,
-                               "presets": AB_PRESETS, "dup_rs": ruledup.ad_rulesets(d), "agh": aghome.agh_enabled(d), "agh_blocked": aghome.agh_blocked(d), "stats": rep, "updating": AB_STATE["updating"], "msg": AB_STATE["msg"],
+                               "presets": AB_PRESETS, "dup_rs": ruledup.ad_rulesets(d), "stats": rep, "updating": AB_STATE["updating"], "msg": AB_STATE["msg"],
                                "custom_hits": rep["lists"].get("custom", 0),
                                "custom_cn_hits": rep["lists"].get("customcn", 0), "custom_proxy_hits": rep["lists"].get("customproxy", 0),
                                "loaded": loaded})
@@ -23320,79 +21659,6 @@ class RulesAPI:
     @api_route("/api/adblock", "PUT")
     def api_adblock_put(self, m, p, b, q):
         return self.save_adblock(b)
-
-    @api_route("/api/agh", "GET")
-    def api_agh_get(self, m, p, b, q):
-        return self.send(200, aghome.agh_status())
-
-    @api_route("/api/agh", "PUT")
-    def api_agh_put(self, m, p, b, q):
-        """开关内置 AdGuard Home：开时面板广告拦截让位（记下原状态），关时恢复；没装时自动下载"""
-        if "enabled" not in b:
-            return self.send(400, {"message": "缺少 enabled"})
-        on = bool(b["enabled"])
-        if on and not aghome.agh_arch():
-            return self.send(400, {"message": f"AdGuard Home 没有当前 CPU 架构（{os.uname().machine}）的版本"})
-        if on == aghome.agh_enabled():
-            return self.send(200, {"message": "没有变化"})
-        busy = on and aghome.AGH_STATE["busy"]  # 正在下载 / 更新程序：开关照记，装好后由安装任务（或看护）拉起，不和替换文件抢
-        prev = aghome.agh_set_enabled(on)
-        if (prev.get("adblock") or {}).get("enabled") != load()["adblock"].get("enabled"):
-            ab_compose(load())
-            ok, msg = reload_core(prev)
-            if not ok:
-                ab_compose(load())
-                return self.send(500, {"message": msg})
-            AB_CACHE.clear()
-        aghome.AGH_STATE.update(fails=0, next_start=0)
-        if not on:
-            aghome.agh_stop()
-            aghome.AGH_WATCH["pid"] = 0
-            aghome.agh_sync_redirect()
-            d = load()
-            if not d["adblock"].get("enabled"):
-                return self.send(200, {"message": "已关闭 AdGuard Home，DNS 回到核心直接解析（面板自带的广告拦截在开启 AdGuard Home 之前是关着的，需要时在本页打开）"})
-            # 面板规则层按同一份列表 / 开关 / 范围恢复；接管期间没下载过或已过期的列表在后台补下载，下完自动生效
-            ids = adblock.ab_resume_ids(d)
-            adblock.ab_resume_start(ids)
-            return self.send(200, {"message": "已关闭 AdGuard Home，DNS 回到核心直接解析，面板广告拦截已恢复" +
-                                   (f"（{len(ids)} 个列表正在后台更新）" if ids else "")})
-        if busy:
-            return self.send(200, {"message": "已开启，AdGuard Home 正在下载 / 更新，完成后自动接管"})
-        if not os.path.isfile(aghome.AGH_BIN):
-            aghome.agh_install_start(load().get("gh_proxy") or "")
-            return self.send(200, {"message": "已开启，正在下载 AdGuard Home，装好后自动接管 DNS"})
-        aghome.agh_start()
-        for _ in range(40):
-            if aghome.agh_serving():
-                break
-            time.sleep(0.25)
-        aghome.agh_sync_redirect()
-        if aghome.agh_running():
-            from .aghlists import lf_kick
-            lf_kick()  # 面板过滤列表同步过去（限定范围 / Clash 格式的转换成本地文件）
-        return self.send(200, {"message": "已开启：局域网 DNS 先经 AdGuard Home 过滤，再交给核心分流解析" if aghome.agh_serving()
-                               else "已开启，AdGuard Home 正在启动"})
-
-    @api_route("/api/agh/install", "POST")
-    def api_agh_install(self, m, p, b, q):
-        if not aghome.agh_install_start(load().get("gh_proxy") or ""):
-            return self.send(409, {"message": "正在安装中，请稍候"})
-        return self.send(200, {"message": "已开始下载 AdGuard Home"})
-
-    @api_route("/api/agh/restart", "POST")
-    def api_agh_restart(self, m, p, b, q):
-        if not aghome.agh_enabled() or not os.path.isfile(aghome.AGH_BIN):
-            return self.send(400, {"message": "AdGuard Home 没有开启或没有安装"})
-        aghome.agh_stop()
-        aghome.AGH_STATE.update(fails=0, next_start=0)
-        aghome.agh_start()
-        for _ in range(40):
-            if aghome.agh_serving():
-                break
-            time.sleep(0.25)
-        aghome.agh_sync_redirect()
-        return self.send(200, {"message": "已重启" if aghome.agh_serving() else "已重启，AdGuard Home 还在启动"})
 
     @api_route("/api/adblock/update", "POST")
     def api_adblock_update_post(self, m, p, b, q):
@@ -23471,6 +21737,7 @@ class RulesAPI:
         if ok:
             rs_drop_removed(prev)
             tp_apply()
+            lc_after_restore()  # 旧快照带回了 v9.3.3 前的内置 DNS 过滤设置：面板拦截已恢复，补下载列表
         return self.reply(ok, ("已恢复到 " + time.strftime("%m-%d %H:%M", time.localtime(snap["t"])) + " 的配置" + note) if ok else msg)
 
     @api_route("/api/dnsquery", "POST")
@@ -23520,6 +21787,7 @@ from .notify import WD, WD_EVENTS_MAX, core_proc_alive, tg_send, wd_counts
 from .latency import BG_FILE, bg_fetch, bg_meta, bg_meta_save, bg_save
 from .logstream import ticket_new
 from .adblock import ab_compose, fmt_size
+from .legacy_cleanup import lc_after_restore
 from .logclean import LOG_STATE, log_clean, log_sizes
 from .schedule import SCHED, TASK_NAMES, run_task, sched_event, sub_sched_view
 from .devices import tun_runtime_error
@@ -23685,7 +21953,7 @@ class SysAPI:
         """轻量心跳：前端 15 秒轮询，version 变化时才拉全量 /api/state。
         version = 配置版本（data.json 每次 save 自增）+ 订阅节点名单版本（新订阅下载完、节点增删时地区组会变）"""
         return self.send(200, {"ok": True, "core": active_core(), "version": f"{config_version()}.{provider_rev()}",
-                               **dict(zip(("ad_today", "ad_src"), ad_today()))})
+                               "ad_today": ad_today()})
 
     @api_route("/api/config", "GET")
     def api_config_get(self, m, p, b, q):
@@ -24184,6 +22452,7 @@ class SysAPI:
             if rok:
                 rs_drop_removed(st["prev"])
                 tp_apply()
+                lc_after_restore()
             msg += ("核心已重载：" if rok else "设置已撤销：") + rmsg
             ok = rok
         if restored:
@@ -24344,6 +22613,7 @@ class SysAPI:
         if ok:
             rs_drop_removed(prev)
             tp_apply()
+            lc_after_restore()  # 备份带回了 v9.3.3 前的内置 DNS 过滤设置：面板拦截已恢复，补下载列表
         return self.reply(ok, ("已恢复，" if ok else "") + msg + renames_note(renames) + (note if ok else ""))
 
     @api_route("/api/logticket", "POST")
@@ -24357,7 +22627,7 @@ from collections import deque
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from .errlog import log_err
-from . import aghome, entry, ruledup, share
+from . import entry, ruledup, share
 from .mihomo import dns_cfg
 from .base import MAX_BODY, upd_begin, upd_busy_msg
 from .data import load
@@ -24558,7 +22828,6 @@ class H(NodesAPI, SubsAPI, RulesAPI, SysAPI, BaseHTTPRequestHandler):
         if m == "GET" and p.startswith("/share/"):  # 订阅分享（v9.2.0）：凭令牌只读，客户端带不了面板密码 / 请求头
             return self.share_get(p[len("/share/"):], u.query)
         why = self.guard(m, p)
-        host = self.headers.get("Host") or ""
         if why:
             if self.pending_body():  # 被拒绝的请求不读它的 body，回应后直接关闭连接
                 self._want_close = True
@@ -24567,8 +22836,6 @@ class H(NodesAPI, SubsAPI, RulesAPI, SysAPI, BaseHTTPRequestHandler):
             if self.pending_body():
                 self._want_close = True
             return self.send(401, {"message": "未登录", "auth": True})
-        if p == "/agh" or p.startswith("/agh/"):  # 内置 AdGuard Home 的管理页（它只监听 127.0.0.1，经面板登录后反向代理）
-            return self.agh_proxy(m, u, host)
         if not self.read_body():
             return
         if m == "GET" and (p in ("/", "/index.html") or p.lstrip("/") in STATIC_TYPES):
@@ -24605,79 +22872,6 @@ class H(NodesAPI, SubsAPI, RulesAPI, SysAPI, BaseHTTPRequestHandler):
                 self.close_connection = True
                 return
             return self.send(500, {"message": "内部错误"})
-
-    HOP = {"connection", "keep-alive", "proxy-connection", "transfer-encoding", "te", "trailer", "upgrade", "host", "cookie",
-           "authorization", "x-shunt", "x-token", "x-password", "content-length"}
-
-    def agh_proxy(self, m, u, host):
-        """/agh/… → 127.0.0.1:3053/…。AdGuard Home 自身不设账号，靠这里把关：要面板登录；写操作还要同源（Origin / Referer）"""
-        import http.client
-        if not auth_request_ok(self.headers):
-            if self.pending_body():
-                self._want_close = True
-            if m in ("GET", "HEAD"):
-                self.send_response(302)
-                self.send_header("Location", "/")
-                self.send_header("Content-Length", "0")
-                self.sec_headers()
-                self.end_headers()
-                return
-            return self.send(401, {"message": "未登录"})
-        if m not in ("GET", "HEAD"):
-            src = self.headers.get("Origin") or self.headers.get("Referer") or ""
-            if not src or urlparse(src).netloc.lower() != host.lower():
-                if self.pending_body():
-                    self._want_close = True
-                return self.send(403, {"message": "跨站请求已拒绝"})
-        if not self.read_body():
-            return
-        if u.path == "/agh":
-            self.send_response(302)
-            self.send_header("Location", "/agh/")
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-            return
-        if not aghome.agh_running():
-            msg = "AdGuard Home 没有运行：在面板「广告拦截」页开启或安装后再打开" if aghome.agh_enabled() else "内置 AdGuard Home 没有开启"
-            return self.send(503, ("<!doctype html><meta charset=utf-8><div style='font:15px/1.7 system-ui;margin:40px auto;max-width:600px'>"
-                                   f"{msg}</div>").encode(), "text/html")
-        path = (u.path[4:] or "/") + (f"?{u.query}" if u.query else "")
-        hd = {k: v for k, v in self.headers.items() if k.lower() not in self.HOP}
-        hd["Host"] = f"127.0.0.1:{aghome.AGH_WEB_PORT}"
-        if "Origin" in hd:
-            hd["Origin"] = f"http://127.0.0.1:{aghome.AGH_WEB_PORT}"  # 它会核对 Origin 与 Host 是否一致
-        if "Referer" in hd:
-            hd.pop("Referer")
-        fix_test = u.path.rstrip("/") == "/agh/control/test_upstream_dns"
-        if fix_test:  # 要改写它的结果：不要压缩
-            hd = {k: v for k, v in hd.items() if k.lower() != "accept-encoding"}
-        try:
-            conn = http.client.HTTPConnection("127.0.0.1", aghome.AGH_WEB_PORT, timeout=60)
-            conn.request(m, path, body=self._raw if self._raw or m not in ("GET", "HEAD") else None, headers=hd)
-            r = conn.getresponse()
-            body = r.read(64 << 20) if m != "HEAD" else b""
-            if fix_test and r.status == 200 and body:
-                body = aghome.agh_fix_test(body)
-        except Exception as e:
-            return self.send(502, {"message": f"连不上 AdGuard Home：{e}"})
-        finally:
-            try:
-                conn.close()
-            except Exception:
-                pass
-        self.send_response(r.status)
-        for k, v in r.getheaders():
-            kl = k.lower()
-            if kl in self.HOP or kl == "set-cookie":
-                continue
-            if kl == "location" and v.startswith("/"):
-                v = "/agh" + v
-            self.send_header(k, v)
-        if r.status >= 200 and r.status not in (204, 304):
-            self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        if body:
-            self.wfile.write(body)
 
     def share_get(self, token, query):
         a = acl_cfg()
@@ -24893,7 +23087,7 @@ import ipaddress, os, re, signal, ssl, sys, threading, time
 
 from .svcmigrate import svc_migrate
 from .errlog import log_err
-from . import adblock, aghome, entry, failover, gguard, stats
+from . import adblock, entry, legacy_cleanup, failover, gguard, stats
 from .base import CERT, KEY, PANEL_DIR, PORT
 from . import base
 from .data import load, update
@@ -24990,8 +23184,7 @@ def tp_env():
             f"MODE={d['proxy_mode']}\\nDNS_ALL={1 if dns_cfg(d)['block_bypass'] else 0}\\n"
             f"MSS={1 if (d.get('proxy_mode') in ('tproxy', 'tun') and (d.get('tun') or {}).get('mss_clamp')) else 0}"
             + "\\nSTANDBY_DNS='%s'\\nSTANDBY_DNS6='%s'" % standby_dns(d)  # v9.2.60 核心停止时 53 转发给直连 DNS（tproxy.sh standby）
-            + entry.tp_env_line(d)  # v9.2.0 入口旁路：没打开时为空，输出与以前一致
-            + aghome.agh_tp_env_line(d))  # 内置 AdGuard Home 在服务时 53 重定向到它（DNS_PORT=5335），否则为空（默认 1053）
+            + entry.tp_env_line(d))  # v9.2.0 入口旁路：没打开时为空，输出与以前一致
 
 
 def write_prep(path=None):
@@ -25143,7 +23336,7 @@ def main():
     AD_STATS = adblock.AD_STATS = AdStats()
     for target, args in ((STATS.loop, ()), (monitor_loop, ()), (AD_STATS.loop, ()), (AD_STATS.dns_loop, ()), (live_loop, ("/traffic",)),
                          (live_loop, ("/memory",)), (log_loop, ()), (sched_loop, ()), (rdns_loop, ()), (startup_migrate, ()), (gguard.loop, ()), (failover.fo_loop, ()),
-                         (aghome.agh_watch_loop, ())):
+                         (legacy_cleanup.lc_run, ())):  # v9.3.3 移除内置 AdGuard Home：升级后自动卸载（没有残留时什么都不做）
         threading.Thread(target=target, args=args, daemon=True).start()
     try:
         opt_migrate_confd()
