@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.4.3-preview.1110+bf49999"
+PANEL_VERSION = "9.4.4-preview.1112+6e3e6b6"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -30,6 +30,7 @@ MODULES = [
     "groups",
     "via",
     "lbsel",
+    "latsel",
     "mihomo",
     "validate",
     "core",
@@ -377,7 +378,8 @@ TUN_DEFAULT = {"stack": "auto", "device": "Meta", "auto_redirect": True, "strict
                "mtu": 9000, "quic_block": True, "mss_clamp": False, "multi_queue": False}  # multi_queue：v9.2.5 sing-box 1.15+ 多队列，默认关
 GROUPS_DEFAULT = {"type": "url-test", "lb": True, "rr": True, "auto": True, "strategy": "consistent-hashing", "interval": 60,
                   "tolerance": 50, "url": "https://www.gstatic.com/generate_204", "extra": True, "other": True, "lazy": True,
-                  "lgbm": False, "lb_low": True, "lb_ratio": 1.5, "lb_cap": 300, "lb_keep": 2}
+                  "lgbm": False, "lb_low": True, "lb_ratio": 1.5, "lb_cap": 300, "lb_keep": 2,
+                  "lat_on": True, "lat_max": 300}  # lat_*：延迟阈值筛选（v9.4.4，latsel）
 SCHED_DEFAULT = {"sub_update": "04:00", "core_restart": "", "geo_update": "", "latency": 0}
 DEFAULT = {"secret": "", "mode": "rule", "tproxy": True, "subs": [], "rules": [],
            "rulesets": [], "bypass": [], "tests": None, "sub_interval": 86400, "region_groups": True,
@@ -403,7 +405,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.4.3-preview.1110+bf49999"
+PANEL_VERSION = "9.4.4-preview.1112+6e3e6b6"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -3226,8 +3228,9 @@ def lb_strict(cands, samples, c, now):
     return [n for n in cands if n not in ks]
 
 
-def lb_tick(gc, samples_fn, probe_fn=None, now=None):
+def lb_tick(gc, samples_fn, probe_fn=None, now=None, lat_hold=0):
     """定时评估（看门狗每 10 分钟、refresh_regions 之前）：更新计数，到时间且有变化时写入新的排除名单。
+    lat_hold：延迟阈值筛选（latsel）上次调整成员的时间，与它共用「每小时最多重载一次」（同一轮里一起生效时传 0）。
     返回变化的组 {组: (加入, 移出)}（空 = 不需要重载）"""
     c = lb_cfg(gc)
     if not c["on"] or not CANDS:
@@ -3243,7 +3246,9 @@ def lb_tick(gc, samples_fn, probe_fn=None, now=None):
             samples = samples_fn()
     st = lb_state()
     tol = (gc or {}).get("tolerance")
-    old_x = {g: lb_prev_x(st, g, v, tol) for g, v in groups.items()}
+    # 只看当前候选里的节点：候选变了（订阅换节点、v9.4.4 延迟阈值筛选移出了节点）时，名单里已不在候选的名字
+    # 以前会被当成「重新加入」，给它清计数时 KeyError，整轮评估中断
+    old_x = {g: [n for n in lb_prev_x(st, g, v, tol) if n in v] for g, v in groups.items()}
     streaks = (st or {}).get("s") or {}
     new_x, new_s, changed = {}, {}, {}
     for g, cands in groups.items():
@@ -3252,7 +3257,7 @@ def lb_tick(gc, samples_fn, probe_fn=None, now=None):
         if set(nx) != set(old_x[g]):
             changed[g] = ([n for n in old_x[g] if n not in nx], [n for n in nx if n not in old_x[g]])
     applied = (st or {}).get("applied") or 0
-    if changed and now - applied >= LB_APPLY_MIN:
+    if changed and now - applied >= LB_APPLY_MIN and now - (lat_hold or 0) >= LB_APPLY_MIN:
         for g, (added, removed) in changed.items():
             for n in added + removed:
                 new_s[g][n] = [0, 0, new_s[g][n][2]]
@@ -3288,6 +3293,335 @@ def lb_status(gc):
         grp[g] = {"total": len(v), "excluded": x}
     return {"on": c["on"], "applied": int((st or {}).get("applied") or 0), "groups": grp}
 '''
+_SRC['shunt.latsel'] = '''"""延迟阈值筛选（v9.4.4）：轮询 / 哈希（负载均衡）、竞技（url-test / smart）组只从延迟 ≤ 阈值的节点里选。
+
+带宽择优（bwtest）由面板自己测、自己选，直接在测速候选上按同一阈值筛（不改配置、不重载），见 bwtest.run_round。
+
+两种内核都没有「运行中改组成员」的接口（mihomo 的 load-balance / url-test、sing-box 的 urltest / loadbalance 都只能靠配置），
+所以和负载均衡低延迟筛选（lbsel，v9.2.18）一样，由面板按测速结果维护每组的「入选名单」，生成配置时只读名单：
+  - 名单在状态文件 latsel.json（{"inc": {组: [入选节点] | null}, "s": 计数, "applied": 时间, "max": 生成名单时的阈值}）；
+    null = 当前没有达标节点，临时退回全部成员（不让组空掉断网）；组不在名单里 = 还没评估过，不筛；
+  - 生成配置不读实时延迟：测速抖动本身不会让配置变，refresh_regions 不会因此反复重载；
+  - 每 10 分钟（看门狗 regions_tick）评估：只用 20 分钟内的测速，超时（0）/ 没测过的节点不算达标；
+    组外节点连续 2 轮 ≤ 阈值才加入，组内节点连续 2 轮超过阈值或超时才移出；因此而重载每小时最多一次，
+    并与负载均衡低延迟筛选共用这一小时（同一轮里两者一起生效，只重载一次）；
+  - 例外（立即生效，不等一小时）：组内节点全部测速失败、而组外还有可用节点时（避免断网），
+    每分钟检查一次（lat_urgent，只读核心已有的测速结果，不额外测速）；改了阈值 / 刚开启时按当前测速直接重算；
+  - 组里一个达标节点都没有：退回全部成员（竞技组由内核选最快的，负载均衡组再经 lbsel 的相对筛选，等于 v9.4.3 的行为）；
+  - 用户在面板里固定（📌）了竞技组的某个节点：这个节点始终保留在名单里，固定不会因筛选失效。
+关闭时生成配置、评估都完全跳过，行为与 v9.4.3 一致。
+"""
+import os
+import time
+
+from .base import PANEL_DIR
+from .data import read_json, write_json
+from .errlog import log_err
+
+LAT_DEFAULTS = {"lat_on": True, "lat_max": 300}
+LAT_RANGE = (50, 2000)
+LAT_TYPES = ("load-balance", "url-test", "smart")  # 参与筛选的组类型（故障转移 / 选择组不筛）
+LAT_FRESH = 1200      # 只用 20 分钟内的测速
+LAT_STREAK = 2        # 连续 2 轮达标才加入、连续 2 轮不达标才移出
+LAT_APPLY_MIN = 3600  # 因成员调整的重载至少隔 1 小时（组内全部不通时例外）
+LAT_PROBE_AGE = 480   # 候选节点超过 8 分钟没有测速时由面板补测（与 lbsel 一致）
+LCANDS = {}           # {组: [候选节点]}：最近一次生成配置时记下（只含节点，不含组 / DIRECT）
+LKIND = {}            # {组: "lb" | "race"}
+_LAT_MISS = object()
+
+
+def lat_cfg(gc):
+    """策略组设置里的延迟阈值参数（越界 / 非数字时用默认值）"""
+    gc = gc or {}
+    v = gc.get("lat_max", LAT_DEFAULTS["lat_max"])
+    try:
+        if isinstance(v, bool):
+            raise ValueError
+        v = int(v)
+    except (TypeError, ValueError, OverflowError):
+        v = LAT_DEFAULTS["lat_max"]
+    if not LAT_RANGE[0] <= v <= LAT_RANGE[1]:
+        v = LAT_DEFAULTS["lat_max"]
+    return {"on": bool(gc.get("lat_on", LAT_DEFAULTS["lat_on"])), "max": v}
+
+
+def _lat_file():
+    return os.path.join(PANEL_DIR, "latsel.json")
+
+
+def lat_state():
+    st = read_json(_lat_file(), None)
+    if not isinstance(st, dict) or not isinstance(st.get("inc"), dict):
+        return None
+    inc = {}
+    for g, v in st["inc"].items():
+        if v is None:
+            inc[g] = None
+        elif isinstance(v, list):
+            inc[g] = [n for n in v if isinstance(n, str)]
+    st["inc"] = inc
+    if not isinstance(st.get("s"), dict):
+        st["s"] = {}
+    a = st.get("applied")
+    if not isinstance(a, (int, float)) or isinstance(a, bool):
+        st["applied"] = 0
+    return st
+
+
+def lat_applied():
+    """上次因延迟阈值调整成员的时间（lbsel 据此与本筛选共用「每小时最多重载一次」）"""
+    st = lat_state()
+    return (st or {}).get("applied") or 0
+
+
+def lat_state_save(st):
+    try:
+        write_json(_lat_file(), st)
+    except OSError as e:
+        log_err("延迟阈值筛选状态", e)
+
+
+def lat_effective(cands, inc):
+    """名单 → 实际成员与是否回退：(成员, 回退?)。inc 为 _LAT_MISS（未评估）时不筛也不算回退"""
+    if inc is _LAT_MISS:
+        return list(cands), False
+    if inc is None:
+        return list(cands), True
+    s = set(inc)
+    keep = [n for n in cands if n in s]
+    return (keep, False) if keep else (list(cands), True)
+
+
+def lat_apply_all(cmap, gc, kinds=None):
+    """生成配置时：{组: [候选节点]} → {组: 实际成员}。只读状态文件，不读实时延迟。同时记下候选（LCANDS，整体替换）。
+    关闭时原样返回（与 v9.4.3 一致）"""
+    cmap = {g: list(dict.fromkeys(v)) for g, v in cmap.items()}
+    LCANDS.clear()
+    LCANDS.update(cmap)
+    LKIND.clear()
+    LKIND.update({g: (kinds or {}).get(g, "race") for g in cmap})
+    c = lat_cfg(gc)
+    if not c["on"]:
+        return {g: list(v) for g, v in cmap.items()}
+    st = lat_state()
+    inc = (st or {}).get("inc") or {}
+    out = {}
+    for g, cands in cmap.items():
+        out[g] = list(cands) if len(cands) < 2 else lat_effective(cands, inc.get(g, _LAT_MISS))[0]
+    return out
+
+
+def _lat_fresh(samples, n, now):
+    s = samples.get(n)
+    if not s or now - s[1] > LAT_FRESH:
+        return None
+    return s
+
+
+def lat_qualified(cands, samples, th, now):
+    """≤ 阈值的节点（按候选顺序）；超时 / 没测过 / 测速过期的不算"""
+    out = []
+    for n in cands:
+        s = _lat_fresh(samples, n, now)
+        if s and 0 < s[0] <= th:
+            out.append(n)
+    return out
+
+
+def lat_strict(cands, samples, th, now, pin=None):
+    """不带迟滞的直接筛选：返回入选名单；一个达标的都没有时 None（退回全部）"""
+    q = lat_qualified(cands, samples, th, now)
+    if not q:
+        return None
+    if pin in cands and pin not in q:
+        q = [n for n in cands if n in q or n == pin]
+    return q
+
+
+def _lat_urgent(cands, inc, samples, now):
+    """组内（实际成员）没有一个可用、至少一个确认超时，而组外还有可用节点：要立即退回 / 换名单"""
+    mem, _ = lat_effective(cands, inc)
+    ms = set(mem)
+    alive_in = dead_in = alive_out = False
+    for n in cands:
+        s = _lat_fresh(samples, n, now)
+        if not s:
+            continue
+        if n in ms:
+            if s[0] > 0:
+                alive_in = True
+            else:
+                dead_in = True
+        elif s[0] > 0:
+            alive_out = True
+    return not alive_in and dead_in and alive_out
+
+
+def lat_eval(cands, inc, streaks, samples, th, now, pin=None):
+    """评估一个组：返回 (提议的名单, 新计数, 是否紧急)。inc：当前名单（_LAT_MISS = 未评估，None = 回退）"""
+    if inc is _LAT_MISS:
+        return lat_strict(cands, samples, th, now, pin), {}, False
+    ns = {}
+    for n in cands:
+        v = streaks.get(n)
+        ns[n] = list(v) if isinstance(v, list) and len(v) == 3 else [0, 0, 0]
+    q = lat_qualified(cands, samples, th, now)
+    if _lat_urgent(cands, inc, samples, now):
+        return lat_strict(cands, samples, th, now, pin), ns, True
+    if inc is None:  # 回退中：有达标节点就恢复筛选
+        return (lat_strict(cands, samples, th, now, pin) if q else None), ns, False
+    cur = set(inc)
+    for n in cands:
+        good, bad, at = ns[n]
+        s = _lat_fresh(samples, n, now)
+        if s and s[1] > at:
+            ok = 0 < s[0] <= th
+            if n in cur:
+                bad, good = (bad + 1 if not ok else 0), 0
+            else:
+                good, bad = (good + 1 if ok else 0), 0
+            ns[n] = [good, bad, s[1]]
+    new = [n for n in cands if (n in cur and ns[n][1] < LAT_STREAK) or (n not in cur and ns[n][0] >= LAT_STREAK)]
+    if not q:
+        new = None
+    elif not set(new) & set(q):  # 留下的一个都不达标了：直接换成达标的
+        new = list(q)
+    if new is not None and pin in cands and pin not in new:
+        new = [n for n in cands if n in new or n == pin]
+    return new, ns, False
+
+
+def _lat_same(cands, a, b):
+    """实际成员是否相同（只看成员：未评估与回退都是全部成员，配置一样）"""
+    return lat_effective(cands, a)[0] == lat_effective(cands, b)[0]
+
+
+def _lat_stale(groups, samples, now):
+    """测速超过 LAT_PROBE_AGE 的候选节点，最久没测的排前面（补测预算有限时轮流补）"""
+    names = list(dict.fromkeys(n for v in groups.values() for n in v
+                               if not samples.get(n) or now - samples[n][1] > LAT_PROBE_AGE))
+    return sorted(names, key=lambda n: (samples.get(n) or (0, 0))[1])
+
+
+def lat_tick(gc, samples_fn, probe_fn=None, pinned=None, now=None, lb_applied=0):
+    """定时评估（看门狗每 10 分钟）：返回变化的组 {组: (加入, 移出, 回退?)}（空 = 不需要重载）。
+    pinned：{组: 固定的节点} 或返回它的函数；lb_applied：负载均衡低延迟筛选上次调整的时间（共用每小时一次）"""
+    c = lat_cfg(gc)
+    if not c["on"] or not LCANDS:
+        return {}
+    now = now or time.time()
+    groups = {g: list(v) for g, v in LCANDS.items() if len(v) >= 2}
+    samples = samples_fn()
+    if probe_fn:
+        stale = _lat_stale(groups, samples, now)
+        if stale:
+            probe_fn(stale)
+            samples = samples_fn()
+    if callable(pinned):  # 固定的节点要在取测速（读 /proxies）之后才知道
+        pinned = pinned()
+    pinned = pinned or {}
+    st = lat_state()
+    th = c["max"]
+    if st is None or st.get("max") != th:  # 刚开启 / 改了阈值（含恢复备份）：按当前测速直接重算
+        inc = {g: lat_strict(v, samples, th, now, pinned.get(g)) for g, v in groups.items()}
+        old = (st or {}).get("inc") or {}
+        changed = _lat_diff(groups, old, inc)
+        lat_state_save({"inc": inc, "s": {}, "applied": now if changed else ((st or {}).get("applied") or 0), "max": th})
+        return changed
+    old = st["inc"]
+    streaks = st["s"]
+    new_inc, new_s, urgent = {}, {}, set()
+    for g, cands in groups.items():
+        cur = old.get(g, _LAT_MISS)
+        nx, ns, urg = lat_eval(cands, cur, streaks.get(g) or {}, samples, th, now, pinned.get(g))
+        new_inc[g], new_s[g] = nx, ns
+        if urg and not _lat_same(cands, cur, nx):
+            urgent.add(g)
+    applied = st.get("applied") or 0
+    changed = _lat_diff(groups, old, new_inc)
+    if changed and now - max(applied, lb_applied or 0) >= LAT_APPLY_MIN:
+        take = set(changed)
+    else:
+        take = urgent & set(changed)
+        changed = {g: v for g, v in changed.items() if g in take}
+    use = {}
+    for g in groups:  # 实际成员不变的组直接采用新名单（配置不变，例如未评估 → 回退）；成员有变的只采用这次生效的
+        v = new_inc[g] if (g in take or g not in _lat_diff({g: groups[g]}, old, new_inc)) else old.get(g, _LAT_MISS)
+        if v is not _LAT_MISS:
+            use[g] = v
+    if changed:
+        for g in changed:
+            new_s[g] = {n: [0, 0, v[2]] for n, v in (new_s.get(g) or {}).items()}
+        applied = now
+    lat_state_save({"inc": use, "s": new_s, "applied": applied, "max": th})
+    return changed
+
+
+def _lat_diff(groups, old, new):
+    out = {}
+    for g, cands in groups.items():
+        a, b = old.get(g, _LAT_MISS), new.get(g, _LAT_MISS)
+        if _lat_same(cands, a, b):
+            continue
+        ma, _ = lat_effective(cands, a)
+        mb, fb = lat_effective(cands, b)
+        out[g] = ([n for n in mb if n not in ma], [n for n in ma if n not in mb], fb)
+    return out
+
+
+def lat_urgent(gc, samples, now=None):
+    """每分钟的紧急检查：只看已有测速，组内全部超时且组外有可用节点的组立即换名单。返回变化的组"""
+    c = lat_cfg(gc)
+    if not c["on"] or not LCANDS:
+        return {}
+    st = lat_state()
+    if st is None or st.get("max") != c["max"]:
+        return {}
+    now = now or time.time()
+    groups = {g: v for g, v in LCANDS.items() if len(v) >= 2 and g in st["inc"]}
+    new = dict(st["inc"])
+    for g, cands in groups.items():
+        if _lat_urgent(cands, st["inc"][g], samples, now):
+            new[g] = lat_strict(cands, samples, c["max"], now)
+    changed = _lat_diff(groups, st["inc"], new)
+    if changed:
+        s = st["s"]
+        for g in changed:
+            s[g] = {n: [0, 0, v[2]] for n, v in (s.get(g) or {}).items() if isinstance(v, list) and len(v) == 3}
+        lat_state_save({"inc": new, "s": s, "applied": now, "max": c["max"]})
+    return changed
+
+
+def lat_reseed(gc, samples, pinned=None, now=None):
+    """改了延迟阈值设置：按当前测速直接重算（不等迟滞）。关闭时清空状态（以后再开启从头评估）"""
+    now = now or time.time()
+    c = lat_cfg(gc)
+    if not c["on"]:
+        lat_state_save({"inc": {}, "s": {}, "applied": 0, "max": c["max"]})
+        return {}
+    pinned = pinned or {}
+    inc = {g: lat_strict(v, samples, c["max"], now, pinned.get(g)) for g, v in LCANDS.items() if len(v) >= 2}
+    lat_state_save({"inc": inc, "s": {}, "applied": now, "max": c["max"]})
+    return inc
+
+
+def lat_status(gc):
+    """界面显示：{"on", "max", "applied", "groups": {组: {"n": 实际成员数, "m": 候选数, "fb": 回退?, "wait": 未评估?, "kind"}}}"""
+    c = lat_cfg(gc)
+    out = {"on": c["on"], "max": c["max"], "applied": 0, "groups": {}}
+    if not c["on"]:
+        return out
+    st = lat_state()
+    inc = (st or {}).get("inc") or {}
+    out["applied"] = int((st or {}).get("applied") or 0)
+    for g, v in LCANDS.items():
+        if len(v) < 2:
+            continue
+        cur = inc.get(g, _LAT_MISS)
+        mem, fb = lat_effective(v, cur)
+        out["groups"][g] = {"n": len(mem), "m": len(v), "fb": fb, "wait": cur is _LAT_MISS, "kind": LKIND.get(g, "race")}
+    return out
+'''
 _SRC['shunt.mihomo'] = '''"""生成配置"""
 import ipaddress, json, os, re, shlex, threading, time
 
@@ -3301,6 +3635,7 @@ from .data import LB_KINDS, auto_name, lb_name, region_label, rs_file, safe
 from . import gguard, hotswitch, landing, ruledup, via as via_mod
 from .groups import bw_resolve, keep_name, clean_custom_group, gcfg, group_opts, names_rx, pick_plan, provider_nodes, region_plan, rx, rx_or, sub_orig_nodes, sub_removed
 from .lbsel import lb_apply_all
+from .latsel import LAT_TYPES, lat_apply_all
 from .ruleutil import AB_RULE_ONLY, DOMAIN_RX, LOGICAL_RX, adblock_providers, adblock_scopes, complete_rule, dns_policy_of, norm_rule, \\
     rule_policy_index, split_rule
 from .sb_common import active_core
@@ -4263,13 +4598,14 @@ def validate_dns(dc, d):
 
 
 def lb_mihomo(groups, node_set, gc, d=None):
-    """负载均衡组（地区哈希 / 轮询与自定义 load-balance）只用低延迟节点（v9.2.18，见 lbsel）：
+    """负载均衡组（地区哈希 / 轮询与自定义 load-balance）只用低延迟节点（v9.2.18，见 lbsel）；
+    负载均衡与竞技（url-test / smart）组只从延迟 ≤ 阈值的节点里选（v9.4.4，见 latsel，先于 lbsel）：
     手动节点直接从 proxies 去掉；订阅节点不能写进 proxies，按原名精确追加到 exclude-filter。
-    成员只取决于 lbsel.json 的排除名单，测速变化本身不会让配置变（refresh_regions 不会因此反复重载）"""
+    成员只取决于 latsel.json / lbsel.json 的名单，测速变化本身不会让配置变（refresh_regions 不会因此反复重载）"""
     pn = provider_nodes(d=d)
-    cmap, parts = {}, {}
+    cmap, parts, kinds = {}, {}, {}
     for g in groups:
-        if g.get("type") != "load-balance":
+        if g.get("type") not in LAT_TYPES:
             continue
         man = [m for m in g.get("proxies") or [] if m in node_set]
         subs = []
@@ -4286,12 +4622,17 @@ def lb_mihomo(groups, node_set, gc, d=None):
                     subs.append(n)
         cmap[g["name"]] = man + subs
         parts[g["name"]] = (set(man), subs)
-    res = lb_apply_all(cmap, gc)
+        kinds[g["name"]] = "lb" if g["type"] == "load-balance" else "race"
+    lat = lat_apply_all(cmap, gc, kinds)  # 关闭时原样返回
+    res = dict(lat)
+    res.update(lb_apply_all({g: lat[g] for g in cmap if kinds[g] == "lb"}, gc))
     for g in groups:
         if g.get("name") not in parts:
             continue
         keep = set(res[g["name"]])
         man, subs = parts[g["name"]]
+        if all(n in keep for n in cmap[g["name"]]):
+            continue  # 没有排除任何节点：组原样不动
         if g.get("proxies"):
             pl = [m for m in g["proxies"] if m not in man or m in keep]
             if pl:
@@ -7052,6 +7393,7 @@ from . import hotswitch, ruledup
 from .data import _atomic_write, auto_name, lb_dropped_names, lb_names, lb_old_name, load, rs_file, safe, write_json
 from .groups import bw_resolve, keep_name, clean_custom_group, gcfg, pick_plan, prio_groups, prov_set, rx, sub_orig_nodes
 from .lbsel import lb_apply_all
+from .latsel import LAT_TYPES, lat_apply_all
 from .mihomo import BUILTIN_GEO, mh_has_gvisor, RS_SB_EXTS, build_config, build_rule_providers, dns_cfg, migrate_ruleset_cache, policy_parts, tun_params, write_atomic, write_config
 from .corehttp import core_json
 from .sb_common import CORE_PID, SB_BIN, SB_CONF, SB_DIR, SB_RULE_DIR, SB_STATE, active_core
@@ -7473,6 +7815,7 @@ def sb_group_outbounds(cfg, gc, node_names, prov_names, warn, picks=None, fork=F
     known = set(node_names) | set(all_sub) | gnames
     node_set = set(node_names) | set(all_sub)
     lb_outs = []  # [(出站, 候选节点)]：负载均衡组的低延迟筛选在全部生成后统一做（lbsel）
+    lat_outs = []  # [(出站, 候选节点, 种类)]：负载均衡 / 竞技组的延迟阈值筛选（latsel，v9.4.4，先于 lbsel）
     for g in groups:
         members = []
         for m in g.get("proxies") or []:
@@ -7507,15 +7850,24 @@ def sb_group_outbounds(cfg, gc, node_names, prov_names, warn, picks=None, fork=F
                  "url": g.get("url") or gc["url"], "interval": f"{max(int(g.get('interval') or gc['interval']), 30)}s"}
             sb_idle(o, not g.get("lazy", True))
             lb_outs.append((o, [m for m in members if m in node_set]))
+            lat_outs.append((o, [m for m in members if m in node_set], "lb"))
         else:
             o = {"type": "urltest", "tag": g["name"], "outbounds": members, "url": g.get("url") or gc["url"],
                  "interval": f"{max(int(g.get('interval') or gc['interval']), 30)}s",
                  "tolerance": int(g.get("tolerance") if g.get("tolerance") is not None else gc["tolerance"]),
                  "interrupt_exist_connections": False}
             sb_idle(o, g["type"] == "url-test" and not g.get("lazy", True))
+            if g["type"] in LAT_TYPES:  # 竞技 / 自动测速，以及官方内核下改成 urltest 的负载均衡组（故障转移不筛）
+                lat_outs.append((o, [m for m in members if m in node_set], "race"))
         outbounds.append(o)
     # 负载均衡只用低延迟节点（v9.2.18）：成员只取决于 lbsel.json 的排除名单，测速变化本身不会让配置变
-    res = lb_apply_all({o["tag"]: c for o, c in lb_outs}, gc)
+    # 延迟阈值筛选（v9.4.4）：成员只取决于 latsel.json 的名单；关闭时原样返回。负载均衡组再经 lbsel 的相对筛选
+    lat = lat_apply_all({o["tag"]: c for o, c, _ in lat_outs}, gc, {o["tag"]: k for o, _, k in lat_outs})
+    for o, c, k in lat_outs:
+        if k == "race" and len(lat[o["tag"]]) < len(set(c)):
+            keep, cs = set(lat[o["tag"]]), set(c)
+            o["outbounds"] = [m for m in o["outbounds"] if m not in cs or m in keep]
+    res = lb_apply_all({o["tag"]: lat[o["tag"]] for o, c in lb_outs}, gc)
     for o, c in lb_outs:
         keep, cs = set(res[o["tag"]]), set(c)
         o["outbounds"] = [m for m in o["outbounds"] if m not in cs or m in keep]
@@ -13747,7 +14099,8 @@ from .sb_config import sb_fake_providers
 from .sysopt import proxy_opener
 from .nodeprobe import fill_group, probe_nodes
 from .groups import gcfg
-from .lbsel import LB_PROBE_BUDGET, lb_tick
+from .lbsel import LB_PROBE_BUDGET, lb_state, lb_tick
+from .latsel import LCANDS, lat_applied, lat_cfg, lat_state, lat_tick, lat_urgent
 from .notify import WD, check_nodes, core_alive, load_notified, notify, watchdog_tick
 # 核心只在内存里保存最近几次测速记录：重载配置、重启、切换内核后全部清空，订阅节点的记录又分散在
 # /proxies 与 /providers/proxies 两处，前端轮询时就会「一会有一会没有」。面板把每个节点最近一次的
@@ -14101,7 +14454,7 @@ def lb_samples():
                 if isinstance(v, dict) and isinstance(v.get("d"), int) and not isinstance(v.get("d"), bool)}
 
 
-def lb_check():
+def lb_check(lat_hold=0):
     """负载均衡低延迟筛选的定时评估（v9.2.18）：先从核心取最新测速，8 分钟内没测过的候选节点补测一次，
     再按迟滞规则更新 lbsel.json。成员有调整时紧接着的 refresh_regions 发现配置变了、重载一次"""
     if not core_alive():
@@ -14110,16 +14463,70 @@ def lb_check():
     def samples():
         proxies_merged()
         return lb_samples()
-    ch = lb_tick(gcfg(load()), samples, lambda names: probe_nodes(names, LB_PROBE_BUDGET))
+    ch = lb_tick(gcfg(load()), samples, lambda names: probe_nodes(names, LB_PROBE_BUDGET), lat_hold=lat_hold)
     for g, (added, removed) in ch.items():
         print(time.strftime("%F %T"), f"[负载均衡] {g} 低延迟成员调整：加入 {len(added)} 个 {added[:5]}，移出 {len(removed)} 个 {removed[:5]}", flush=True)
     return ch
 
 
+def pinned_now(px):
+    """竞技组里用户固定（📌）的节点 {组: 节点}：延迟阈值筛选始终保留它"""
+    return {g: p["fixed"] for g, p in (px or {}).items()
+            if isinstance(p, dict) and p.get("all") is not None and isinstance(p.get("fixed"), str) and p.get("fixed")}
+
+
+def lat_check():
+    """延迟阈值筛选的定时评估（v9.4.4）：与 lb_check 同一口径取测速、补测，按迟滞规则更新 latsel.json。
+    关闭时什么都不做。返回变化的组"""
+    gc = gcfg(load())
+    if not lat_cfg(gc)["on"] or not core_alive():
+        return {}
+    box = {}
+
+    def samples():
+        box["px"] = proxies_merged()
+        return lb_samples()
+    ch = lat_tick(gc, samples, lambda names: probe_nodes(names, LB_PROBE_BUDGET),
+                  pinned=lambda: pinned_now(box.get("px")), lb_applied=(lb_state() or {}).get("applied") or 0)
+    for g, (added, removed, fb) in ch.items():
+        print(time.strftime("%F %T"), f"[延迟阈值] {g} 成员调整：加入 {len(added)} 个 {added[:5]}，移出 {len(removed)} 个 {removed[:5]}"
+              + ("（没有达标节点，临时用全部成员）" if fb else ""), flush=True)
+    return ch
+
+
+def lat_watch():
+    """每分钟：延迟阈值筛选后组内节点全部超时、组外还有可用节点时立即换名单并重载（只读核心已有的测速，不额外测速）"""
+    gc = gcfg(load())
+    if not lat_cfg(gc)["on"] or not LCANDS:
+        return {}
+    st = lat_state()
+    if not st or not any(isinstance(v, list) and len(set(v) & set(LCANDS.get(g) or [])) < len(set(LCANDS.get(g) or []))
+                         for g, v in st["inc"].items()):
+        return {}  # 没有组在筛（未评估 / 回退 / 全部达标）：不可能「组内全不通而组外可用」
+    if not core_alive() or proxies_merged() is None:
+        return {}
+    ch = lat_urgent(gc, lb_samples())
+    if ch:
+        for g, (added, removed, fb) in ch.items():
+            print(time.strftime("%F %T"), f"[延迟阈值] {g} 组内节点全部超时，立即调整：加入 {len(added)} 个，移出 {len(removed)} 个"
+                  + ("（没有达标节点，临时用全部成员）" if fb else ""), flush=True)
+        refresh_regions()
+    return ch
+
+
 def regions_tick():
-    """看门狗每 10 分钟：负载均衡低延迟评估 → 地区分组 / 配置核对（有变化才重载）"""
+    """看门狗每 10 分钟：延迟阈值评估 → 负载均衡低延迟评估 → 地区分组 / 配置核对（有变化才重载）。
+    两种筛选共用「每小时最多重载一次」：同一轮里都有调整时一起生效，只重载一次"""
+    hold = 0
     try:
-        lb_check()
+        if lat_check():
+            hold = 0  # 本轮延迟阈值已调整：负载均衡这轮也可以一起生效
+        elif lat_cfg(gcfg(load()))["on"]:
+            hold = lat_applied()
+    except Exception as e:
+        log_err("延迟阈值筛选", e)
+    try:
+        lb_check(hold)
     except Exception as e:
         log_err("负载均衡低延迟筛选", e)
     return refresh_regions()
@@ -14130,7 +14537,7 @@ def monitor_loop():
     while True:
         time.sleep(WD_INTERVAL)
         n += 1
-        for fn, every in ((watchdog_tick, 1), (check_nodes, 20), (check_subs, 120), (regions_tick, 20)):
+        for fn, every in ((watchdog_tick, 1), (check_nodes, 20), (check_subs, 120), (regions_tick, 20), (lat_watch, 2)):
             if n % every == 0 or (fn is check_subs and n == 2):
                 try:
                     if fn is watchdog_tick or WD["status"] in ("ok", "off"):
@@ -14625,7 +15032,8 @@ from .corehttp import core, core_json
 from .data import load, read_json, safe, update, write_json
 from .errlog import log_err
 from .health import merge_delay
-from .groups import bw_resolve, keep_name
+from .groups import bw_resolve, gcfg, keep_name
+from .latsel import lat_cfg
 from .mihomo import mh_bin
 from .nodeprobe import fill_absent, manual_nodes, probe_nodes
 from .sb_common import SB_BIN, active_core
@@ -14640,7 +15048,8 @@ DL_MAX = 32 << 20  # 或 32MB，先到先停
 DEFAULT_CFG = {"enabled": False, "interval": 7200, "limit": 10, "nodes": []}
 BW_STATE = {"running": False, "current": "", "done": 0, "total": 0, "last_run": 0, "best": "", "error": "",
             "last_error": None,  # 最近一次单节点失败：{node, stage, msg, t}；stage：binary/instance/download/error
-            "last_try": 0}  # 最近一次开始测试的时间（成功失败都算），定时触发据此限制失败后的重试频率
+            "last_try": 0,  # 最近一次开始测试的时间（成功失败都算），定时触发据此限制失败后的重试频率
+            "lat": None}  # v9.4.4 延迟阈值筛选：这一轮 {"max", "q": 达标数, "total": 可用数, "fb": 没有达标、退回全部可用}
 RETRY_MIN = 600  # 一轮没测出结果（节点全不通、核心没起来等）后，定时任务至少隔这么久再试
 _BG_LOCK = threading.Lock()
 
@@ -15034,6 +15443,13 @@ def run_round():
             log_err("带宽择优", f"{len(nocfg)} 个节点取不到配置（订阅缓存里对不上核心的名字），本轮不测："
                     + "、".join(repr(x) for x in nocfg[:5]) + (" 等" if len(nocfg) > 5 else ""))
         cands = sorted(((n, v) for n, v in delays.items() if v > 0 and n in proxies), key=lambda x: x[1])
+        lc = lat_cfg(gcfg(d))
+        BW_STATE["lat"] = None
+        if lc["on"] and cands:
+            # v9.4.4 延迟阈值筛选：只测、只选延迟 ≤ 阈值的节点（本轮刚测的延迟）；一个达标的都没有时退回全部可用节点
+            q = [(n, v) for n, v in cands if v <= lc["max"]]
+            BW_STATE["lat"] = {"max": lc["max"], "q": len(q), "total": len(cands), "fb": not q}
+            cands = q or cands
         cands = cands[:max(1, int(cfg.get("limit") or DEFAULT_CFG["limit"]))]
         BW_STATE["total"] = len(cands)
         if not cands:
@@ -15125,7 +15541,8 @@ def status():
     return {"cfg": bw_cfg(), "running": BW_STATE["running"], "current": BW_STATE["current"],
             "done": BW_STATE["done"], "total": BW_STATE["total"],
             "last_run": BW_STATE["last_run"] or max([r.get("t", 0) for r in h.values()] or [0]),
-            "best": best, "error": BW_STATE["error"], "last_error": BW_STATE["last_error"], "results": h}
+            "best": best, "error": BW_STATE["error"], "last_error": BW_STATE["last_error"], "results": h,
+            "lat": BW_STATE.get("lat") if lat_cfg(gcfg(load())).get("on") else None}
 '''
 _SRC['shunt.ruletest'] = '''"""规则测试"""
 import ipaddress, json, re, socket, threading, time, urllib.request
@@ -21066,8 +21483,9 @@ from .core import conns_snapshot, refresh_regions, reload_core
 from .sb_common import active_core
 from .sb_config import sb_is_fork
 from .core_update import LGBM_FILE, lgbm_fetch_reload
-from .latency import RETEST, lb_samples, proxies_merged, px_slim
+from .latency import RETEST, lb_samples, pinned_now, proxies_merged, px_slim
 from .lbsel import LB_CAP_RANGE, LB_KEEP_RANGE, LB_RATIO_RANGE, lb_reseed, lb_status
+from .latsel import LAT_RANGE, lat_reseed, lat_status
 from .stats import arp_table
 from .ruletest import is_ip
 from .live import LIVE, memory_once
@@ -21080,6 +21498,7 @@ from . import via as via_mod
 from .webapi_base import api_route, validate_groups, sb_group_view
 
 LB_KEYS = ("lb_low", "lb_ratio", "lb_cap", "lb_keep")
+LAT_KEYS = ("lat_on", "lat_max")  # v9.4.4 延迟阈值筛选
 
 
 def agg_refs(d, name):
@@ -21114,12 +21533,13 @@ class NodesAPI:
                                "meta": meta, "core": active_core(d), "fork": sb and sb_is_fork(), "types": GROUP_TYPES, "strategies": LB_STRATEGIES,
                                "region_names": [r[0] for r in REGIONS], "primary": PRIMARY_REGIONS, "selector": sel,
                                "via": via_mod.via_map(d), "aggregates": via_mod.aggregates(d),
-                               "lb": lb_status(gcfg(d))})
+                               "lb": lb_status(gcfg(d)), "lat": lat_status(gcfg(d))})
 
     def save_groups_cfg(self, b):
         gc = gcfg(load())
         lb_old = [gc.get(k) for k in LB_KEYS]
-        for k in ("lb", "rr", "extra", "other", "lazy", "lgbm", "lb_low"):
+        lat_old = [gc.get(k) for k in LAT_KEYS]
+        for k in ("lb", "rr", "extra", "other", "lazy", "lgbm", "lb_low", "lat_on"):
             if k in b:
                 gc[k] = bool(b[k])
         try:
@@ -21138,6 +21558,19 @@ class NodesAPI:
                 gc["lb_keep"] = int(b["lb_keep"])
         except (TypeError, ValueError, OverflowError):
             return self.send(400, {"message": "低延迟筛选的倍数 / 上限 / 保留数必须是数字"})
+        if "lat_max" in b:  # v9.4.4 延迟阈值（ms）
+            v = b["lat_max"]
+            try:
+                if isinstance(v, bool) or (isinstance(v, float) and v != v):
+                    raise ValueError
+                v = float(v)
+                if v != int(v):
+                    raise ValueError
+                gc["lat_max"] = int(v)
+            except (TypeError, ValueError, OverflowError):
+                return self.send(400, {"message": "延迟阈值必须是整数（毫秒）"})
+            if not LAT_RANGE[0] <= gc["lat_max"] <= LAT_RANGE[1]:
+                return self.send(400, {"message": f"延迟阈值应在 {LAT_RANGE[0]}–{LAT_RANGE[1]} ms 之间"})
         if not LB_RATIO_RANGE[0] <= gc["lb_ratio"] <= LB_RATIO_RANGE[1]:
             return self.send(400, {"message": f"低延迟倍数应在 {LB_RATIO_RANGE[0]}–{LB_RATIO_RANGE[1]} 之间"})
         if not LB_CAP_RANGE[0] <= gc["lb_cap"] <= LB_CAP_RANGE[1]:
@@ -21166,6 +21599,9 @@ class NodesAPI:
         prev = update(fn)
         if [gc.get(k) for k in LB_KEYS] != lb_old:
             lb_reseed(gc, lb_samples())  # 改了低延迟筛选：按当前测速立即重算成员，不等两轮评估
+        if [gc.get(k) for k in LAT_KEYS] != lat_old:  # 改了延迟阈值筛选：按当前测速立即重算（关闭时清空名单）
+            px = proxies_merged() if gc.get("lat_on", True) else None
+            lat_reseed(gc, lb_samples(), pinned_now(px))
         ok, msg = reload_core(prev)
         if ok and gc["lgbm"] and active_core() == "smart" and not os.path.isfile(LGBM_FILE):
             threading.Thread(target=lgbm_fetch_reload, daemon=True).start()
@@ -22022,7 +22458,8 @@ from .base import (
 )
 from .data import config_version, load, migrate_names, normalize, save, update
 from .links import q1
-from .groups import keep_name, provider_rev
+from .groups import gcfg, keep_name, provider_rev
+from .latsel import lat_status
 from .mihomo import dns_cfg, mh_bin, mh_has_gvisor, safe_dev
 from .core import reload_core
 from .corehttp import core
@@ -22138,7 +22575,14 @@ class SysAPI:
         d = load()
         st, code, version = _svc_status()
         groups, gmeta = state_groups(d)
-        out = {"running": "started" in st or code == 200, "version": version, "groups": groups, "group_meta": gmeta,
+        try:  # v9.4.4 延迟阈值筛选：各组「已按延迟筛选 N/M」与回退状态，带宽择优这一轮的筛选结果
+            lat = lat_status(gcfg(d))
+            from .bwtest import BW_STATE
+            lat["bw"] = BW_STATE.get("lat") if lat["on"] else None
+        except Exception as e:
+            log_err("/api/state：延迟阈值筛选", e)
+            lat = None
+        out = {"running": "started" in st or code == 200, "version": version, "groups": groups, "group_meta": gmeta, "latsel": lat,
                "nodes": state_nodes(d), "default_exclude": DEFAULT_EXCLUDE, "sched_events": list(SCHED["events"])[:20], "sub_sched": sub_sched_view(d),
                "panel_version": PANEL_VERSION, "update_channel": "preview" if d.get("update_channel") == "preview" else "stable", "core": active_core(d), "sb_fork": sb_is_fork(),
                "tun_gvisor": sb_has_gvisor() if active_core(d) == "singbox" else mh_has_gvisor(mh_bin(active_core(d))),
