@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.3.3-preview.1104+357c837"
+PANEL_VERSION = "9.4.1-preview.1106+fa64d53"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -402,7 +402,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.3.3-preview.1104+357c837"
+PANEL_VERSION = "9.4.1-preview.1106+fa64d53"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -20681,23 +20681,84 @@ def parse_node_items(b):
     return out, ""
 
 
+_ADDR_CACHE = {}  # {mihomo 订阅缓存路径: (文件签名, {节点名: (server, port)})}
+
+
+def addr_text(server, port):
+    """server:port 显示文本：IPv6 字面量加方括号；地址为空返回空串，端口为空只显示地址"""
+    host = str(server or "").strip()
+    if not host:
+        return ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    port = str(port if port is not None else "").strip()
+    return f"{host}:{port}" if port else host
+
+
+def node_addr(p):
+    """一个订阅节点（mihomo 格式字典，或 sing-box JSON 订阅的原样出站 _sb）→ (server, port)，原样不解析域名；取不到为 ("", "")"""
+    if not isinstance(p, dict):
+        return "", ""
+    src = p.get("_sb") if isinstance(p.get("_sb"), dict) else p
+    server = src.get("server")
+    port = src.get("server_port") if "server_port" in src else src.get("port")
+    server = server.strip() if isinstance(server, str) else ""
+    if isinstance(port, bool) or not isinstance(port, (int, str)):
+        port = ""
+    return server, str(port).strip()
+
+
+def mh_sub_addrs(name):
+    """mihomo：按 ./providers/<订阅>.yaml（核心下载的原始内容）把核心里的节点名映射到 (server, port)。
+    文件不存在 / 内容坏都返回 {}，按文件签名缓存，不重复解析"""
+    path = os.path.join(CONF_DIR, "providers", safe(name) + ".yaml")
+    try:
+        st = os.stat(path)
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return {}
+    hit = _ADDR_CACHE.get(path)
+    if hit and hit[0] == sig:
+        return hit[1]
+    m = {}
+    try:
+        from .bwtest import mh_sub_nodes
+        with open(path, encoding="utf-8", errors="ignore") as f:
+            pairs, _ = mh_sub_nodes(f.read())
+        for n, p in pairs:
+            if n not in m:
+                m[n] = node_addr(p)
+    except Exception as e:  # 缓存文件内容坏：地址留空，节点列表照常返回
+        log_err("订阅节点地址：读取 mihomo 订阅缓存", e)
+        m = {}
+    _ADDR_CACHE[path] = (sig, m)
+    return m
+
+
 def sub_nodes_view(d):
-    """/api/subs/nodes：[{name, known, nodes: [{name, orig, groups}], removed}]"""
+    """/api/subs/nodes：[{name, known, nodes: [{name, orig, groups, server, port, addr}], removed}]
+    v9.4.1：每个节点带订阅里原样的地址和端口（域名不解析）；sing-box 取面板缓存的节点，mihomo 读 providers/<订阅>.yaml 按名字对上，
+    取不到时 server / port / addr 为空串"""
     refs = {}
     for g in d.get("custom_groups") or []:
         for x in (g.get("sub_nodes") or []) if isinstance(g, dict) else []:
             if isinstance(x, dict):
                 refs.setdefault((x.get("sub"), x.get("name")), []).append(g.get("name"))
     if active_core(d) == "singbox":
-        lists = {k: [(tag, str(p.get("name") or "")) for tag, p in v] for k, v in sb_sub_outbounds(d).items()}
+        lists = {k: [(tag, str(p.get("name") or ""), node_addr(p)) for tag, p in v] for k, v in sb_sub_outbounds(d).items()}
     else:
         pn = provider_nodes()
-        lists = {k: [(n, n) for n in v or [] if isinstance(n, str)] for k, v in pn.items()}
+        lists = {}
+        for k, v in pn.items():
+            names = [n for n in v or [] if isinstance(n, str)]
+            addrs = mh_sub_addrs(k) if names else {}
+            lists[k] = [(n, n, addrs.get(n) or ("", "")) for n in names]
     known = sub_orig_nodes(d)
     out = []
     for s in d["subs"]:
         gone = sub_removed(s)
-        nodes = [{"name": disp, "orig": o, "groups": refs.get((s["name"], o), [])} for disp, o in lists.get(s["name"], []) if o not in gone]
+        nodes = [{"name": disp, "orig": o, "groups": refs.get((s["name"], o), []), "server": a[0], "port": a[1], "addr": addr_text(*a)}
+                 for disp, o, a in lists.get(s["name"], []) if o not in gone]
         out.append({"name": s["name"], "known": s["name"] in known, "nodes": nodes, "removed": gone})
     return {"subs": out, "core": active_core(d)}
 
