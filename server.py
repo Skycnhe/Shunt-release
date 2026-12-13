@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.4.1-preview.1106+fa64d53"
+PANEL_VERSION = "9.4.2-preview.1108+538d481"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -55,6 +55,7 @@ MODULES = [
     "landing",
     "failover",
     "gguard",
+    "ovlayout",
     "latency",
     "stats",
     "unlock",
@@ -402,7 +403,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.4.1-preview.1106+fa64d53"
+PANEL_VERSION = "9.4.2-preview.1108+538d481"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -13543,6 +13544,129 @@ def api_post(b):
         return (200 if ok else 500), {"message": "已" + ("开启" if act == "on" else "关闭") if ok else m}
     return 400, {"message": "未知操作"}
 '''
+_SRC['shunt.ovlayout'] = '''# SPDX-License-Identifier: GPL-3.0-or-later
+"""v9.4.2 概览卡片自定义布局：保存在面板目录 ovlayout.json（所有电脑 / 浏览器共用，不进 data.json：
+改布局不算配置变化，不产生配置快照、不触发核心重载和 /api/ping 的配置版本变化）。
+
+结构：{"v": 1, "desk": [{"id", "x", "y", "w", "h"}, …] 或 null, "mobile": [id, …] 或 null}
+- desk：宽屏（≥1101px）的 12 列网格布局，x / w 以列计，y / h 以行单位计；null = 默认布局（v9.4.1 的排法）
+- mobile：一栏显示时（手机与中等宽度）的卡片顺序；null = 默认顺序
+读写都经过 clean_*：未知卡片 id 忽略、重复的只留第一个、尺寸夹紧到合法范围；文件损坏或格式不对时按默认（null）处理，接口不会 500。
+新增的卡片（布局里没有）由前端放到最后，卡片暂时不显示时前端跳过并让其余卡片上浮，不留空洞。"""
+import os, threading
+
+from .base import PANEL_DIR
+from .data import read_json, write_json
+
+OVL_FILE = os.path.join(PANEL_DIR, "ovlayout.json")
+OVL_CARDS = ("stats", "sys", "traffic", "sites", "exit", "heat", "qs", "ab", "tp", "wd", "dns")
+OVL_COLS = 12
+OVL_W_MIN, OVL_H_MIN, OVL_H_MAX, OVL_Y_MAX = 2, 1, 60, 600
+_OVL_LOCK = threading.Lock()
+
+
+def _ovl_int(v):
+    """布尔值、非数字、NaN / 无穷都不算；浮点取整"""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    try:
+        return int(v)
+    except (ValueError, OverflowError):
+        return None
+
+
+def _ovl_clamp(v, lo, hi):
+    return max(lo, min(hi, v))
+
+
+def ovl_clean_desk(v):
+    """宽屏网格布局 → 合法列表；整体不是列表（含 null）时返回 None（= 默认布局），空列表也按默认"""
+    if not isinstance(v, list):
+        return None
+    out, seen = [], set()
+    for it in v[:64]:
+        if not isinstance(it, dict):
+            continue
+        cid = it.get("id")
+        if not isinstance(cid, str) or cid not in OVL_CARDS or cid in seen:
+            continue
+        x, y, w, h = (_ovl_int(it.get(k)) for k in ("x", "y", "w", "h"))
+        if w is None or h is None:
+            continue
+        w = _ovl_clamp(w, OVL_W_MIN, OVL_COLS)
+        h = _ovl_clamp(h, OVL_H_MIN, OVL_H_MAX)
+        x = _ovl_clamp(x if x is not None else 0, 0, OVL_COLS - w)
+        y = _ovl_clamp(y if y is not None else 0, 0, OVL_Y_MAX)
+        seen.add(cid)
+        out.append({"id": cid, "x": x, "y": y, "w": w, "h": h})
+    return out or None
+
+
+def ovl_clean_mobile(v):
+    """一栏时的顺序 → 合法 id 列表（去重、去未知）；不是列表或清理后为空时返回 None（= 默认顺序）"""
+    if not isinstance(v, list):
+        return None
+    out = list(dict.fromkeys(x for x in v[:64] if isinstance(x, str) and x in OVL_CARDS))
+    return out or None
+
+
+def ovl_load():
+    raw = read_json(OVL_FILE, None)
+    if not isinstance(raw, dict):
+        raw = {}
+    return {"desk": ovl_clean_desk(raw.get("desk")), "mobile": ovl_clean_mobile(raw.get("mobile"))}
+
+
+def _ovl_view(lay):
+    return {"desk": lay["desk"], "mobile": lay["mobile"], "cols": OVL_COLS, "cards": list(OVL_CARDS),
+            "limits": {"w_min": OVL_W_MIN, "h_min": OVL_H_MIN, "h_max": OVL_H_MAX, "y_max": OVL_Y_MAX}}
+
+
+def _ovl_save(lay):
+    if lay["desk"] is None and lay["mobile"] is None:
+        try:
+            os.remove(OVL_FILE)
+        except OSError:
+            pass
+        return
+    write_json(OVL_FILE, {"v": 1, "desk": lay["desk"], "mobile": lay["mobile"]})
+
+
+def ovl_api_get():
+    return 200, _ovl_view(ovl_load())
+
+
+def ovl_api_put(b):
+    """只改请求里给出的部分（desk / mobile）；给 null 等于把这一部分恢复默认"""
+    if not isinstance(b, dict) or not ({"desk", "mobile"} & set(b)):
+        return 400, {"message": "参数错误：需要 desk 或 mobile"}
+    with _OVL_LOCK:
+        lay = ovl_load()
+        if "desk" in b:
+            lay["desk"] = ovl_clean_desk(b["desk"])
+        if "mobile" in b:
+            lay["mobile"] = ovl_clean_mobile(b["mobile"])
+        try:
+            _ovl_save(lay)
+        except OSError as e:
+            return 500, {"message": f"保存失败：{e}"}
+    return 200, _ovl_view(lay) | {"message": "布局已保存"}
+
+
+def ovl_api_delete(part=""):
+    """恢复默认：part = desk / mobile 只恢复那一部分，不给则全部"""
+    if part not in ("", "desk", "mobile"):
+        return 400, {"message": "参数错误：part 只能是 desk 或 mobile"}
+    with _OVL_LOCK:
+        lay = ovl_load()
+        for k in (("desk", "mobile") if not part else (part,)):
+            lay[k] = None
+        try:
+            _ovl_save(lay)
+        except OSError as e:
+            return 500, {"message": f"保存失败：{e}"}
+    return 200, _ovl_view(lay) | {"message": "已恢复默认布局"}
+'''
 _SRC['shunt.latency'] = '''"""节点延迟缓存"""
 import base64, json, os, re, threading, time, urllib.request, urllib.error
 from urllib.parse import quote
@@ -21825,7 +21949,7 @@ from urllib.parse import parse_qs
 
 from .errlog import log_err
 from . import base, entry, failover, hotswitch, landing, perf, share, stats, warp
-from . import gguard
+from . import gguard, ovlayout
 from .base import (
     CERT, DEFAULT_EXCLUDE, DNS_DEFAULT, KEY, LOCK, MIHOMO_BIN, PANEL_VERSION, PROXY_MODES, SMART_BIN, TUN_STACKS, UPD_STATE, upd_begin,
     upd_busy_msg, WD_HOLD, WD_INTERVAL
@@ -22226,6 +22350,19 @@ class SysAPI:
     @api_route("/api/landing", "POST")
     def api_landing_post(self, m, p, b, q):
         return self.send(*landing.api_post(b if isinstance(b, dict) else {}))
+
+    # ---- v9.4.2：概览卡片自定义布局（面板目录 ovlayout.json，所有电脑 / 浏览器共用）
+    @api_route("/api/ovlayout", "GET")
+    def api_ovlayout_get(self, m, p, b, q):
+        return self.send(*ovlayout.ovl_api_get())
+
+    @api_route("/api/ovlayout", "PUT", "POST")
+    def api_ovlayout_put(self, m, p, b, q):
+        return self.send(*ovlayout.ovl_api_put(b))
+
+    @api_route("/api/ovlayout", "DELETE")
+    def api_ovlayout_delete(self, m, p, b, q):
+        return self.send(*ovlayout.ovl_api_delete(q1(parse_qs(q), "part", default="") or ""))
 
     # ---- v9.2.0：主备故障转移 / 切换不断连 / 入口旁路 / 订阅分享
     @api_route("/api/failover", "GET")
