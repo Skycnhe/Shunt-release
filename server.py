@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.4.2-preview.1108+538d481"
+PANEL_VERSION = "9.4.3-preview.1110+bf49999"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -403,7 +403,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.4.2-preview.1108+538d481"
+PANEL_VERSION = "9.4.3-preview.1110+bf49999"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -9448,6 +9448,7 @@ def create(version=None, auto=False, keep=None, force=False):
                         tf.add(src, arcname=rel)
                 if os.path.isfile(DATA_FILE):
                     tf.add(DATA_FILE, arcname="data.json")
+                _add_ovlayout(tf, tarfile)
         except BaseException:
             try:
                 os.unlink(path)
@@ -9459,6 +9460,34 @@ def create(version=None, auto=False, keep=None, force=False):
     except Exception as e:
         # 自动备份失败不阻断调用方
         return False, str(e)
+
+
+def _add_ovlayout(tf, tarfile):
+    """v9.4.3：概览布局（面板目录 ovlayout.json）一起打包；没有自定义时也写一份 desk / mobile 为 null 的，
+    以便恢复时与「旧备份没有布局」区分（旧备份恢复时当前布局不动）。取不到布局不影响备份本身"""
+    try:
+        import io
+        from . import ovlayout as ovl_mod
+        raw = json.dumps(ovl_mod.ovl_backup_value(), ensure_ascii=False).encode("utf-8")
+        ti = tarfile.TarInfo(ovl_mod.OVL_BACKUP_NAME)
+        ti.size, ti.mtime, ti.mode = len(raw), int(time.time()), 0o600
+        tf.addfile(ti, io.BytesIO(raw))
+    except Exception as e:
+        print("backup: 打包概览布局失败", e, flush=True)
+
+
+def _restore_ovlayout(tmpd):
+    """恢复备份里的概览布局：旧备份没有 ovlayout.json、文件损坏或内容不对时当前布局保持不动"""
+    src = os.path.join(tmpd, "ovlayout.json")
+    if not os.path.isfile(src):
+        return False
+    try:
+        from . import ovlayout as ovl_mod
+        with open(src, encoding="utf-8") as f:
+            raw = json.load(f)
+        return ovl_mod.ovl_restore_value(raw)
+    except Exception:
+        return False
 
 
 def list():
@@ -9537,7 +9566,8 @@ def restore(name, check_data=None, apply_data=None):
     """恢复指定备份。返回 (ok, message)。
 
     流程：解压到临时目录 → check_data 校验备份里的 data.json（不通过则什么都不改）→ 自动备份当前版本（防呆）
-    → 覆盖 server.py/index.html，data.json 交给 apply_data 写入（没给时原样覆盖）。恢复 server.py 后需重启面板进程才生效。
+    → 覆盖 server.py/index.html，data.json 交给 apply_data 写入（没给时原样覆盖）→ 概览布局（v9.4.3 起的备份才有）经校验写入。
+    恢复 server.py 后需重启面板进程才生效。
     check_data(dict) 返回要写入的 dict，数据无效时抛 ValueError（提示直接给用户看）。
     """
     if not name or "/" in name or "\\\\" in name or ".." in name:
@@ -9592,6 +9622,7 @@ def restore(name, check_data=None, apply_data=None):
                     shutil.copyfile(src_data, DATA_FILE + ".new")
                     os.chmod(DATA_FILE + ".new", 0o600)
                     os.replace(DATA_FILE + ".new", DATA_FILE)
+                _restore_ovlayout(tmpd)
             finally:
                 shutil.rmtree(tmpd, ignore_errors=True)
         return True, "已恢复到 %s（已自动备份当前版本 %s）。" % (name, cur)
@@ -13552,7 +13583,11 @@ _SRC['shunt.ovlayout'] = '''# SPDX-License-Identifier: GPL-3.0-or-later
 - desk：宽屏（≥1101px）的 12 列网格布局，x / w 以列计，y / h 以行单位计；null = 默认布局（v9.4.1 的排法）
 - mobile：一栏显示时（手机与中等宽度）的卡片顺序；null = 默认顺序
 读写都经过 clean_*：未知卡片 id 忽略、重复的只留第一个、尺寸夹紧到合法范围；文件损坏或格式不对时按默认（null）处理，接口不会 500。
-新增的卡片（布局里没有）由前端放到最后，卡片暂时不显示时前端跳过并让其余卡片上浮，不留空洞。"""
+新增的卡片（布局里没有）由前端放到最后，卡片暂时不显示时前端跳过并让其余卡片上浮，不留空洞。
+
+v9.4.3 起布局随备份导出 / 恢复（ovl_backup_value / ovl_restore_value）：设置备份文件（/api/backup）多一个 "ovlayout" 字段，
+版本备份 tar.gz 多一个 ovlayout.json；恢复时经同样的 clean_* 校验写入，旧备份没有这一项时当前布局保持不动。
+配置快照（history.json）只管 data.json，不带布局。"""
 import os, threading
 
 from .base import PANEL_DIR
@@ -13666,6 +13701,37 @@ def ovl_api_delete(part=""):
         except OSError as e:
             return 500, {"message": f"保存失败：{e}"}
     return 200, _ovl_view(lay) | {"message": "已恢复默认布局"}
+
+
+OVL_BACKUP_KEY = "ovlayout"        # 设置备份（/api/backup 导出的 JSON）里的字段名
+OVL_BACKUP_NAME = "ovlayout.json"  # 版本备份 tar.gz 里的文件名
+
+
+def ovl_backup_value():
+    """导出到备份的布局：始终给出 desk / mobile（没有自定义时都是 null，恢复这份备份即回到默认布局）"""
+    try:
+        lay = ovl_load()
+    except Exception:
+        lay = {"desk": None, "mobile": None}
+    return {"v": 1, "desk": lay["desk"], "mobile": lay["mobile"]}
+
+
+def ovl_restore_value(v):
+    """从备份恢复布局，返回是否写入了。
+    - v 不是对象（旧备份没有这一项 = None、被手改成别的类型）：当前布局保持不动
+    - desk / mobile 为列表：经 ovl_clean_* 校验后写入（清理后为空即那一部分回到默认）；为 null：那一部分回到默认；
+      缺这一项或是其他类型：那一部分保持当前
+    任何异常（写入失败等）都只返回 False，不影响恢复设置本身，也不让接口 500"""
+    if not isinstance(v, dict):
+        return False
+    b = {k: v[k] for k in ("desk", "mobile") if k in v and (v[k] is None or isinstance(v[k], list))}
+    if not b:
+        return False
+    try:
+        code, _ = ovl_api_put(b)
+    except Exception:
+        return False
+    return code == 200
 '''
 _SRC['shunt.latency'] = '''"""节点延迟缓存"""
 import base64, json, os, re, threading, time, urllib.request, urllib.error
@@ -22572,8 +22638,11 @@ class SysAPI:
 
     @api_route("/api/backup", "GET")
     def api_backup_get(self, m, p, b, q):
+        from . import ovlayout as ovl_mod
         d = load()
-        return self.send(200, {k: v for k, v in d.items() if k not in ("secret", "panel_password", "gh_token")})  # 面板密码哈希、GitHub Token 不导出
+        out = {k: v for k, v in d.items() if k not in ("secret", "panel_password", "gh_token")}  # 面板密码哈希、GitHub Token 不导出
+        out[ovl_mod.OVL_BACKUP_KEY] = ovl_mod.ovl_backup_value()  # v9.4.3：概览布局（面板目录 ovlayout.json）一起导出
+        return self.send(200, out)
 
     @api_route("/api/backup/list", "GET")
     def api_backup_list(self, m, p, b, q):
@@ -22812,6 +22881,8 @@ class SysAPI:
             rs_drop_removed(prev)
             tp_apply()
             lc_after_restore()  # 备份带回了 v9.3.3 前的内置 DNS 过滤设置：面板拦截已恢复，补下载列表
+            from . import ovlayout as ovl_mod  # v9.4.3：备份里的概览布局；旧备份没有这一项 / 内容不对时当前布局不动
+            ovl_mod.ovl_restore_value(b.get(ovl_mod.OVL_BACKUP_KEY) if isinstance(b, dict) else None)
         return self.reply(ok, ("已恢复，" if ok else "") + msg + renames_note(renames) + (note if ok else ""))
 
     @api_route("/api/logticket", "POST")

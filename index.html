@@ -1444,7 +1444,7 @@ if(!t.length)return toast('格式：名称|网址');saveSettings({tests:t},'已�
 function saveGroupOpts(){saveSettings({sub_interval:+$('#sub-int').value},'已应用').catch(()=>{})}
 async function backup(){try{const j=await api('/api/backup');const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(j,null,2)],{type:'application/json'}));
 a.download='shunt-backup-'+new Date().toISOString().slice(0,10)+'.json';a.click()}catch(e){toast(e.message)}}
-async function restore(){const inp=$('#restore-file'),f=inp.files[0];inp.value='';if(!f)return;if(!confirm(`用「${f.name}」恢复设置？当前设置会先保存为配置快照。`))return;try{const j=JSON.parse(await f.text());const r=await api('/api/restore','POST',j);toast(r.message);loadState().then(fillSettings)}catch(e){toast('恢复失败：'+e.message)}}
+async function restore(){const inp=$('#restore-file'),f=inp.files[0];inp.value='';if(!f)return;if(!confirm(`用「${f.name}」恢复设置？当前设置会先保存为配置快照。`))return;try{const j=JSON.parse(await f.text());const r=await api('/api/restore','POST',j);toast(r.message);loadState().then(fillSettings);if(typeof ovlReload==='function')ovlReload()}catch(e){toast('恢复失败：'+e.message)}}
 let _rz=0;addEventListener('resize',()=>{clearTimeout(_rz);_rz=setTimeout(()=>{drawChart();if(TAB==='统计')drawDays()},120)});
 async function start(){
 try{await loadState()}catch(e){if(e.message==='未登录')return;toast('面板服务连接失败：'+e.message)}
@@ -2230,8 +2230,9 @@ if(typeof ResizeObserver==='function'){const ro=new ResizeObserver(()=>{if(OVL_E
 const cw=$('#ov .chartw');if(cw)new ResizeObserver(ovlRedraw).observe(cw);const tp=$('#ovtp');if(tp)new ResizeObserver(ovlRedraw).observe(tp)}}}
 try{const c=JSON.parse(localStorage.getItem('mp_ovl')||'null');if(c&&typeof c==='object')OVL={desk:Array.isArray(c.desk)?c.desk:null,mobile:Array.isArray(c.mobile)?c.mobile:null}}catch(e){}
 ovlApply();
-(async()=>{try{const j=await api('/api/ovlayout');const n={desk:j.desk||null,mobile:j.mobile||null};
-if(JSON.stringify(n)!==JSON.stringify(OVL)&&!OVL_ED){OVL=n;ovlCache();ovlApply()}else if(!OVL_ED){OVL=n;ovlCache()}}catch(e){}})();
+async function ovlReload(){try{const j=await api('/api/ovlayout');const n={desk:j.desk||null,mobile:j.mobile||null};
+if(JSON.stringify(n)!==JSON.stringify(OVL)&&!OVL_ED){OVL=n;ovlCache();ovlApply()}else if(!OVL_ED){OVL=n;ovlCache()}}catch(e){}}
+ovlReload();
 if(typeof I18N_EN==='object')Object.assign(I18N_EN,{'编辑布局':'Edit layout','恢复默认':'Reset','完成':'Done','编辑概览布局':'Edit overview layout',
 '拖动卡片换位置，拖右下角调整大小':'Drag a card to move it, drag its corner to resize','按住卡片右上角的把手拖动排序，或用 ↑ ↓ 挪一格':'Drag the handle at a card\'s top right to reorder, or use ↑ ↓',
 '布局已保存':'Layout saved','已恢复默认布局':'Default layout restored','已是默认布局':'Already the default layout','统计块':'Stats','系统信息':'System info','看门狗':'Watchdog',
