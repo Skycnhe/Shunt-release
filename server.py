@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Shunt 分流: 零依赖的旁路由透明代理管理后端 (Alpine Linux, mihomo / sing-box)
+"""Shunt 分流: 零依赖的旁路由透明代理管理后端 (Alpine Linux, honk-core eBPF)
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.45"
+PANEL_VERSION = "9.2.46"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
-_SRC['shunt'] = '''"""Shunt 分流面板后端。
+_SRC['shunt'] = '''"""Shunt 分流面板后端（honk 专用版，唯一核心 honk-core）。
 
 设备上运行的是仓库根目录的 server.py：它由 tools/build.py 生成，内嵌了本目录全部模块的源码，所以部署时仍然只有一个文件。
 模块之间直接 from-import，依赖无环（tools/build.py 生成前可用文末的 SCC 脚本验证）。
@@ -25,34 +25,23 @@ MODULES = [
     "data",
     "links",
     "ruleutil",
-    "hotswitch",
-    "ruledup",
+    "dnsutil",
+    "sysopt",
+    "core_common",
     "groups",
-    "mihomo",
     "validate",
-    "core",
     "corehttp",
-    "nodeprobe",
-    "sb_common",
-    "sb_yaml",
-    "sb_subs",
-    "panellogin",
-    "sb_nodes",
-    "sb_rules",
-    "sb_dns",
-    "sb_config",
     "honk",
-    "sb_switch",
+    "core",
+    "nodeprobe",
+    "yaml_lite",
+    "subs",
+    "panellogin",
     "panel_update",
     "backup",
     "health",
     "core_update",
-    "core_cache",
-    "sysopt",
     "notify",
-    "warp",
-    "landing",
-    "failover",
     "gguard",
     "latency",
     "stats",
@@ -75,10 +64,8 @@ MODULES = [
     "access",
     "auth",
     "update_guard",
-    "svcmigrate",
     "static",
     "share",
-    "entry",
     "webapi_base",
     "webapi_nodes",
     "webapi_subs",
@@ -125,11 +112,10 @@ from collections import deque
 from urllib.parse import urlsplit
 
 BASE = os.path.dirname(os.path.abspath(shunt.SERVER_FILE))  # 面板文件所在目录（index.html、tproxy.sh 等）
-CONF_DIR = os.environ.get("MIHOMO_DIR", "/etc/mihomo")
+CONF_DIR = os.environ.get("MIHOMO_DIR", "/etc/mihomo")  # 历史部署目录（广告拦截列表等存这里），honk 专用版沿用，升级不丢数据
 DATA_FILE = os.environ.get("PANEL_DATA", "/etc/mihomo-panel/data.json")
-LGBM_URL = os.environ.get("SMART_REPO", "https://github.com/vernesong/mihomo/releases") + "/download/LightGBM-Model/Model.bin"
 UPD_STATE = {"busy": False}  # 面板在线更新忙标志：panel_update 与 core_update 共用，避免循环导入
-WD_HOLD = {"until": 0.0, "why": ""}  # 面板自己在重启 / 重载核心：这段时间内看门狗不判定故障（sysopt.svc_restart、sb_hot_reload 置位）
+WD_HOLD = {"until": 0.0, "why": ""}  # 面板自己在重启 / 重载核心：这段时间内看门狗不判定故障（sysopt.svc_restart 置位）
 
 
 def wd_hold(sec, why="", reset=False):
@@ -232,35 +218,26 @@ def _env_port(k, default):
 
 
 PORT = _env_port("PANEL_PORT", 8080)  # 面板端口：/etc/conf.d/shunt 里写 PANEL_PORT=8081，Docker 用 -e PANEL_PORT=8081
-MIHOMO_BIN = os.environ.get("MIHOMO_BIN", "/usr/local/bin/mihomo")
-SMART_BIN = os.environ.get("SMART_BIN", "/usr/local/bin/mihomo-smart")  # vernesong/mihomo：带 Smart 策略组的 mihomo
-TPROXY_SH = os.environ.get("PANEL_TPROXY", os.path.join(BASE, "tproxy.sh"))
 CTRL_HOST, CTRL_PORT = "127.0.0.1", 9090
 MAX_BODY = 32 * 2**20  # 请求体上限 32MB（备份恢复可能较大）
 CTRL = f"http://{CTRL_HOST}:{CTRL_PORT}"
-MIXED = 7890
 WD_INTERVAL = int(os.environ.get("PANEL_WD_INTERVAL", "30"))  # 看门狗检查间隔（秒）
 LOCK = threading.RLock()  # 可重入：load() 内迁移写盘时可能已在 update() 的锁内
 
-# v7.7.6 起服务名为 shunt（面板）/ shunt-core（核心）；还没迁移的旧设备仍是 mihomo-panel / mihomo（svcmigrate.py 负责迁移）
-# v9.2.0 起也支持 Debian / Ubuntu（systemd）：服务是 /etc/systemd/system/shunt(-core).service，rc-service 命令由 install.sh 装的兼容层转给 systemctl
+# 服务名 shunt（面板）/ shunt-core（honk 核心）；Debian / Ubuntu 上是 systemd 服务，
+# rc-service 命令由 install.sh 装的兼容层转给 systemctl
 SYSTEMD = os.path.isfile("/etc/systemd/system/shunt-core.service") and not os.path.isfile("/etc/init.d/shunt-core")
-SVC_NEW = os.path.isfile("/etc/init.d/shunt-core") or SYSTEMD
-CORE_SVC = "shunt-core" if SVC_NEW else "mihomo"
-PANEL_SVC = "shunt" if os.path.isfile("/etc/init.d/shunt") or os.path.isfile("/etc/systemd/system/shunt.service") else "mihomo-panel"
+CORE_SVC = "shunt-core"
+PANEL_SVC = "shunt"
 SVC = os.environ.get("PANEL_SVC", "rc-service " + CORE_SVC)  # 核心服务控制命令（测试环境可覆盖）
-# 启动 / 重启核心前面板（或 --gen）写下的透明代理参数（tp_env 输出）。init.d 的 start_pre 见到 2 分钟内的这个文件就跳过 --gen、
-# start_post 交给 tproxy.sh 直接读，一次启动少起两次 Python。只在正式部署目录启用（路径与 init.d 里写死的一致）
-CORE_PREP = os.environ.get("PANEL_CORE_PREP") or ("/run/shunt-core.prep" if BASE == "/opt/mihomo-panel" and os.path.isdir("/run") else "")
-LOG_FILES = [x for x in os.environ.get("PANEL_LOGS", "/var/log/mihomo.log,/var/log/mihomo-panel.log").split(",") if x]
-MIHOMO_LOG = LOG_FILES[0] if LOG_FILES else "/var/log/mihomo.log"
+LOG_FILES = [x for x in os.environ.get("PANEL_LOGS", "/var/log/mihomo.log,/var/log/mihomo-panel.log").split(",") if x]  # 历史日志路径，沿用
+CORE_LOG = LOG_FILES[0] if LOG_FILES else "/var/log/mihomo.log"  # 核心日志（历史文件名）
 AB_DIR = os.path.join(CONF_DIR, "adblock")
 AB_STATS_FILE = os.path.join(PANEL_DIR, "adblock_stats.json")
 LEASE_FILES = ["/var/lib/misc/dnsmasq.leases", "/tmp/dhcp.leases", "/var/lib/dnsmasq/dnsmasq.leases"]
 
 DEFAULT_EXCLUDE = "剩余|到期|官网|流量|过期|Expire|Traffic"
 PROXY_MODES = ("tproxy", "tun", "off")
-TUN_STACKS = ("auto", "system", "gvisor", "mixed")  # auto：不写 stack，sing-box 1.15+ 用 sing-tun 自有协议栈
 DEFAULT_FAKE_FILTER = ["*.lan", "+.local", "+.msftconnecttest.com", "+.msftncsi.com", "time.*.com", "ntp.*.com", "+.ntp.org",
                        "+.stun.*.*", "+.market.xiaomi.com", "localhost.ptlogin2.qq.com"]
 DNS_DEFAULT = {"direct": ["https://doh.pub/dns-query", "https://dns.alidns.com/dns-query"],
@@ -274,7 +251,7 @@ LAN_DNS_SUFFIX = ["+.lan", "+.local", "+.localdomain", "+.home", "+.home.arpa", 
 LAN_PTR_ZONES = (["+.10.in-addr.arpa", "+.168.192.in-addr.arpa", "+.254.169.in-addr.arpa"]
                  + [f"+.{i}.172.in-addr.arpa" for i in range(16, 32)])
 DNS_LISTS = ("direct", "proxy", "default", "pserver", "fake_filter")
-# 客户端绕过 mihomo DNS 的常见公共 DoH / DoT 服务器（阻止客户端绕过 DNS 时拒绝 LAN 设备直连它们的 443 / 853）
+# 常见公共 DoH / DoT 服务器地址（DNS 防绕过名单，保留数据兼容）
 DOH_IPS = ["1.1.1.1/32", "1.0.0.1/32", "8.8.8.8/32", "8.8.4.4/32", "9.9.9.9/32", "149.112.112.112/32", "208.67.222.222/32",
            "208.67.220.220/32", "94.140.14.14/32", "94.140.15.15/32", "101.101.101.101/32", "185.222.222.222/32", "45.11.45.11/32",
            "223.5.5.5/32", "223.6.6.6/32", "119.29.29.29/32", "1.12.12.12/32", "120.53.53.53/32", "180.76.76.76/32",
@@ -319,7 +296,6 @@ CN_APP_DOMAINS = list(dict.fromkeys("+." + x for v in CN_APPS.values() for x in 
 # 规则匹配前解析域名时带上国内网段（ECS）：未知的国内域名经代理 DNS 解析也能拿到国内 CDN 的 IP，GEOIP,CN 才能命中直连；
 # 只用于分流判断，不暴露用户真实 IP（223.5.5.0/24 是阿里公共 DNS 所在网段）
 CN_ECS = "223.5.5.0/24"
-LAN_IN = "IN-TYPE,TPROXY/TUN/REDIR"  # 只针对透明代理进来的局域网流量；mihomo 自己的 DNS 查询（Inner）与 7890 端口不受影响
 # 国内（会看到你查询国外域名就算泄露）的 DNS 服务器特征
 CN_DNS = re.compile(r"(?i)(?:^|[/@\\[])(?:223\\.5\\.5\\.5|223\\.6\\.6\\.6|2400:3200|119\\.29\\.29\\.29|119\\.28\\.28\\.28|182\\.254\\.11[68]\\.116|"
                     r"1\\.12\\.12\\.12|120\\.53\\.53\\.53|2402:4e00|114\\.114\\.11[45]\\.11[45]|180\\.76\\.76\\.76|180\\.184\\.[12]\\.[12]|"
@@ -372,7 +348,7 @@ DEFAULT = {"secret": "", "mode": "rule", "tproxy": True, "subs": [], "rules": []
            "nodes": [], "ipv6": False, "https": False, "allow_public": False, "allow_hosts": [], "watchdog": True, "tg_token": "", "tg_chat": "",
            "proxy_mode": "", "tun": TUN_DEFAULT, "log_limit": 5, "adblock": AB_DEFAULT, "dns": DNS_DEFAULT,
            "devices": {}, "schedule": SCHED_DEFAULT, "groups_cfg": GROUPS_DEFAULT, "custom_groups": [], "sniffer": True,
-           "gh_proxy": "", "gh_token": "", "core": "mihomo", "honk": {}, "schema": 0, "sysopt": [], "sysopt_orig": {}, "sysopt_mods": []}
+           "gh_proxy": "", "gh_token": "", "core": "honk", "honk": {}, "schema": 0, "sysopt": [], "sysopt_orig": {}, "sysopt_mods": []}
 TESTS = [
     {"name": "Google", "url": "https://www.google.com/generate_204"},
     {"name": "YouTube", "url": "https://www.youtube.com/generate_204"},
@@ -391,9 +367,9 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.45"
+PANEL_VERSION = "9.2.46"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
-REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
+REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
     ("🇹🇼 台湾", f"🇹🇼|(?i:台|Taiwan|Taipei)|{L}TWN?{R}"),
     ("🇯🇵 日本", f"🇯🇵|(?i:日本|东京|東京|大阪|埼玉|Japan|Tokyo|Osaka)|{L}JPN?{R}"),
@@ -431,8 +407,7 @@ DIRECT_HC = "https://www.baidu.com"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
 
 
-# Fake-IP 网段：路由器自己用本机 DNS 时，公网域名会解析成这些地址，连接由 mihomo / sing-box 接管并按真实域名转发，
-# 不是内网目标，SSRF 校验放行（否则开着 Fake-IP 时在线更新、订阅下载直连全被误拦）
+# Fake-IP 网段：旧核心留下的假 IP 地址不是内网目标，SSRF 校验放行（否则在线更新、订阅下载直连会被误拦）
 FAKEIP_NETS = (ipaddress.ip_network("198.18.0.0/15"), ipaddress.ip_network("fc00::/18"), ipaddress.ip_network("fdfe:dcba:9876::/64"))
 
 
@@ -441,7 +416,7 @@ def url_host_forbidden(url, via_proxy=False):
 
     命中以下任一情况返回 True（禁止）：无主机名 / localhost / 字面内网 IP /
     （直连时）DNS 解析失败或解析出的任一 IP 不是公网地址（内网、回环、链路本地、保留、组播等；Fake-IP 网段除外）。
-    via_proxy=True（经 mihomo 代理下载）时跳过 DNS 校验：DNS 由代理自己解析，
+    via_proxy=True（经核心分流下载）时跳过 DNS 校验：DNS 由代理自己解析，
     本地校验无意义，且在 DNS 受干扰的环境（如国内）会误伤合法下载；字面 IP 仍拦截。
     注意：检查与实际建连之间存在 DNS TOCTOU 窗口，这里只防住直接的内网目标。"""
     try:
@@ -664,6 +639,9 @@ def normalize(d):
         d["proxy_mode"] = "tproxy" if d.get("tproxy", True) else "off"
     d["tproxy"] = d["proxy_mode"] == "tproxy"
     dirty = False
+    if d.get("core") != "honk":  # honk 专用版：旧核心选择一律迁移为 honk
+        d["core"] = "honk"
+        dirty = True
     if not d["tests"]:
         d["tests"] = [dict(t) for t in TESTS]
         d["tests_rev"] = 2
@@ -935,7 +913,7 @@ from .base import (
     AUTO_SUFFIX, AUTO_TAIL_OLD, BUILTIN_POLICIES, G_AUTO, G_DIRECT, G_MANUAL, G_OTHER, G_SEL, LB_SUFFIX, LEGACY_AUTO, REGIONS, SIDE_GROUPS
 )
 from .data import auto_name, lb_dropped_names, lb_names, lb_old_name
-from .sb_yaml import text_lines
+from .yaml_lite import text_lines
 def b64d(s):
     s = s.strip().replace("-", "+").replace("_", "/")
     s += "=" * (-len(s) % 4)
@@ -1123,7 +1101,7 @@ def parse_hysteria2(line):
     # 端口跳跃：hy2://…@host:443?mport=20000-30000（v2rayN / NekoBox 写法），主端口照旧用 443
     mport = re.sub(r"\\s+", "", q1(qs, "mport", "ports") or "")
     if mport and re.fullmatch(r"\\d+(?:[-:]\\d+)?(?:,\\d+(?:[-:]\\d+)?)*", mport):
-        p["ports"] = mport.replace(":", "-")  # mihomo 认「a-b」，sing-box 那边再转成「a:b」
+        p["ports"] = mport.replace(":", "-")  # Clash 认「a-b」
     hop = q1(qs, "hop_interval", "hopInterval", "hop-interval")
     if hop and re.match(r"\\s*\\d+", hop):
         p["hop-interval"] = int(re.match(r"\\s*(\\d+)", hop).group(1))
@@ -1230,10 +1208,9 @@ def reserved_names(d=None):
         out |= {g["name"] for g in d.get("custom_groups") or []}
     return out
 '''
-_SRC['shunt.ruleutil'] = '''"""规则工具（叶子模块）：从 mihomo.py / adblock.py 抽出的纯函数与常量。
+_SRC['shunt.ruleutil'] = '''"""规则工具（叶子模块）：规则解析/校验纯函数与常量。
 
-只依赖 base、os、re；data.py、mihomo.py、adblock.py 都从这里导入，
-打破 data→mihomo、mihomo→adblock 的循环。
+只依赖 base、os、re。
 """
 import ipaddress
 import os
@@ -1355,9 +1332,8 @@ def _logical_end(s):
 
 
 def split_rule(rule):
-    """规则 → (匹配部分, 策略, 末尾参数列表)。与 mihomo 一致：策略是去掉末尾 no-resolve / src 后的最后一项。
-    逻辑规则同样按匹配部分的括号收尾来拆：以前按最后一个「)」拆，策略名本身带括号（如节点「HK(IPLC)」）时
-    sing-box 把整条规则当成不支持跳过、mihomo 的失效策略检查也被绕过。逻辑规则没写策略时策略为空"""
+    """规则 → (匹配部分, 策略, 末尾参数列表)。策略是去掉末尾 no-resolve / src 后的最后一项。
+    逻辑规则按匹配部分的括号收尾来拆（策略名本身可能带括号，如节点「HK(IPLC)」）。逻辑规则没写策略时策略为空"""
     s = rule.strip()
     if LOGICAL_RX.match(s):
         e = _logical_end(s)
@@ -1398,12 +1374,12 @@ _IDN_SUB_RX = re.compile(r"((?:^|\\()\\s*DOMAIN(?:-SUFFIX|-WILDCARD)?\\s*,\\s*)(
 
 def norm_rule(rule, policies=None):
     """规范化自定义规则里两种内核都会「静默不生效」的写法（v8.4.15）：
-    - DOMAIN-SUFFIX 的值带前导「.」「+.」「*.」：mihomo 按字面匹配，永远命中不了（sing-box 只去掉了「.」，「+.」「*.」同样失效）
+    - DOMAIN-SUFFIX 的值带前导「.」「+.」「*.」：按字面匹配永远命中不了
       → 去掉前缀（后缀规则本来就含域名自身及所有子域）
     - DOMAIN 的值以「+.」「.」开头：同样永不命中 → 改成 DOMAIN-SUFFIX
-    - IP-CIDR / IP-CIDR6 / SRC-IP-CIDR 只写了单个 IP（没有 /前缀）：mihomo 整份配置校验失败（payloadRule error）
+    - IP-CIDR / IP-CIDR6 / SRC-IP-CIDR 只写了单个 IP（没有 /前缀）：配置校验失败
       → 补 /32 或 /128
-    - 逻辑规则（AND / OR / NOT）末尾的「,no-resolve」「,src」：mihomo 把最后一项当策略，整份配置加载失败（策略 no-resolve 不存在）
+    - 逻辑规则（AND / OR / NOT）末尾的「,no-resolve」「,src」：最后一项会被当策略，配置加载失败
       → 去掉（逻辑规则的 no-resolve 要写在子规则里，如 (IP-CIDR,1.2.3.0/24,no-resolve)）
     - 行内注释（「DOMAIN,a.com,DIRECT # 说明」）：去掉注释保留规则。以前注释被当成策略名的一部分，规则被换成节点选择
     - DOMAIN / DOMAIN-SUFFIX / DOMAIN-WILDCARD 的中文域名转成 punycode（两个内核按 xn-- 形式匹配）
@@ -1451,15 +1427,15 @@ def dns_policy_of(server):
 
 
 def _mh_domain(x):
-    """mihomo 域名通配（+.a.com / *.a.com / a.*.com / img?.a.com）→ (sing-box 字段, 值)；中文域名转成 punycode"""
+    """域名通配（+.a.com / *.a.com / a.*.com / img?.a.com）→ (dae 字段, 值)；中文域名转成 punycode"""
     x = idna_domain(x.strip()).lower()
     pre = ""
     if x.startswith("+."):  # 自身及所有子域
         x, pre = x[2:], r"(?:[^.]+\\.)*"
-    elif x.startswith("."):  # 只匹配子域（mihomo 语义，不含自身）
+    elif x.startswith("."):  # 只匹配子域（不含自身）
         x, pre = x[1:], r"(?:[^.]+\\.)+"
     if "*" in x or "?" in x:  # 含通配：只能用正则，否则 domain_suffix 会把「stun.*.*」当成字面量，永远匹配不到
-        # ? 匹配一个字符（mihomo DOMAIN-WILDCARD 语义，如 img?.a.com），以前被转义成字面量「?」，永远匹配不到
+        # ? 匹配一个字符（DOMAIN-WILDCARD 语义，如 img?.a.com）
         return "domain_regex", "^" + pre + re.escape(x).replace(r"\\*", r"[^.]+").replace(r"\\?", r"[^.]") + "$"
     if pre:
         return "domain_suffix", x if pre.endswith("*") else "." + x
@@ -1467,8 +1443,8 @@ def _mh_domain(x):
 
 
 def _wildcard_regex(x):
-    """DOMAIN-WILDCARD 的值 → sing-box domain_regex。mihomo component/wildcard 里「*」匹配任意个字符（含「.」），
-    「?」匹配一个字符：*.google.com 也命中 a.b.google.com。以前借用 _mh_domain（「*」只算一级），sing-box 下多级子域不命中"""
+    """DOMAIN-WILDCARD 的值 → 正则：「*」匹配任意个字符（含「.」），「?」匹配一个字符：
+    *.google.com 也命中 a.b.google.com"""
     x = x.strip().lower()
     return "^" + re.escape(x).replace(r"\\*", ".*").replace(r"\\?", ".") + "$"
 
@@ -1477,49 +1453,8 @@ def _rs_tag(kind, name):
     return f"{kind}-{name}".lower() if kind in ("geosite", "geoip") else name
 
 
-AB_ALLOW_SETS = ("ad-allow", "ad-allowimp")  # 放行名单：只出现在拦截规则的 NOT 里
-# 只在规则层拦截、不进 DNS 层的广告拦截规则集：$important 要压过 @@ 例外，而 DNS 层（mihomo nameserver-policy /
-# sing-box DNS 规则）先按 ad-allow 放行，表达不了「important 且不在 allowimp」。普通列表里也有这些域名，没被放行时照样在 DNS 层拦
-AB_RULE_ONLY = ("ad-important",) + AB_ALLOW_SETS
-
-
-def adblock_providers(d):
-    ab = d.get("adblock") or {}
-    if not ab.get("enabled"):
-        return {}, []
-    prov = {}
-
-    def add(name, fn):
-        path = os.path.join(AB_DIR, fn)
-        if os.path.isfile(path) and os.path.getsize(path) > 0:
-            prov[name] = {"type": "file", "behavior": "domain", "format": "text", "path": "./adblock/" + fn}
-    add("ad-allow", "allow.txt")
-    add("ad-important", "important.txt")  # 列表里的 $important 拦截：普通 @@ 例外压不住
-    if "ad-important" in prov:
-        add("ad-allowimp", "allow-important.txt")  # 能压过 $important 的放行：用户白名单 + @@…$important
-    add("ad-custom", "custom.txt")
-    add("ad-customcn", "custom-cn.txt")  # 自定义黑名单（只拦国内直连）
-    add("ad-customproxy", "custom-proxy.txt")  # 自定义黑名单（只拦国外代理）
-    for l in ab.get("lists", []):
-        if l.get("enabled", True) and re.fullmatch(r"[0-9a-f]{8}", l.get("id", "")):
-            add("ad-" + l["id"], l["id"] + ".txt")
-    scopes = adblock_scopes(d)
-    rules = []
-    for k in prov:
-        if k in AB_ALLOW_SETS:
-            continue
-        conds = [f"(RULE-SET,{k})"]
-        allow = "ad-allowimp" if k == "ad-important" else "ad-allow"
-        if allow in prov:
-            conds.append(f"(NOT,((RULE-SET,{allow})))")
-        if k in scopes:  # 限定范围的列表：只拦国内直连（geosite:cn）或只拦国外代理（非 geosite:cn）的域名
-            conds.append(AB_SCOPE_COND[scopes[k]])
-        rules.append(f"AND,({','.join(conds)}),REJECT" if len(conds) > 1 else f"RULE-SET,{k},REJECT")
-    return prov, rules
-
-
 # 广告拦截列表的生效范围：all 全部流量；cn 只拦国内直连的域名（geosite:cn）；proxy 只拦国外代理的域名（非 geosite:cn）。
-# 限定范围的列表只在规则层拦截：mihomo 的 nameserver-policy 表达不了「同时属于 A 和 B」，两个核心统一不进 DNS 层
+# 限定范围的列表只在路由层拦截，不进 DNS 层（与旧版口径一致）
 AB_SCOPES = ("all", "cn", "proxy")
 AB_SCOPE_COND = {"cn": "(GEOSITE,cn)", "proxy": "(NOT,((GEOSITE,cn)))"}
 
@@ -1532,1737 +1467,17 @@ def adblock_scopes(d):
             out["ad-" + l["id"]] = l["scope"]
     return out
 '''
-_SRC['shunt.hotswitch'] = '''"""切换不断连（v9.2.0）：规则集在「原目标 / 直连 / 拒绝」之间切换时不重启内核，已建立的连接（下载、视频、SSH）不断。
+_SRC['shunt.dnsutil'] = '''"""DNS 设置规范化 / 校验与规则策略名（honk 专用版保留的共享部分）。
 
-做法：设置里打开「切换不断连」后，每个规则集 R 在它原来那条 RULE-SET,R,目标 前面多两条规则
-    AND,((RULE-SET,R),(RULE-SET,switch-…-reject)),REJECT
-    AND,((RULE-SET,R),(RULE-SET,switch-…-direct)),DIRECT
-两个「开关规则集」是本地小文件：关着时里面只有一条永远不命中的条目，打开时是「TCP 或 UDP」（命中一切）。
-切换只改写这两个文件——
-  - mihomo：文件型 rule-provider，改完调 PUT /providers/rules/<名> 让内核重新读（不重载配置）；
-  - sing-box：type local 的 source 规则集，sing-box 1.10+ 监视文件变化自动重新加载（面板保存时同样依赖这一点）。
-配置文件本身一个字节都不变，所以也不会触发 sing-box 的 SIGHUP。新连接 1 秒内按新线路走，旧连接保持原线路直到自然结束。
-
-没打开「切换不断连」时，切换写进 data.json 后按老办法重新生成配置：mihomo 热重载（PUT /configs），sing-box 重启（连接会断）。
-内核没在运行、或者正在运行的配置里还没有开关规则集（刚打开开关还没重载成功）时，同样退回重新生成。
-DNS：规则集的目标本来就不决定用哪个 DNS（由 DNS 策略 / Fake-IP 决定），切换前后 DNS 行为不变。
+honk 实际只用 dns.direct / dns.proxy 的第一个上游（见 honk._honk_dns_upstream），
+其余字段保留校验与存储，兼容旧 data.json，不再生成其他核心的 DNS 配置。
 """
-import os
-
-from .base import CONF_DIR
-from .data import rs_file
-from .errlog import log_err
-
-STATES = ("target", "direct", "reject")
-MAX_RS = 128  # 规则集太多时只给前 128 个生成开关（每个两条规则）
-OFF_MH = ["DOMAIN,switch-off.invalid"]
-ON_MH = ["NETWORK,TCP", "NETWORK,UDP"]
-OFF_SB = [{"domain": ["switch-off.invalid"]}]
-ON_SB = [{"network": ["tcp", "udp"]}]
-
-
-def hs_enabled(d):
-    return bool((d or {}).get("hot_switch"))
-
-
-def overrides(d):
-    """{规则集名: "direct" | "reject"}，只保留还存在的规则集"""
-    names = {r.get("name") for r in (d or {}).get("rulesets") or [] if isinstance(r, dict)}
-    sw = (d or {}).get("switch")
-    return {k: v for k, v in (sw.items() if isinstance(sw, dict) else ()) if k in names and v in ("direct", "reject")}
-
-
-def flag_name(rs, kind):
-    return f"switch-{rs_file(rs)}-{kind}"
-
-
-def mh_dir():
-    return os.path.join(CONF_DIR, "rules", "switch")
-
-
-def mh_path(flag):
-    return os.path.join(mh_dir(), flag + ".yaml")
-
-
-def sb_path(flag):
-    from .sb_common import SB_RULE_DIR
-    return os.path.join(SB_RULE_DIR, flag + ".json")
-
-
-def _parens_ok(name):
-    """名字里的括号成对（开关规则是 AND,((RULE-SET,名),…) 逻辑规则，mihomo 按括号拆子规则）"""
-    depth = 0
-    for c in name:
-        depth += (c == "(") - (c == ")")
-        if depth < 0:
-            return False
-    return depth == 0
-
-
-def hot_rulesets(d):
-    """生成开关的规则集名（打开了「切换不断连」时）。
-    v9.2.12：名字里括号不成对的（「AI)x」，名称校验允许）不生成开关——写进 AND 逻辑规则后 mihomo 报「missing '('」
-    整份配置加载失败；这些规则集切换时照旧重新生成配置（与没打开时相同）"""
-    if not hs_enabled(d):
-        return []
-    return [r["name"] for r in (d.get("rulesets") or [])[:MAX_RS]
-            if isinstance(r, dict) and isinstance(r.get("name"), str) and _parens_ok(r["name"])]
-
-
-def providers(d):
-    """mihomo rule-providers 里追加的开关规则集"""
-    out = {}
-    for name in hot_rulesets(d):
-        for kind in ("reject", "direct"):
-            f = flag_name(name, kind)
-            out[f] = {"type": "file", "behavior": "classical", "format": "yaml", "path": f"./rules/switch/{f}.yaml"}
-    return out
-
-
-def rules_for(d, name, tgt, no_resolve):
-    """规则集 name 的规则（含开关），tgt 是原目标。没打开时：有覆盖就直接把目标换成 DIRECT / REJECT"""
-    nr = ",no-resolve" if no_resolve else ""
-    ov = overrides(d).get(name)
-    if name not in hot_rulesets(d):
-        if ov:
-            tgt = "DIRECT" if ov == "direct" else "REJECT"
-        return [f"RULE-SET,{name},{tgt}{nr}"]
-    return [f"AND,((RULE-SET,{name}{nr}),(RULE-SET,{flag_name(name, 'reject')})),REJECT",
-            f"AND,((RULE-SET,{name}{nr}),(RULE-SET,{flag_name(name, 'direct')})),DIRECT",
-            f"RULE-SET,{name},{tgt}{nr}"]
-
-
-def _write(path, text):
-    from .data import _atomic_write
-    try:
-        with open(path, encoding="utf-8") as f:
-            if f.read() == text:
-                return False  # 内容没变：不碰文件（sing-box 不必重新加载）
-    except OSError:
-        pass
-    _atomic_write(path, text.encode(), 0o644)
-    return True
-
-
-def write_flags(d, only=None):
-    """按当前覆盖写两套开关文件（mihomo 的 yaml、sing-box 的 source json）。返回内容有变化的开关名"""
-    import json
-    if not hs_enabled(d):
-        return []
-    ov = overrides(d)
-    changed = []
-    for name in hot_rulesets(d):
-        if only is not None and name != only:
-            continue
-        for kind in ("reject", "direct"):
-            f = flag_name(name, kind)
-            on = ov.get(name) == kind
-            try:
-                os.makedirs(mh_dir(), exist_ok=True)
-                a = _write(mh_path(f), "payload:\\n" + "".join(f"  - {x}\\n" for x in (ON_MH if on else OFF_MH)))
-                os.makedirs(os.path.dirname(sb_path(f)), exist_ok=True)
-                b = _write(sb_path(f), json.dumps({"version": 3, "rules": ON_SB if on else OFF_SB}))
-                if a or b:
-                    changed.append(f)
-            except OSError as e:
-                log_err("写切换开关文件", e)
-    return changed
-
-
-def running_has(flag):
-    """正在运行的配置里有没有这个开关（打开开关后要重载成功一次才有）"""
-    from .data import read_json
-    from .sb_common import SB_CONF, active_core
-    if active_core() == "singbox":
-        cfg = read_json(SB_CONF, None) or {}
-        return any(isinstance(x, dict) and x.get("tag") == flag for x in (cfg.get("route") or {}).get("rule_set") or [])
-    cfg = read_json(os.path.join(CONF_DIR, "config.yaml"), None) or {}
-    return flag in (cfg.get("rule-providers") or {})
-
-
-def hs_view(d):
-    ov = overrides(d)
-    hot = set(hot_rulesets(d))
-    return {"on": hs_enabled(d), "max": MAX_RS,
-            "rulesets": [{"name": r["name"], "target": r.get("target"), "state": ov.get(r["name"], "target"), "hot": r["name"] in hot}
-                         for r in d.get("rulesets") or [] if isinstance(r, dict) and r.get("name")]}
-
-
-def hs_api_get():
-    from .data import load
-    return 200, hs_view(load())
-
-
-def _set_state(d, name, to):
-    sw = d.get("switch") if isinstance(d.get("switch"), dict) else {}
-    if to == "target":
-        sw.pop(name, None)
-    else:
-        sw[name] = to
-    if sw:
-        d["switch"] = sw
-    else:
-        d.pop("switch", None)
-
-
-def hs_api_post(b):
-    """action: enable（on）| set（name, to = target / direct / reject）"""
-    from .data import load, update
-    from .core import reload_core
-    from .corehttp import core
-    from .notify import core_alive
-    from .sb_common import active_core
-    act = b.get("action")
-    if act == "enable":
-        on = bool(b.get("on"))
-        prev = update(lambda d: d.__setitem__("hot_switch", True) if on else d.pop("hot_switch", None))
-        write_flags(load())
-        ok, m = reload_core(prev)
-        if not ok:
-            return 500, {"message": m}
-        return 200, {"message": ("已打开「切换不断连」：之后切换规则集不再重启内核" if on else "已关闭「切换不断连」") + "（本次重新生成了配置）",
-                     "mode": "reload"}
-    if act != "set":
-        return 400, {"message": "未知操作"}
-    name, to = str(b.get("name") or ""), str(b.get("to") or "")
-    if to not in STATES:
-        return 400, {"message": "只能切换到原目标 / 直连 / 拒绝"}
-    d = load()
-    if not any(isinstance(r, dict) and r.get("name") == name for r in d.get("rulesets") or []):
-        return 404, {"message": "找不到这个规则集"}
-    label = {"target": "原目标", "direct": "直连", "reject": "拒绝"}[to]
-    hot = name in hot_rulesets(d) and core_alive(timeout=3) and running_has(flag_name(name, "direct"))
-    if hot:
-        update(lambda x: _set_state(x, name, to))
-        changed = write_flags(load(), only=name)
-        if active_core() != "singbox":
-            for f in changed:
-                code, _ = core("PUT", "/providers/rules/" + f, timeout=10)
-                if code >= 300:
-                    hot = False
-        if hot:
-            return 200, {"mode": "hot", "message": f"「{name}」已切到{label}：内核未重启，已有连接不中断，新连接 1 秒内按新线路走"}
-    prev = update(lambda x: _set_state(x, name, to))
-    if hs_enabled(load()):
-        write_flags(load())
-    ok, m = reload_core(prev)
-    if not ok:
-        return 500, {"message": m}
-    sb = active_core() == "singbox"
-    how = "已重启 sing-box（已有连接会断开）" if sb else "mihomo 已热重载配置"
-    if "无变化" in m:
-        how = "内核未重启"
-    return 200, {"mode": "restart" if sb and "无变化" not in m else "reload",
-                 "message": f"「{name}」已切到{label}：{how}" + ("；打开「切换不断连」后切换不再重启" if not hs_enabled(load()) else "")}
-'''
-_SRC['shunt.ruledup'] = '''"""v9.2.9 规则去重 / 冲突提示 / 规则集预设
-
-- 去重（dedup）：生成配置时，匹配部分完全相同（同类型同值、同 no-resolve / src 参数）的规则只保留第一条。
-  规则从上往下匹配、先命中先生效，后面那条相同的规则永远轮不到，去掉它不改变任何连接的命中结果。
-  例外：策略为 PASS 的规则命中后继续往下匹配，不算「先命中」，它后面的同样规则照常保留。
-- 同一地址的规则集（地址、类型、格式都相同）只保留第一个：后面那个的内容完全相同、又排在后面，永远不会命中；
-  自定义规则里引用它的 RULE-SET 改指第一个（内容相同，结果不变）；被 DNS 策略引用的不合并（照旧下载）。
-- 冲突提示（conflicts）：只做能静态判断的——DOMAIN / DOMAIN-SUFFIX / IP-CIDR / GEOSITE / GEOIP 同类型同值，
-  以及规则集（预设 / MetaCubeX geosite 地址 / sing-box 转换时记下的 GEOSITE）与内置 GEOSITE 同名分类。
-  不下载、不展开远程规则集内容做全量交叉比对；只提示，不改用户选的目标。
-"""
-import ipaddress
-import json
-import os
-import re
-
-from .base import G_AI, G_GG, G_SEL, G_YT
-from .ruleutil import LOGICAL_RX, split_rule
-
-PR_BASE = "https://cdn.jsdelivr.net/gh/n0de-sudo/Perfect-Rules@main/Clash/rules/"
-_SPLIT_NOTE = "规则集排在内置分流之前；它命中的流量不再经过内置的 QUIC 屏蔽、国内 App 直连名单等后续规则"
-# 预设：每个文件 2026-11-29 实际下载核对过（payload 列表，behavior classical）。atoms 是文件里能静态比对的条目
-PRESETS = [
-    {"id": "ads", "name": "ads", "target": "REJECT", "atoms": [("GEOSITE", "category-ads-all")],
-     "note": "内容是 GEOSITE,category-ads-all（v2fly 全部广告域名），默认拒绝。范围较广、排在内置分流之前，个别网站 / App 可能被误拦；"
-             "「广告拦截」页的白名单管不到规则集，误拦时删掉它或改用「广告拦截」页（带白名单）"},
-    {"id": "ai", "name": "ai", "target": G_AI, "atoms": [("GEOSITE", "category-ai-!cn")],
-     "note": "内容是 GEOSITE,category-ai-!cn：只含境外 AI，DeepSeek / 豆包 / Kimi 等国内 AI 不在内（照常直连）。"
-             "与内置「AI 服务」分流同一分类、同一目标，结果一致；打开「Gemini 跟随 Google」时 Gemini 仍走 🔍 Google"},
-    {"id": "youtube", "name": "youtube", "target": G_YT, "atoms": [("GEOSITE", "youtube")],
-     "note": "内容是 GEOSITE,youtube，与内置 YouTube 分流同一分类、同一目标，结果一致（YouTube 的 QUIC 不再被内置 QUIC 屏蔽拦截）"},
-    {"id": "google", "name": "google", "target": G_GG, "atoms": [("GEOSITE", "google")],
-     "note": "内容是 GEOSITE,google，与内置 Google 分流同一分类、同一目标，结果一致；打开「Gemini 跟随 Google」时 Gemini 照样走 🔍 Google"},
-    {"id": "crypto", "name": "crypto", "target": G_SEL,
-     "atoms": [("GEOSITE", "category-cryptocurrency"), ("DOMAIN-SUFFIX", "long.xyz"), ("DOMAIN-SUFFIX", "aicoin.com"),
-               ("DOMAIN-SUFFIX", "aicoinstorge.com")],
-     "note": "GEOSITE,category-cryptocurrency + aicoin.com 等 3 个域名；交易所国内直连多半不通，默认走节点选择"},
-    {"id": "disney", "name": "disney", "target": G_SEL, "atoms": [("GEOSITE", "disney")],
-     "note": "GEOSITE,disney；Disney+ 国内不提供服务，默认走节点选择（可改成能解锁的地区组）"},
-    {"id": "apple", "name": "apple", "target": "DIRECT", "atoms": [("GEOSITE", "apple")],
-     "note": "GEOSITE,apple，默认直连：App Store、iCloud、系统更新在国内有 CDN，直连更快更稳，内置分流里 Apple 国内域名本来也直连。"
-             "Apple TV+ / Apple News 等境外服务直连可能用不了，需要时改成 🚀 节点选择"},
-    {"id": "software", "name": "software", "target": G_SEL, "atoms": [],
-     "note": "按进程名匹配（PROCESS-NAME-WILDCARD：Discord / Steam / EpicGames / WhatsApp），只对运行在面板这台设备上的程序生效；"
-             "旁路由下局域网电脑 / 手机上的程序看不到进程名，一般匹配不到"},
-]
-for _p in PRESETS:
-    _p.update(url=PR_BASE + _p["id"] + ".yaml", behavior="classical", format="yaml", split_note=_SPLIT_NOTE)
-PRESET_BY_URL = {p["url"]: p for p in PRESETS}
-
-# 内置分流里 GEOSITE 分类的叫法（冲突提示用）
-BUILTIN_NAMES = {"private": "局域网直连", "category-ai-!cn": "AI 服务", "netflix": "Netflix", "youtube": "YouTube", "google": "Google",
-                 "telegram": "Telegram", "geolocation-!cn": "国外网站", "cn": "国内直连"}
-# 覆盖 Gemini 域名的分类：规则集里有它们、且打开了 Gemini 跟随 Google 时，Gemini 规则提到规则集前面（见 gemini_first）
-GEMINI_CATS = {"category-ai-!cn", "google"}
-_GEO_URL_RX = re.compile(r"/geo/geosite/([\\w!@.\\-]+?)\\.(?:mrs|srs|yaml|yml|list|txt)(?:\\?|$)", re.I)
-_ATOM_TYPES = {"DOMAIN", "DOMAIN-SUFFIX", "IP-CIDR", "IP-CIDR6", "GEOSITE", "GEOIP"}
-_LOWER_TYPES = {"DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD", "DOMAIN-WILDCARD", "GEOSITE"}
-USER_SRCS = ("custom", "ruleset")  # 用户自己加的规则来源：冲突提示至少涉及其中一条才列出
-_CIDR_TYPES = {"IP-CIDR": "IP-CIDR", "IP-CIDR6": "IP-CIDR", "SRC-IP-CIDR": "SRC-IP-CIDR"}
-
-
-def _norm_val(typ, val):
-    val = val.strip()
-    if typ in _LOWER_TYPES:
-        val = val.lower()
-        if typ == "DOMAIN-SUFFIX":
-            val = re.sub(r"^(?:\\+\\.|\\*\\.|\\.)+", "", val)
-    elif typ in _CIDR_TYPES:
-        try:
-            val = str(ipaddress.ip_network(val.strip("[]"), strict=False))
-        except ValueError:
-            pass
-    return val
-
-
-def rule_key(line):
-    """规则匹配部分的规范形式：(类型, 值, 参数)。两条规则 key 相同 ⇔ 匹配同一批连接。逻辑规则按原文（去空白）比较"""
-    body, pol, flags = split_rule(str(line))
-    fl = tuple(sorted({f.lower() for f in flags}))
-    if LOGICAL_RX.match(body):
-        return ("LOGIC", re.sub(r"\\s+", "", body), fl), pol
-    typ, _, val = body.partition(",")
-    typ = typ.strip().upper()
-    typ = _CIDR_TYPES.get(typ, typ)
-    return (typ, _norm_val(typ, val), fl), pol
-
-
-def dedup(rules):
-    """匹配部分相同的规则只留第一条 → (保留的规则, 去掉的规则)。PASS 命中后继续匹配，不遮挡后面的规则"""
-    seen, out, dropped = set(), [], []
-    for r in rules:
-        k, pol = rule_key(r)
-        if k in seen:
-            dropped.append(r)
-            continue
-        if pol.strip().upper() != "PASS":
-            seen.add(k)
-        out.append(r)
-    return out, dropped
-
-
-def _rs_sig(r):
-    return (str(r.get("url") or "").strip(), r.get("behavior", "domain"), r.get("format", "yaml"))
-
-
-def dns_rs_refs(dc):
-    """DNS 策略（nameserver-policy）里 rule-set:a,b 引用的规则集名"""
-    out = set()
-    for pe in (dc or {}).get("policies") or []:
-        m = str(pe.get("match") or "")
-        if m.lower().startswith("rule-set:"):
-            out |= {x.strip() for x in m[9:].split(",") if x.strip()}
-    return out
-
-
-def rs_alias(d, dc=None):
-    """{重复的规则集名: 第一个同地址规则集名}；被 DNS 策略引用的不合并"""
-    keep = dns_rs_refs(dc)
-    first, alias = {}, {}
-    for r in (d or {}).get("rulesets") or []:
-        if not isinstance(r, dict) or not isinstance(r.get("name"), str):
-            continue
-        sig = _rs_sig(r)
-        if sig in first and r["name"] not in keep and r["name"] != first[sig]:
-            alias[r["name"]] = first[sig]
-        else:
-            first.setdefault(sig, r["name"])
-    return alias
-
-
-def alias_refs(rule, alias):
-    """规则里的 RULE-SET,重复名 → RULE-SET,第一个（内容相同，命中结果不变）。
-    v9.2.12：按规则集的完整名字替换。以前用「名字里没有括号」的正则去找，规则集名带括号（「ads(副本)」，名称校验允许）时
-    替换不了：mihomo 报「rule set [ads(副本)] not found」整份配置加载失败，sing-box 把这条自定义规则当成不支持跳过"""
-    if not alias or "RULE-SET" not in rule.upper():
-        return rule
-    if not LOGICAL_RX.match(rule.strip()):  # 普通规则：第二项就是规则集名（名字不能含逗号）
-        parts = rule.split(",")
-        if len(parts) >= 2 and parts[0].strip().upper() == "RULE-SET" and parts[1].strip() in alias:
-            parts[1] = alias[parts[1].strip()]
-            return ",".join(parts)
-        return rule
-    names = "|".join(re.escape(n) for n in sorted(alias, key=len, reverse=True))  # 长名优先：「a(1)」不被「a」截走
-    return re.sub(r"(\\(\\s*(?i:RULE-SET)\\s*,\\s*)(" + names + r")(?=\\s*(?:,|\\)))", lambda m: m.group(1) + alias[m.group(2)], rule)
-
-
-def _sb_geo_note(r):
-    """sing-box 转换 classical 规则集时记下的 GEOSITE 分类（<文件>.geo）；没有返回 []"""
-    try:
-        from .sb_common import SB_RULE_DIR
-        from .data import rs_file
-        with open(os.path.join(SB_RULE_DIR, f"rs-{rs_file(r['name'])}.json.geo")) as f:
-            j = json.load(f)
-        return [str(x) for x in j if isinstance(x, str)] if isinstance(j, list) else []
-    except (OSError, ValueError, KeyError, TypeError):
-        return []
-
-
-def rs_atoms(r):
-    """规则集里能静态比对的条目 [(类型, 值)]：预设按实际文件内容，MetaCubeX geosite 地址按文件名，再加 sing-box 转换时记下的 GEOSITE"""
-    url = str(r.get("url") or "").strip()
-    out = list((PRESET_BY_URL.get(url) or {}).get("atoms") or [])
-    m = _GEO_URL_RX.search(url)
-    if m and r.get("behavior", "domain") != "ipcidr":
-        out.append(("GEOSITE", m.group(1).lower()))
-    out += [("GEOSITE", g.lower()) for g in _sb_geo_note(r)]
-    return list(dict.fromkeys((t, _norm_val(t, v)) for t, v in out))
-
-
-def gemini_first(d, policies):
-    """打开 Gemini 跟随 Google 且有规则集覆盖 Gemini 域名（AI / Google 分类）、目标又不是 🔍 Google 时为真。
-    这时 Gemini 规则提到规则集前面，Gemini 照旧走 🔍 Google（否则同一会话被拆到两个出口，正是 Gemini 跟随 Google 要避免的）"""
-    for r in (d or {}).get("rulesets") or []:
-        if not isinstance(r, dict):
-            continue
-        tgt = r.get("target", G_SEL) if r.get("target", G_SEL) in policies else G_SEL
-        if tgt != G_GG and any(t == "GEOSITE" and v in GEMINI_CATS for t, v in rs_atoms(r)):
-            return True
-    return False
-
-
-def _atom(line):
-    k, pol = rule_key(line)
-    if k[0] in _ATOM_TYPES and "src" not in k[2]:
-        return (k[0], k[1]), pol.strip()
-    return None, pol.strip()
-
-
-def builtin_label(line):
-    k, _ = rule_key(line)
-    if k[0] == "GEOSITE" and k[1] in BUILTIN_NAMES:
-        return f"内置「{BUILTIN_NAMES[k[1]]}」分流"
-    return "内置分流"
-
-
-def ad_rulesets(d):
-    """拦广告的规则集名（目标 REJECT 类、内容含 GEOSITE category-ads*，如预设 ads）：与「广告拦截」页同时开着时提示重复"""
-    out = []
-    for r in (d or {}).get("rulesets") or []:
-        if not isinstance(r, dict) or not isinstance(r.get("name"), str) or r.get("enabled") is False:
-            continue
-        if not str(r.get("target") or "").upper().startswith("REJECT"):
-            continue
-        if any(t == "GEOSITE" and str(v).startswith("category-ads") for t, v in rs_atoms(r)):
-            out.append(r["name"])
-    return out
-
-
-def conflicts(sections, d, policies, dc=None):
-    """sections：[(来源, 标签, 规则)]（按生效顺序，rule_sections 产出）→ 冲突 / 重复列表与每个规则集的提示。
-    同一 (类型, 值) 第一次出现的那条生效；后面同值的：目标不同 = 冲突，目标相同 = 重复"""
-    first = {}
-    items = {}
-    rs_tgt = {}
-    for r in (d or {}).get("rulesets") or []:
-        if isinstance(r, dict) and isinstance(r.get("name"), str):
-            rs_tgt[r["name"]] = r.get("target", G_SEL) if r.get("target", G_SEL) in policies else G_SEL
-    entries, rs_done = [], set()
-    for src, label, line in sections:
-        if src == "ruleset":
-            name = label
-            if name in rs_done:  # 打开「切换不断连」时一个规则集有 3 条规则：条目只算一次
-                continue
-            rs_done.add(name)
-            r = next((x for x in d.get("rulesets") or [] if isinstance(x, dict) and x.get("name") == name), None)
-            for a in rs_atoms(r or {}):
-                entries.append((src, f"规则集「{name}」", a, rs_tgt.get(name, G_SEL), name))
-            continue
-        a, pol = _atom(line)
-        if a:
-            entries.append((src, label, a, pol, None))
-    for src, label, a, tgt, rs in entries:
-        f = first.get(a)
-        if f is None:
-            if str(tgt).strip().upper() != "PASS":  # PASS 命中后继续往下匹配（与 dedup 一致）：不算生效的那条，后面同值的规则照常生效
-                first[a] = (src, label, tgt, rs)
-            continue
-        key = a + (f[1],)
-        it = items.setdefault(key, {"type": a[0], "value": a[1], "winner": {"label": f[1], "target": f[2], "src": f[0]}, "shadowed": []})
-        if not any(s["label"] == label for s in it["shadowed"]):
-            it["shadowed"].append({"label": label, "target": tgt, "src": src})
-    out, rs_hints = [], {}
-    for it in items.values():
-        if it["winner"]["src"] not in USER_SRCS and not any(x["src"] in USER_SRCS for x in it["shadowed"]):
-            continue  # 只涉及面板内置规则的（如 Gemini 规则提前后内置那份）：不是用户的规则，不提示
-        it["kind"] = "conflict" if any(s["target"] != it["winner"]["target"] for s in it["shadowed"]) else "dup"
-        out.append(it)
-        w = it["winner"]
-        for s in it["shadowed"]:
-            if w["src"] == "ruleset" and s["src"] == "builtin":
-                name = w["label"][4:-1]
-                same = s["target"] == w["target"]
-                rs_hints.setdefault(name, []).append(
-                    f"与{s['label']}重叠（{it['type']},{it['value']}），规则集优先" + ("，目标相同、结果一致" if same else f"：命中的走 {w['target']}，不走 {s['target']}"))
-            elif s["src"] == "ruleset":
-                name = s["label"][4:-1]
-                rs_hints.setdefault(name, []).append(f"{it['type']},{it['value']} 已被前面的{w['label']}命中（{w['target']}），这一部分不生效")
-    for dup, orig in rs_alias(d, dc).items():
-        rs_hints.setdefault(dup, []).append(f"与规则集「{orig}」地址、类型、格式都相同，生成配置时只保留「{orig}」")
-    if ((d or {}).get("adblock") or {}).get("enabled"):
-        for name in ad_rulesets(d):
-            rs_hints.setdefault(name, []).append("与「广告拦截」页重复：两边都在拦广告。这个规则集排在内置分流之前、管不到「广告拦截」的白名单，误拦时放行不了；建议删掉它，只用「广告拦截」页")
-    return out, rs_hints
-'''
-_SRC['shunt.groups'] = '''"""策略组"""
-import json, os, re, time
-
-from .errlog import log_err
-from .base import GROUPS_DEFAULT, GROUP_TYPES, G_OTHER, LB_STRATEGIES, PANEL_DIR, PRIMARY_REGIONS, REGIONS
-from .corehttp import core_json
-from .data import load, read_json, safe, write_json
-from .links import reserved_names
-from .sb_common import SB_SUB_DIR, active_core
-PROV_FILE = os.path.join(PANEL_DIR, "provider_nodes.json")
-PROV = {"t": 0, "data": None, "rev": 0, "pending": set()}  # pending：mihomo 里还没加载完的订阅名  # rev：订阅节点名单每变化一次加一（/api/state 的策略组缓存键、/api/ping 版本号用）
-RX_CACHE = {}
-RX_CACHE_MAX = 512  # v9.2.4：缓存上限。排除名单正则里拼着用户删掉的节点名，每删一次就是一条新正则，以前缓存只增不减
-
-
-def rx(pattern):
-    """编译正则（缓存）；无效时返回 None"""
-    try:
-        return RX_CACHE[pattern]
-    except KeyError:
-        pass
-    try:
-        r = re.compile(pattern)
-    except re.error:
-        r = None
-    if len(RX_CACHE) >= RX_CACHE_MAX:
-        RX_CACHE.clear()  # 超过上限整体清空（重新编译很便宜），常驻进程内存不再随时间增长
-    RX_CACHE[pattern] = r
-    return r  # 返回局部变量：别的线程这时清空缓存也不会 KeyError
-
-
-def sub_cache_path(name):
-    return os.path.join(SB_SUB_DIR, safe(name) + ".json")
-
-
-def sb_sub_cache(name):
-    return read_json(sub_cache_path(name), {}) or {}
-
-
-def _file_sig(path):
-    try:
-        st = os.stat(path)
-        return st.st_mtime_ns, st.st_size, st.st_ino
-    except OSError:
-        return None
-
-
-_SUB_META = {}   # {订阅名: (文件签名, {"updated", "info"})}
-_PN_CACHE = {}   # {"v": (键, {订阅名: [节点名]})}
-
-
-def sb_sub_meta(name):
-    """订阅缓存里的更新时间与流量信息（按文件修改时间缓存）：sing-box 下每次 /api/px 都要，不必每次解析整份节点缓存"""
-    path = sub_cache_path(name)
-    sig = _file_sig(path)
-    c = _SUB_META.get(name)
-    if c and sig is not None and c[0] == sig:
-        return c[1]
-    j = sb_sub_cache(name)
-    meta = {"updated": j.get("updated"), "info": j.get("info") or {}}
-    if sig is not None:
-        _SUB_META[name] = (sig, meta)
-    return meta
-
-
-def sb_provider_nodes(d):
-    """{订阅名: [节点名]}，名称已按全局去重（与生成的 sing-box 配置一致）。
-    结果按「各订阅缓存文件签名 + 订阅名 / 已删节点 + 本地节点名 + 保留名」缓存：sing-box 下每次 /api/px、/api/subs/nodes
-    都要算一遍，以前每次都把全部订阅缓存（常有几百 KB～数 MB）重新读取解析"""
-    try:
-        key = json.dumps([[s["name"], sorted(sub_removed(s)), _file_sig(sub_cache_path(s["name"]))] for s in d["subs"]]
-                         + [sorted(n["proxy"]["name"] for n in d.get("nodes", [])), sorted(reserved_names(d))], ensure_ascii=False, default=str)
-    except Exception:
-        key = None
-    c = _PN_CACHE.get("v")
-    if key is not None and c and c[0] == key:
-        return {k: list(v) for k, v in c[1].items()}
-    out = {k: [n for n, _ in v] for k, v in sb_sub_outbounds(d).items()}
-    if key is not None:
-        _PN_CACHE["v"] = (key, out)
-    return {k: list(v) for k, v in out.items()}
-
-
-def sb_sub_outbounds(d):
-    """{订阅名: [(去重后的名称, 节点)]}；用户从订阅里删除的节点（removed，按原名精确匹配）在这里跳过，不用重新下载就生效"""
-    taken = {n["proxy"]["name"] for n in d.get("nodes", [])} | reserved_names(d)
-    out = {}
-    for s in d["subs"]:
-        lst = []
-        gone = set(sub_removed(s))
-        for p in sb_sub_cache(s["name"]).get("nodes") or []:
-            if str(p.get("name") or "") in gone:
-                continue
-            base = str(p.get("name") or "").strip() or "node"
-            name, k = base, 2
-            while name in taken:
-                name, k = f"{base} ({k})", k + 1
-            taken.add(name)
-            lst.append((name, p))
-        out[s["name"]] = lst
-    return out
-
-
-def provider_nodes(fresh=False):
-    """订阅（proxy-provider）里的节点名 {订阅名: [节点名]}：优先读运行中的核心，缓存到文件供核心未运行时生成配置"""
-    now = time.time()
-    if not fresh and PROV["data"] is not None and now - PROV["t"] < 60:
-        return PROV["data"]
-    data = None
-    if active_core() in ("singbox", "honk"):  # sing-box / honk 的订阅由面板下载解析，节点名直接取缓存
-        data = sb_provider_nodes(load())
-        prov_set(now, data)
-        return data
-    j = None if os.environ.get("PANEL_OFFLINE") else core_json("/providers/proxies", timeout=3)
-    if j is not None:
-        data = {}
-        pending = set()  # 还没加载完的订阅
-        cache = read_json(PROV_FILE, None)
-        old = cache if isinstance(cache, dict) else {}
-        provs = j.get("providers") if isinstance(j, dict) else None
-        for name, p in (provs if isinstance(provs, dict) else {}).items():
-            if not isinstance(p, dict) or p.get("vehicleType") not in ("HTTP", "File", "Inline") or p.get("proxies") is None:
-                continue
-            if not prov_loaded(p):
-                pending.add(name)
-                # mihomo 刚重启、订阅还没从缓存文件 / 网络加载完：节点是空列表，不是「订阅没节点」。以前照样当成空订阅，
-                # 刷新地区分组时把各地区组全删了（组里的选择也丢了），等加载完才又加回来。沿用上次已知的名单，没有就当作未知
-                if isinstance(old.get(name), list):
-                    data[name] = old[name]
-                continue
-            data[name] = [x.get("name") for x in p["proxies"] if isinstance(x, dict) and x.get("name")]
-        try:
-            subs = [s["name"] for s in load().get("subs") or []]
-        except Exception:
-            subs = []
-        for name in subs:  # 核心还没应用配置（只有 default provider）：订阅不在结果里，同样沿用上次的名单
-            if name not in data and isinstance(old.get(name), list):
-                data[name] = old[name]
-            if name not in (provs if isinstance(provs, dict) else {}):
-                pending.add(name)
-        PROV["pending"] = pending
-        if data != cache:
-            try:
-                write_json(PROV_FILE, data)
-            except OSError as e:
-                log_err("保存订阅节点列表", e)
-    if data is None:
-        data = read_json(PROV_FILE, {})
-    prov_set(now, data)
-    return data
-
-
-def prov_loaded(p):
-    """mihomo /providers/proxies 里的一个 provider 是否已加载：有节点，或 updatedAt 不是零值（Go 零时间 0001-01-01）。
-    刚启动、还没从缓存文件 / 网络加载完（或首次下载失败、没有缓存）时节点为空且 updatedAt 是零值"""
-    if p.get("vehicleType") == "Inline" or p.get("proxies"):
-        return True
-    ua = str(p.get("updatedAt") or "")
-    return bool(ua) and not ua.startswith("0001-")
-
-
-def prov_set(now, data):
-    """更新订阅节点名单缓存；名单有变化时 rev 加一。直接 PROV.update 不会推进 rev（以前 sing-box 更新订阅后策略组名单一直是旧的）"""
-    if PROV["data"] is not None and data != PROV["data"]:
-        PROV["rev"] += 1
-    PROV.update(t=now, data=data)
-
-
-def provider_rev():
-    """订阅节点名单的版本：节点增删 / 改名后变化"""
-    return PROV["rev"]
-
-
-def gcfg(d):
-    gc = dict(GROUPS_DEFAULT)
-    gc.update({k: v for k, v in (d.get("groups_cfg") or {}).items() if k in GROUPS_DEFAULT})
-    gc["type"] = "url-test"  # v6：地区「自动优选」组固定为 url-test（旧的地区主组类型设置不再使用）
-    gc["strategy"] = "consistent-hashing"  # 只支持一致性哈希
-    return gc
-
-
-URLTEST_TOL = 50
-
-
-def group_opts(t, gc, extra=None):
-    """各类型策略组的公共参数"""
-    e = extra or {}
-    g = {"type": t}
-    if t != "select":
-        g.update({"url": e.get("url") or gc["url"], "interval": int(e.get("interval") or gc["interval"]), "lazy": bool(gc["lazy"])})
-        if t in ("url-test", "smart"):
-            g["tolerance"] = int(e.get("tolerance") if e.get("tolerance") not in (None, "") else gc["tolerance"])
-            if t == "url-test" and e.get("tolerance") in (None, "") and g["tolerance"] <= 0:
-                # 容差 0：mihomo 只要有节点快 1 ms 就换节点（每 60 秒测一次，延迟抖动下几乎每轮都换），新连接出口 IP 来回变，
-                # 网站掉登录、视频 / 游戏 / 长连接重连，表现为断流。sing-box 的 urltest 容差 0 本来就按 50 ms 处理，两个内核统一成 50。
-                # 只改全局默认（旧版本默认就是 0，几乎没人改过）；单个策略组明确写了 0 的照用户的
-                g["tolerance"] = URLTEST_TOL
-        if t == "load-balance":
-            st = e.get("strategy")
-            g["strategy"] = st if st in LB_STRATEGIES else "consistent-hashing"
-        if t == "smart":  # Smart 内核：按延迟 / 丢包 / 速度综合打分，可用 LightGBM 模型预测权重
-            g.update({"uselightgbm": bool(gc.get("lgbm")), "collectdata": False})
-    return g
-
-
-def region_plan(d, names, use):
-    """返回 [(地区名, 正则或 None, exclude 正则或 None, 手动节点, 节点总数, 是否未知)]，只保留确实有节点的地区"""
-    if not (use or names) or not d.get("region_groups", True):
-        return []
-    gc = gcfg(d)
-    pn = provider_nodes() if use else {}
-    subs = [s["name"] for s in d["subs"]]
-    unknown = any(s not in pn for s in subs)
-    pnames = [n for s in subs for n in pn.get(s, [])]
-    regs = REGIONS if gc["extra"] else REGIONS[:PRIMARY_REGIONS]
-    out = []
-    for i, (rname, flt) in enumerate(regs):
-        r = rx(flt)
-        matched = [n for n in names if r.search(n)]
-        total = len(matched) + sum(1 for n in pnames if r.search(n))
-        if total or (unknown and i < PRIMARY_REGIONS):  # 订阅还没加载过：沿用旧行为，先生成 5 个常用地区
-            out.append((rname, flt, None, matched, total, unknown))
-    if gc["other"]:
-        alls = [rx(f) for _, f in regs]
-        matched = [n for n in names if not any(r.search(n) for r in alls)]
-        total = len(matched) + sum(1 for n in pnames if not any(r.search(n) for r in alls))
-        if total:
-            out.append((G_OTHER, None, "|".join(f for _, f in regs), matched, total, unknown))
-    return out
-
-
-def all_node_names(d):
-    """手动节点 + 已知订阅节点"""
-    pn = provider_nodes() if d["subs"] else {}
-    return [n["proxy"]["name"] for n in d.get("nodes", [])] + [n for s in d["subs"] for n in pn.get(s["name"], [])]
-
-
-NAME_BAD = re.compile(r"[,#\\n\\r\\t\\"]")
-NODE_NAME_MAX = 300  # 订阅节点名长度上限（removed / sub_nodes 校验）
-NODE_LIST_MAX = 5000  # 一个订阅的已删节点 / 一个策略组勾选的订阅节点最多这么多条
-
-
-def sub_removed(s):
-    """订阅里被用户删除的节点名（原名，精确匹配）；字段缺失或格式不对时为空（兼容旧 data.json）"""
-    v = s.get("removed") if isinstance(s, dict) else None
-    return [x for x in v if isinstance(x, str) and x] if isinstance(v, list) else []
-
-
-def node_name_ok(n):
-    return isinstance(n, str) and 0 < len(n) <= NODE_NAME_MAX and "\\n" not in n and "\\r" not in n
-
-
-def clean_removed(v, label="已删除节点"):
-    """校验并规范化订阅的 removed：文本列表，去重，保持顺序"""
-    if v is None:
-        return []
-    if not isinstance(v, list):
-        raise ValueError(f"{label}应为列表")
-    out = []
-    for x in v:
-        if not node_name_ok(x):
-            raise ValueError(f"{label}里有无效的节点名（应为 1–{NODE_NAME_MAX} 字的文本）")
-        if x not in out:
-            out.append(x)
-    if len(out) > NODE_LIST_MAX:
-        raise ValueError(f"{label}过多（最多 {NODE_LIST_MAX} 个）")
-    return out
-
-
-def clean_sub_nodes(v):
-    """自定义组勾选的订阅节点 [{sub, name}]：校验、去重、保持顺序"""
-    if v is None:
-        return []
-    if not isinstance(v, list):
-        raise ValueError("勾选的订阅节点应为列表")
-    out, seen = [], set()
-    for x in v:
-        if not isinstance(x, dict) or not isinstance(x.get("sub"), str) or not x["sub"].strip() or not node_name_ok(x.get("name")):
-            raise ValueError("勾选的订阅节点格式不正确（需要订阅名和节点名）")
-        k = (x["sub"].strip(), x["name"])
-        if k not in seen:
-            seen.add(k)
-            out.append({"sub": k[0], "name": k[1]})
-    if len(out) > NODE_LIST_MAX:
-        raise ValueError(f"勾选的订阅节点过多（最多 {NODE_LIST_MAX} 个）")
-    return out
-
-
-def names_rx(names):
-    """精确匹配这些节点名的正则 ^(?:a|b)$：名字里的 [ ] ( ) | . + 空格等全部转义；
-    反引号写成 \\\\x60（mihomo 把 filter / exclude-filter 里的反引号当作多条正则的分隔符）"""
-    return "^(?:" + "|".join(re.escape(n).replace("`", r"\\x60") for n in names) + ")$"
-
-
-def rx_or(a, b):
-    """两条正则取并集（命中任一条即可）。含反引号的是 mihomo 的多条正则写法，用反引号连接，语义同样是并集"""
-    if not a:
-        return b or ""
-    if not b:
-        return a
-    if "`" in a or "`" in b:
-        return f"{a}`{b}"
-    return f"(?:{a})|{b}"
-
-
-def sub_orig_nodes(d):
-    """{订阅名: 节点原名集合}，只含当前确实可用的节点（已删除的不算）；某订阅还不知道节点（没下载过 / 核心没加载）时不在结果里。
-    sing-box：面板缓存里的原名；mihomo：核心 / 文件缓存里的 provider 节点名（provider 不改名，就是原名）"""
-    out = {}
-    if active_core(d) in ("singbox", "honk"):
-        for s in d["subs"]:
-            c = sb_sub_cache(s["name"])
-            if c.get("updated") or c.get("nodes"):
-                gone = set(sub_removed(s))
-                out[s["name"]] = {str(p.get("name") or "") for p in c.get("nodes") or []} - gone
-        return out
-    pn = provider_nodes()
-    for s in d["subs"]:
-        if s["name"] in pn:
-            out[s["name"]] = set(pn[s["name"]] or []) - set(sub_removed(s))
-    return out
-
-
-def pick_plan(d, cg, orig=None):
-    """自定义组勾选的订阅节点里还有效的部分 → {订阅名: [节点原名]}（按订阅顺序）。
-    订阅已删除、节点已从订阅删除、或订阅里已经没有这个节点（已知节点名单时）都跳过，不让整份配置加载失败"""
-    sn = cg.get("sub_nodes") or []
-    if not sn:
-        return {}
-    if orig is None:
-        orig = sub_orig_nodes(d)
-    subs = {s["name"]: s for s in d["subs"]}
-    want = {}
-    for x in sn:
-        s = subs.get(x["sub"])
-        if not s or x["name"] in sub_removed(s):
-            continue
-        if x["sub"] in orig and x["name"] not in orig[x["sub"]]:
-            continue
-        lst = want.setdefault(x["sub"], [])
-        if x["name"] not in lst:
-            lst.append(x["name"])
-    return {s["name"]: want[s["name"]] for s in d["subs"] if s["name"] in want}
-
-
-def bw_resolve(d, names):
-    """带宽择优指定的节点（显示名）里还有效的部分 → {"manual": [手动节点名], "subs": {订阅名: [节点原名]}, "display": [核心里看到的代理名]}。
-    口径与 pick_plan 相同：手动节点按 d["nodes"] 的代理名（显示名即代理名）；订阅节点按显示名匹配——
-    mihomo 下显示名即原名（sub_orig_nodes），sing-box 下去重改名后的 tag 经 sb_sub_outbounds 对回原名。
-    同一显示名分属多个订阅时都算上；已删除 / 已不在订阅里的跳过。空输入时三项都为空，调用方按“全部节点”处理。"""
-    want = []
-    for n in names or []:
-        n = str(n).strip()
-        if n and n not in want:
-            want.append(n)
-    if not want:
-        return {"manual": [], "subs": {}, "display": []}
-    manual_names = set()
-    for n in d.get("nodes") or []:
-        p = (n or {}).get("proxy") or {}
-        if isinstance(p, dict) and p.get("name"):
-            manual_names.add(p["name"])
-    orig = sub_orig_nodes(d)  # {订阅: {原名}}
-    tag2orig = {}
-    try:
-        for s, lst in sb_sub_outbounds(d).items():
-            for tag, p in lst:
-                tag2orig.setdefault(tag, []).append((s, str(p.get("name") or "")))
-    except Exception:
-        tag2orig = {}
-    manual, subs, display = [], {}, []
-    for n in want:
-        if n in manual_names:  # 显示名即手动节点名；同名订阅节点是另一个代理（去重后叫“名 (2)”），不混
-            manual.append(n)
-            display.append(n)
-            continue
-        hit = False
-        for s, names_in_sub in orig.items():
-            if n in names_in_sub:
-                subs.setdefault(s, [])
-                if n not in subs[s]:
-                    subs[s].append(n)
-                hit = True
-        for s, o in tag2orig.get(n, []):
-            subs.setdefault(s, [])
-            if o and o not in subs[s]:
-                subs[s].append(o)
-            hit = True
-        if hit and n not in display:
-            display.append(n)
-    return {"manual": manual, "subs": {k: v for k, v in subs.items() if v}, "display": display}
-
-
-def clean_custom_group(b):
-    """校验并规范化一个自定义策略组（不含引用检查）"""
-    name = str(b.get("name") or "").strip()
-    if not name or len(name) > 40 or NAME_BAD.search(name):
-        raise ValueError("名称不能为空、不超过 40 字，且不能包含逗号、# 或引号")
-    t = b.get("type") or "select"
-    if t not in GROUP_TYPES:
-        raise ValueError("类型只能是 select / url-test / fallback / load-balance")
-    members = []
-    for m in b.get("proxies") or []:
-        m = str(m).strip()
-        if m and m not in members:
-            members.append(m)
-    flt = str(b.get("filter") or "").strip()
-    if flt and rx(flt) is None:
-        raise ValueError(f"筛选正则无效：{flt}")
-    sub_nodes = clean_sub_nodes(b.get("sub_nodes"))
-    if not members and not flt and not sub_nodes:
-        raise ValueError("请至少选择一个成员（策略组 / 手动节点 / 订阅节点），或填写筛选正则")
-    icon = str(b.get("icon") or "").strip()
-    if icon and not re.match(r"^https?://\\S{4,500}$", icon):
-        raise ValueError("图标必须是 http(s) 图片地址")
-    g = {"name": name, "type": t, "proxies": members, "filter": flt, "subs": bool(b.get("subs", True)),
-         "expose": bool(b.get("expose", True)), "icon": icon, "sub_nodes": sub_nodes}
-    if t != "select":
-        try:
-            iv = int(b.get("interval") or 0)
-            # 容差留空 = 跟随全局（策略组设置里的容差）；以前留空存成 0，全局改成 50 后自定义组仍按 0 频繁切换节点
-            tol = None if b.get("tolerance") in (None, "") else int(b.get("tolerance"))
-        except (TypeError, ValueError):
-            raise ValueError("测速间隔 / 容差必须是数字")
-        if iv and not 30 <= iv <= 86400:
-            raise ValueError("测速间隔应在 30–86400 秒之间")
-        if tol is not None and not 0 <= tol <= 1000:
-            raise ValueError("容差应在 0–1000 ms 之间")
-        g.update(interval=iv, tolerance=tol)
-        if t == "load-balance":
-            st = b.get("strategy") or "consistent-hashing"
-            if st not in LB_STRATEGIES:
-                raise ValueError("负载均衡策略只支持一致性哈希 / 轮询")
-            g["strategy"] = st
-        if t == "fallback" and b.get("priority"):
-            # v9.2.0 主备故障转移：成员按顺序是优先级（主用不通才用备用，主用恢复再切回）。mihomo 的 fallback 本来就是这样；
-            # sing-box 没有 fallback，这类组改为 selector + 面板按顺序探活切换（failover.py）。没勾的旧组照旧（sing-box 按自动测速）
-            g["priority"] = True
-    return g
-
-
-LB_TOL = 150  # 负载均衡组只用延迟 ≤ 最低 + 这么多毫秒的节点（与竞技组容差取大）
-LB_DELAY_MAX_AGE = 86400
-
-
-def _snap_file():
-    return os.path.join(PANEL_DIR, "lbsnap.json")
-
-
-def lb_delays(now=None):
-    """生成配置时负载均衡组筛成员用的延迟：固定快照（lbsnap.json），只在 core._reload_core 真正重载时刷新。
-    以前每次生成配置都读最新延迟：测速一变成员就变，看门狗每 10 分钟的 refresh_regions、更新广告 / 规则集都判定
-    「配置变了」去重载，sing-box 魔改版每次 SIGHUP 断开全部连接（v8.10.18 修过的断流又回来）。没有快照时按当前延迟建一份"""
-    snap = read_json(_snap_file(), None)
-    if isinstance(snap, dict):
-        return {k: v for k, v in snap.items() if isinstance(v, int) and not isinstance(v, bool)}
-    return lb_snap_refresh(now)
-
-
-def lb_snap_get():
-    snap = read_json(_snap_file(), None)
-    return snap if isinstance(snap, dict) else None
-
-
-def lb_snap_set(snap):
-    """写回快照（None = 删除）"""
-    try:
-        if snap is None:
-            os.remove(_snap_file())
-        else:
-            write_json(_snap_file(), snap)
-    except OSError as e:
-        if snap is not None:
-            log_err("负载均衡延迟快照", e)
-
-
-def lb_snap_refresh(now=None):
-    """按 delays.json 刷新快照并返回"""
-    out = lb_delays_live(now)
-    lb_snap_set(out)
-    return out
-
-
-def lb_delays_live(now=None):
-    """面板缓存的各节点最近一次延迟（delays.json，24 小时内的）：{节点: 毫秒}，0 = 超时"""
-    now = now or time.time()
-    raw = read_json(os.path.join(PANEL_DIR, "delays.json"), {}) or {}
-    out = {}
-    for n, v in raw.items() if isinstance(raw, dict) else ():
-        if isinstance(v, dict) and isinstance(v.get("d"), int) and now - (v.get("at") or 0) <= LB_DELAY_MAX_AGE:
-            out[n] = v["d"]
-    return out
-
-
-def lb_members(members, dl, tol):
-    """负载均衡组成员按延迟筛：内核（reF1nd / MiChongs loadbalance）只跳过测速失败的节点，慢节点照样分到连接。
-    有 ≥2 个测过且可用的节点时，只留延迟 ≤ 最低 + tol 的（至少留最快 2 个），超时 / 没测过的去掉；测过的不足 2 个时原样不动"""
-    ok = [m for m in members if (dl.get(m) or 0) > 0]
-    if len(ok) < 2:
-        return members
-    lo = min(dl[m] for m in ok)
-    keep = {m for m in ok if dl[m] <= lo + tol}
-    if len(keep) < 2:
-        keep = set(sorted(ok, key=lambda m: (dl[m], ok.index(m)))[:2])
-    return [m for m in members if m in keep]
-
-
-def prio_groups(d):
-    """勾了「主备优先」的故障转移组名（v9.2.0）：sing-box 下生成 selector，由 failover.fo_loop 按成员顺序探活切换"""
-    return {g["name"] for g in (d or {}).get("custom_groups") or []
-            if isinstance(g, dict) and g.get("type") == "fallback" and g.get("priority") and isinstance(g.get("name"), str)}
-'''
-_SRC['shunt.mihomo'] = '''"""生成配置"""
-import ipaddress, json, os, re, shlex, threading, time
-
-from .base import (
-    REGIONS,
-    AUTO_ORDER, BUILTIN_POLICIES, CN_APP_DOMAINS, CN_ECS, CONF_DIR, CTRL_HOST, CTRL_PORT, DEFAULT_EXCLUDE, DNS_DEFAULT, DNS_LISTS, DOH_DOMAINS, DOH_IPS, G_AI,
-    G_AUTO, G_BW, G_DIRECT, G_FINAL, G_GG, G_MANUAL, G_NF, G_SEL, G_TG, G_YT, HC, LAN_IN, LB_ORDER, LGBM_URL, MIHOMO_BIN, MIXED, SIDE_GROUPS, SMART_BIN,
-    LAN_DNS_SUFFIX, LAN_PTR_ZONES, TUN_DEFAULT, TUN_STACKS
-)
-from .data import LB_KINDS, auto_name, lb_name, region_label, rs_file, safe
-from . import gguard, hotswitch, landing, ruledup
-from .groups import LB_TOL, bw_resolve, clean_custom_group, gcfg, group_opts, lb_delays, lb_members, names_rx, pick_plan, region_plan, rx, rx_or, sub_orig_nodes, sub_removed
-from .ruleutil import AB_RULE_ONLY, DOMAIN_RX, LOGICAL_RX, adblock_providers, adblock_scopes, complete_rule, dns_policy_of, norm_rule, \\
-    rule_policy_index, split_rule
-from .sb_common import active_core
-from .sysopt import sh
-
-
-def drop_provider_cache(name):
-    """删掉订阅在 mihomo 里的本地缓存 ./providers/<名>.yaml。
-    mihomo 加载 provider 时只要本地文件存在就先用它，按文件修改时间等满一个更新间隔才去下载，不看地址变没变：
-    改了订阅链接（换机场 / 重置 token）或删掉后用同名重新添加，以前要等到间隔（默认 24 小时）才换成新链接的节点"""
-    try:
-        os.remove(os.path.join(CONF_DIR, "providers", safe(name) + ".yaml"))
-        return True
-    except OSError:
-        return False
-
-
-def drop_ruleset_cache(name):
-    """删掉规则集在 mihomo 里的本地缓存 ./rules/<名>.<yaml|mrs|list>。与 drop_provider_cache 同理：mihomo 加载 rule-provider 时
-    只要本地文件存在就先用它，满一个更新间隔（24 小时）才去下载，不看地址变没变。同名替换规则集（换了地址 / 类型 / 格式）后
-    以前最长 24 小时仍按旧地址的列表分流。旧版文件名（不带哈希）一并删掉"""
-    n = 0
-    for stem in (rs_file(name), safe(name)):
-        for ext in RS_MH_EXTS:
-            try:
-                os.remove(os.path.join(CONF_DIR, "rules", f"{stem}.{ext}"))
-                n += 1
-            except OSError:
-                pass
-    return n > 0
-
-
-def drop_removed_rulesets(prev, d):
-    """整个删掉的规则集（prev 里有、d 里没有）：删掉它的 mihomo 缓存和 sing-box 文件（新旧文件名）。
-    只删没有剩下的规则集认领的文件：旧文件名 safe(名) 可能与剩下的某个规则集相同（「A.B」与「A_B」），那份留给迁移处理。
-    以前只靠下次迁移清理，删掉的规则集的新文件名缓存一直留在硬盘上。返回删掉的文件数"""
-    from .sb_common import SB_RULE_DIR
-    left = _rs_names(d)
-    gone = set(_rs_names(prev)) - set(left)
-    own = {rs_file(n) for n in left} | {safe(n) for n in left}
-    n_del = 0
-    for n in gone:
-        for stem in (rs_file(n), safe(n)):
-            if stem in own:
-                continue
-            for folder, pre, exts in ((os.path.join(CONF_DIR, "rules"), "", RS_MH_EXTS), (SB_RULE_DIR, "rs-", RS_SB_EXTS)):
-                for ext in exts:
-                    try:
-                        os.remove(os.path.join(folder, f"{pre}{stem}.{ext}"))
-                        n_del += 1
-                    except OSError:
-                        pass
-    return n_del
-
-
-RS_MH_EXTS = ("yaml", "mrs", "list")  # mihomo 规则集缓存 ./rules/<名>.<扩展名>
-RS_SB_EXTS = ("srs", "json", "json.skip", "json.geo")  # sing-box 规则集文件 rs-<名>.<扩展名>（.skip 是转换时跳过条目的记录，.geo 是规则集里的 GEOSITE 分类）
-
-
-_RS_MIGRATE_LOCK = threading.Lock()  # 迁移不能与自己并发（保存、热重载、sing-box 下载、启动时都会调用）
-_RS_NEW_RX = re.compile(r"_[0-9a-f]{8}$")  # rs_file 的文件名主体以「_ + 8 位哈希」结尾
-
-
-def _move_noclobber(src, dst):
-    """把 src 改名成 dst，但 dst 已存在时绝不覆盖（返回 False，src 留给调用方删）。
-    os.replace 会无条件覆盖：迁移的同时 sing-box / mihomo 刚按新文件名下载好新内容，旧缓存会把它盖掉。
-    硬链接是原子的「不存在才创建」；文件系统不支持硬链接时退回 O_EXCL 新建 + 复制"""
-    try:
-        os.link(src, dst)
-    except FileExistsError:
-        return False
-    except OSError:
-        try:
-            fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-        except FileExistsError:
-            return False
-        try:
-            with os.fdopen(fd, "wb") as out, open(src, "rb") as f:
-                out.write(f.read())
-        except OSError:
-            try:
-                os.remove(dst)
-            except OSError:
-                pass
-            raise
-    os.remove(src)
-    return True
-
-
-def _rs_stem(fn, pre, exts):
-    """缓存文件名 → 文件名主体；不是规则集缓存文件（前缀 / 扩展名不对、临时文件）返回 None"""
-    if not fn.startswith(pre):
-        return None
-    stem, dot, ext = fn[len(pre):].partition(".")
-    return stem if dot and stem and ext in exts else None
-
-
-def _rs_names(d):
-    return [r["name"] for r in (d or {}).get("rulesets") or [] if isinstance(r, dict) and isinstance(r.get("name"), str)]
-
-
-RS_ORPHAN_GRACE = 300  # 新文件名格式的无主缓存修改时间在这么多秒内的先不删：可能是并发保存刚加的规则集、核心正在下载
-_RS_STARTUP = {"names": None}  # 启动时迁移过的规则集名；之后只有这些规则集能沿用旧文件名的缓存
-
-
-def migrate_ruleset_cache(d, startup=False):
-    """v8.10.22 起规则集缓存文件名带哈希（rs_file）。旧文件名 safe(名) 的缓存：
-    - 只有一个规则集用这个旧名：改名成新文件名接着用（不用重新下载，与升级前内容一致）
-    - 几个规则集只差符号、共用过这个旧名：分不清是谁的，删掉，各自按自己的地址重新下载
-    - 新文件已存在（可能是核心刚下载的新内容）：绝不覆盖，旧文件直接删掉
-    清理：按当前规则集的实际名字算出应有的文件名（新：safe(名)_<sha1 前 8 位>；旧：safe(名)），两者都不是的规则集缓存
-    就是无主文件，删掉（规则集已删除留下的新旧文件都算）。以前按「是否以 _ + 8 位十六进制结尾」猜新旧格式，
-    旧文件名本身恰好这样结尾的（规则集「x_deadbeef」）永远删不掉，删除的规则集的新文件名缓存也一直留着。
-    看起来像新文件名、且刚写过（RS_ORPHAN_GRACE 内）的先保留：可能是并发保存刚加的规则集，核心正在下载。
-    不动 geosite-* / geoip-* / ad-* 等不以 rs- 开头的 sing-box 文件、临时文件和扩展名不对的文件。
-    startup=True（面板启动、开始处理请求之前调用）：记下此刻的规则集，之后新加的规则集不再沿用旧文件名缓存——
-    旧文件名缓存只可能是升级前留下的，启动时没有规则集认领的已在这次清掉，即使没删掉也绝不会被同名的新规则集当成自己的。
-    迁移本身加锁，不会两个线程同时改名同一批文件。返回处理的文件数"""
-    names = _rs_names(d)
-    keep = set(names)
-    try:  # 调用方的 d 可能比 data.json 旧（定时任务、下载线程）：并发保存刚加的规则集的文件同样要保留
-        from .data import load
-        keep.update(_rs_names(load()))
-    except Exception:
-        pass
-    cnt = {}
-    for n in keep:  # 按 d 与 data.json 的并集数：调用方的 d 较旧时，另一次保存刚加的同旧名规则集同样算共用（分不清是谁的）
-        cnt[safe(n)] = cnt.get(safe(n), 0) + 1
-    want_new = {rs_file(n) for n in keep}
-    want_old = {safe(n) for n in keep}
-    from .sb_common import SB_RULE_DIR
-    done = 0
-    with _RS_MIGRATE_LOCK:
-        boot = _RS_STARTUP["names"]
-        for folder, pre, exts in ((os.path.join(CONF_DIR, "rules"), "", RS_MH_EXTS), (SB_RULE_DIR, "rs-", RS_SB_EXTS)):
-            for n in names:
-                old, new = safe(n), rs_file(n)
-                for ext in exts:
-                    src = os.path.join(folder, f"{pre}{old}.{ext}")
-                    if old in want_new or not os.path.isfile(src):
-                        continue  # 旧文件名恰好是某个当前规则集的新文件名：那是它的缓存，不动
-                    # 启动之后才加的规则集：旧文件名缓存不是它的（只是名字撞上了升级前别的规则集留下的文件）
-                    mine = cnt[old] == 1 and (startup or boot is None or n in boot)
-                    try:
-                        if not (mine and _move_noclobber(src, os.path.join(folder, f"{pre}{new}.{ext}"))):
-                            os.remove(src)
-                        done += 1
-                    except OSError:
-                        pass
-            try:
-                files = os.listdir(folder)
-            except OSError:
-                continue
-            now = time.time()
-            for fn in files:
-                stem = _rs_stem(fn, pre, exts)
-                if stem is None or stem in want_new:
-                    continue
-                path = os.path.join(folder, fn)
-                if stem in want_old:
-                    # 当前规则集的旧文件名：上面没能改名 / 删掉（出错）的留着，下次再迁移；
-                    # 启动之后才加的同名规则集认领不了（上面已删），这里不会走到
-                    continue
-                try:
-                    if _RS_NEW_RX.search(stem) and now - os.path.getmtime(path) < RS_ORPHAN_GRACE:
-                        continue
-                    os.remove(path)
-                    done += 1
-                except OSError:
-                    pass
-        if startup:
-            _RS_STARTUP["names"] = set(keep)
-    return done
-
-
-def bw_on(d):
-    """带宽择优是否打开（设置 → 带宽择优；默认关）。关着时 🚀 带宽择优 只是一个没人维护选中的全节点组"""
-    return bool((d.get("bw_cfg") or {}).get("enabled"))
-
-
-def group_empty(g):
-    """策略组没有实际成员：没写 proxies（或只有占位的 COMPATIBLE / DIRECT）也没引用订阅"""
-    return not g.get("use") and not [m for m in g.get("proxies") or [] if m not in ("COMPATIBLE", "DIRECT")]
-
-
-def manual_groups(groups, proxies, cands):
-    """v9.2.6：🖐️ 手动选择 以前只列节点，地区竞技 / 哈希 / 轮询、🚀 带宽择优、⚡ 全局自动选择和自定义策略组都选不到。
-    现在把这些组按 cands 的顺序排在节点前面。跳过：不存在 / 已被禁用（没生成）的组、空组、
-    以及成员里（递归，含链式代理节点的前置 dialer-proxy）会回到 🖐️ 手动选择 的组——否则成环，内核拒绝加载。
-    直接改 groups 里的 🖐️ 手动选择；返回加入的组名"""
-    gmap = {g["name"]: g for g in groups}
-    man = gmap.get(G_MANUAL)
-    if not man:
-        return []
-    dial = {p.get("name"): p.get("dialer-proxy") for p in proxies if p.get("dialer-proxy")}
-
-    def reaches(n, seen):
-        """从 n 出发（组成员 + 节点的前置）能不能走到 🖐️ 手动选择"""
-        if n == G_MANUAL:
-            return True
-        if n in seen:
-            return False
-        seen.add(n)
-        g = gmap.get(n)
-        nxt = list(g.get("proxies") or []) if g else []
-        if n in dial:
-            nxt.append(dial[n])
-        return any(reaches(m, seen) for m in nxt)
-
-    out = []
-    for n in cands:
-        g = gmap.get(n)
-        if not g or n == G_MANUAL or n in out or group_empty(g) or reaches(n, set()):
-            continue
-        out.append(n)
-    if out:
-        man["proxies"] = out + [m for m in man.get("proxies") or [] if m not in out and m != "COMPATIBLE"]
-    return out
-
-
-def build_config(d, strict=False):
-    providers = {}
-    for s in d["subs"]:
-        pv = {
-            "type": "http", "url": s["url"], "path": f"./providers/{safe(s['name'])}.yaml",
-            "interval": int(d.get("sub_interval") or 86400),
-            "health-check": {"enable": True, "url": HC, "interval": 300},
-        }
-        if s.get("filter"):
-            pv["filter"] = s["filter"]
-        exc = s.get("exclude", DEFAULT_EXCLUDE)
-        gone = sub_removed(s)
-        if gone:  # 用户从订阅里删除的节点：按原名精确排除，与订阅自己的排除正则取并集
-            exc = rx_or(exc, names_rx(gone))
-        if exc:
-            pv["exclude-filter"] = exc
-        providers[s["name"]] = pv
-    use = list(providers)
-    proxies = [n["proxy"] for n in d.get("nodes", [])]
-    names = [p["name"] for p in proxies]
-    # WARP 与 SOCKS5 落地节点（预览）：直接放进 🚀 节点选择 / 🖐️ 手动选择 / 各分流组，但不进地区竞技 / 全局自动（免得自动测速把流量切过去）
-    warpn = landing.chain_names(d)
-    pool = [n for n in names if n not in warpn]
-    gc = gcfg(d)
-    race = "smart" if active_core(d) == "smart" else "url-test"  # 竞技组：mihomo 用 url-test，Smart 内核用 smart
-
-    def with_src(g, members, src=True):
-        if members:
-            g["proxies"] = members
-        if use and src:
-            g["use"] = list(use)
-        if not g.get("proxies") and not g.get("use"):
-            g["proxies"] = ["COMPATIBLE"]
-        return g
-
-    # 地区分组：「<旗> <地区>竞技」(url-test，选延迟最低) + 「⚖️ <地区>哈希」(load-balance，一致性哈希)
-    # + 「⚖️ <地区>轮询」(load-balance，round-robin：每条新连接换下一个节点，多线程下载叠加带宽)
-    autos, lbs, rrs = [], [], []
-    lbd = lb_delays()
-    for rname, flt, exc, matched, total, unknown in region_plan(d, pool, use):
-        label = region_label(rname)[1]
-        variants = [(auto_name(rname), race, autos, None)]
-        if total >= 2 or unknown:  # 地区有 ≥2 个节点时生成负载均衡组：哈希（gc.lb）/ 轮询（gc.rr）
-            variants += [(lb_name(rname, st), "load-balance", rrs if st == "round-robin" else lbs, {"strategy": st})
-                         for st, _ in LB_KINDS if gc["rr" if st == "round-robin" else "lb"]]
-        for gname, t, bucket, ex in variants:
-            mem = matched
-            if t == "load-balance" and matched:  # 负载均衡只用健康且延迟 ≤ 最低 + 容差的节点（订阅源节点由 mihomo 自带健康检查剔除失效者）
-                mem = lb_members(matched, lbd, max(LB_TOL, int(gc.get("tolerance") or 0)))
-            g = with_src(dict({"name": gname}, **group_opts(t, gc, ex)), mem)
-            if use:
-                if flt:
-                    g["filter"] = flt
-                if exc:
-                    g["exclude-filter"] = exc
-            bucket.append((label, g))
-
-    def ordered(items, order):
-        rank = {n: i for i, n in enumerate(order)}
-        return [g for i, (label, g) in sorted(enumerate(items), key=lambda x: (rank.get(x[1][0], len(order)), x[0]))]
-    region_groups = ordered(autos, AUTO_ORDER) + ordered(lbs, LB_ORDER) + ordered(rrs, LB_ORDER)
-    rnames = [g["name"] for g in region_groups]
-
-    # 自定义策略组
-    custom_groups, cnames, exposed = [], [], []
-    region_set = set(rnames)
-    orig = None
-    for cg in d.get("custom_groups") or []:
-        try:
-            cg = clean_custom_group(cg)
-        except ValueError:
-            continue
-        members = list(cg["proxies"])
-        if cg["filter"]:
-            r = rx(cg["filter"])
-            members += [n for n in names if r.search(n) and n not in members]
-        g = dict({"name": cg["name"]}, **group_opts(cg["type"], gc, cg))
-        g["_members"] = members
-        if cg["icon"]:
-            g["icon"] = cg["icon"]
-        uflt = cg["filter"] if cg["filter"] and cg["subs"] and use else ""
-        picks = {}
-        if cg["sub_nodes"] and use:
-            if orig is None:
-                orig = sub_orig_nodes(d)
-            picks = pick_plan(d, cg, orig)
-        if uflt or picks:
-            # mihomo 的 proxies 里不能写订阅节点名：勾选的订阅节点用 use（只引用涉及的订阅）+ 精确匹配的 filter 表达；
-            # filter 只作用于 use 引用的订阅，手动节点照常写在 proxies 里。同时有用户正则时两者取并集，用户正则原有的语义不变
-            g["use"] = list(use) if uflt else [s for s in use if s in picks]
-            g["filter"] = rx_or(uflt, names_rx([n for v in picks.values() for n in v]) if picks else "")
-        custom_groups.append(g)
-        cnames.append(cg["name"])
-        if cg["expose"]:
-            exposed.append(cg["name"])
-
-    # 🚀 带宽择优组：指定了节点时只含指定节点（手动节点写 proxies，订阅节点用 use + 原名精确 filter）；
-    # 没指定时与手动选择同成员；指定节点全失效时回退全部节点（测速会报错提示重新选择）
-    _bw_names = [str(n).strip() for n in ((d.get("bw_cfg") or {}).get("nodes") or []) if str(n).strip()]
-    if _bw_names:
-        _br = bw_resolve(d, _bw_names)
-        if _br["manual"] or _br["subs"]:
-            _bw_g = {"name": G_BW, "type": "select"}
-            if _br["manual"]:
-                _bw_g["proxies"] = _br["manual"]
-            if _br["subs"]:
-                _bw_g["use"] = list(_br["subs"])
-                _bw_g["filter"] = names_rx([n for v in _br["subs"].values() for n in v])
-        else:
-            _bw_g = with_src({"name": G_BW, "type": "select"}, names)
-    else:
-        _bw_g = with_src({"name": G_BW, "type": "select"}, names)
-    # 🚀 节点选择 只包含：各地区竞技 → 各地区负载均衡 → 🖐️ 手动选择 → 🚀 带宽择优 → ⚡ 全局自动选择 → 🏠 直连
-    have = bool(use or names)
-    direct_g = {"name": G_DIRECT, "type": "select", "proxies": ["DIRECT"]}
-    if have:
-        groups = [{"name": G_SEL, "type": "select", "proxies": rnames + [G_MANUAL, G_BW] + warpn + [G_AUTO, G_DIRECT]}] + region_groups + [
-            with_src({"name": G_MANUAL, "type": "select"}, names),
-            _bw_g,  # 带宽择优：默认与手动选择同成员，面板按实测带宽设选中；指定节点时只含指定节点
-            with_src(dict({"name": G_AUTO}, **group_opts(race, gc)), pool), direct_g]
-        side = [G_SEL] + rnames + [G_MANUAL, G_BW, G_AUTO] + exposed + ["DIRECT"] + names
-    else:
-        groups = [{"name": G_SEL, "type": "select", "proxies": [G_DIRECT]}, direct_g]
-        side = [G_SEL] + exposed + ["DIRECT"]
-    gg = []
-    if have and gguard.enabled(d):  # 🛡️ Google 专用（预览）：排除名字带中国 / 中转等的节点，🔍 Google / 📹 YouTube 的第一个选项
-        alias = {rn: auto_name(rn) for rn in ("🇯🇵 日本", "🇺🇸 美国") if auto_name(rn) in region_set}
-        alias[None] = G_AUTO
-        gg = gguard.groups(d, pool, warpn, use, with_src, lambda t: group_opts(t, gc), race, rx, REGIONS, alias)
-    for g in SIDE_GROUPS:
-        groups.append(with_src({"name": g, "type": "select"}, ([gguard.G_GOOG] if gg and g in (G_GG, G_YT) else []) + list(side)))
-    groups += gg
-    known = {g["name"] for g in groups} | region_set | set(cnames) | BUILTIN_POLICIES | set(names)
-    for g in custom_groups:
-        members = g.pop("_members")
-        if not strict:  # 成员已不存在（地区组消失、节点被删）时跳过，避免整份配置无法加载
-            members = [m for m in members if m in known]
-        if members:
-            g["proxies"] = members
-        if not g.get("proxies") and not g.get("use"):
-            g["proxies"] = ["COMPATIBLE"]
-        groups.append(g)
-    if have:
-        manual_groups(groups, proxies, rnames + ([G_BW] if bw_on(d) else []) + [G_AUTO] + cnames)
-    policies = {g["name"] for g in groups} | BUILTIN_POLICIES | set(names)
-    extra = {}
-    if any(p.get("dialer-proxy") for p in proxies):  # 落地的前置节点被删 / 改名时去掉，免得整份配置加载失败
-        proxies = [dict(p) for p in proxies]
-        landing.fix_dialers(proxies, policies)
-    ld = landing.listeners(d)
-    if ld:  # 每个落地一个只走它的本机入站，给「检测」用
-        extra["listeners"] = [{"name": f"landing-{i}", "type": "mixed", "port": port, "listen": "127.0.0.1", "proxy": n}
-                              for i, (n, port) in enumerate(ld) if n in names]
-
-    dc = dns_cfg(d)
-    rule_providers, rules, ab_prov = mihomo_rules(d, policies, dc)
-    v6 = bool(d.get("ipv6"))
-    dns = mihomo_dns(d, dc, policies, ab_prov, groups)
-    hosts = mihomo_hosts(dc)
-    tun = mihomo_tun(d)
-    if active_core(d) == "smart" and gcfg(d).get("lgbm"):  # 模型放在 -d 目录（/etc/mihomo/Model.bin），内核每 72 小时自动更新
-        gh = (d.get("gh_proxy") or "").rstrip("/")
-        extra.update({"lgbm-auto-update": True, "lgbm-update-interval": 72, "lgbm-url": (gh + "/" if gh else "") + LGBM_URL})
-    return dict(extra, **{
-        "mixed-port": MIXED, "tproxy-port": 7893, "allow-lan": True, "bind-address": "*",
-        "mode": d.get("mode", "rule"), "log-level": "info", "ipv6": v6,
-        "external-controller": f"{CTRL_HOST}:{CTRL_PORT}", "secret": d["secret"],
-        "unified-delay": True, "tcp-concurrent": True, "global-ua": "clash.meta",
-        "geodata-mode": True,
-        # 设了「定时更新 GEO」时由面板按点更新（POST /configs/geo），内核不再自己每 24 小时再拉一遍：以前两边各更新一次
-        "geo-auto-update": not str((d.get("schedule") or {}).get("geo_update") or "").strip(), "geo-update-interval": 24,
-        "geox-url": {
-            "geoip": "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat",
-            "geosite": "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat",
-            "mmdb": "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.metadb",
-        },
-        "profile": {"store-selected": True, "store-fake-ip": True},
-        # skip-domain：米家设备连云端的 TLS 握手里 SNI 是「Mijia Cloud」，嗅探后按这个假域名改写目标会连不上，设备频繁离线；
-        # Apple 推送长连接被嗅探改写后会断开重连，消息推送延迟。两者都是 mihomo 官方示例里的跳过项。
-        # override-destination 一律 false（v9.2.14）：嗅探出的域名只用来匹配规则，连接仍发往客户端原来的 IP。
-        # 以前 HTTP 写 true、TLS / QUIC 继承 mihomo 默认 true：短视频 App 用 HTTPDNS / PCDN 按 IP 直连时，目标被改成 SNI 再重新解析，
-        # 公网解析不了的 PCDN 名（B站 xy…xy.mcdn.bilivideo.cn）连接失败，能解析的也丢了 App 选好的节点，刷视频时卡一下
-        "sniffer": {"enable": bool(d.get("sniffer", True)), "override-destination": False,
-                    "skip-domain": ["Mijia Cloud", "+.push.apple.com"], "sniff": {
-                        "HTTP": {"ports": [80, "8080-8880"], "override-destination": False},
-                        "TLS": {"ports": [443, 8443], "override-destination": False},
-                        "QUIC": {"ports": [443, 8443], "override-destination": False}}},
-        "dns": dns, "tun": tun, "hosts": hosts,
-        "proxies": proxies,
-        "proxy-providers": providers, "rule-providers": rule_providers, "proxy-groups": groups, "rules": rules,
-    })
-
-def build_rule_providers(d, dc):
-    """rule-providers 段：规则集 + 广告拦截 + DNS 防绕过 → (rule-providers, 广告拦截 providers, 广告拦截 rules)。
-    mihomo_rules 与 sing-box 轻量路径（sb_rule_need）共用，后者不再为取规则集需求表而跑完整 build_config。"""
-    rule_providers = {}
-    alias = ruledup.rs_alias(d, dc)  # v9.2.9：同一地址的规则集只保留第一个
-    for r in d.get("rulesets", []):
-        if r["name"] in alias:
-            continue
-        ext = {"mrs": "mrs", "text": "list"}.get(r.get("format"), "yaml")
-        rule_providers[r["name"]] = {"type": "http", "behavior": r.get("behavior", "domain"), "format": r.get("format", "yaml"),
-                                     "url": r["url"], "path": f"./rules/{rs_file(r['name'])}.{ext}", "interval": 86400}
-    ab_prov, ab_rules = adblock_providers(d)
-    rule_providers.update(ab_prov)
-    rule_providers.update(hotswitch.providers(d))  # 切换不断连的开关规则集（没打开时为空）
-    rule_providers["cn-apps"] = {"type": "inline", "behavior": "domain", "payload": list(CN_APP_DOMAINS)}
-    if dc["block_bypass"]:  # 阻止局域网设备绕过 mihomo DNS：拒绝 DoT/DoQ(853) 与已知公共 DoH 服务器
-        rule_providers["dns-bypass-ip"] = {"type": "inline", "behavior": "ipcidr", "payload": list(DOH_IPS)}
-        rule_providers["dns-bypass-domain"] = {"type": "inline", "behavior": "domain", "payload": list(DOH_DOMAINS)}
-    return rule_providers, ab_prov, ab_rules
-
-
-# 内置规则里的 GEOSITE/GEOIP（kind, 值）：sing-box 需为它们下载 .srs。
-# 与下面 mihomo_rules 末尾硬编码列表保持一致；SBRules.use_geo 在翻译时把它们加入 [2]，sb_geo_rule_sets 显式计算供轻量路径使用。
-# 注意 GEOIP,private 不会产生条目（翻译成 ip_is_private），这里保留仅作对照。
-BUILTIN_GEO = (
-    ("geosite", "private"), ("geoip", "private"),
-    ("geosite", "category-ai-!cn"),
-    ("geosite", "netflix"), ("geoip", "netflix"),
-    ("geosite", "youtube"), ("geosite", "google"), ("geoip", "google"),
-    ("geosite", "telegram"), ("geoip", "telegram"),
-    ("geosite", "geolocation-!cn"), ("geosite", "cn"), ("geoip", "CN"),
-)
-
-
-NTP_RULE = "AND,((NETWORK,UDP),(DST-PORT,123)),DIRECT"
-QUIC_RULE = "AND,((NETWORK,UDP),(DST-PORT,443),(NOT,((OR,((GEOSITE,cn),(GEOIP,CN,no-resolve)))))),REJECT"  # v9.1.10：QUIC 屏蔽（默认开）：拦走代理的 UDP 443；NOT 保护让 CN 域名 / IP（直连）不受影响，YouTube 等走代理的服务也能拦到。放分流规则之前、直连规则之后
-
-
-def mihomo_rules(d, policies, dc):
-    """规则集、TUN 绕过、广告拦截、防绕过 DNS、自定义规则与内置分流规则 → (rule-providers, rules, 广告拦截 providers)。
-    v9.2.9：匹配部分完全相同的规则只保留第一条（后面的本来就不会命中，见 ruledup.dedup）"""
-    rule_providers, secs, ab_prov = rule_sections(d, policies, dc)
-    return rule_providers, ruledup.dedup([x for _, _, x in secs])[0], ab_prov
-
-
-def rule_sections(d, policies, dc):
-    """按生效顺序列出全部规则 → (rule-providers, [(来源, 标签, 规则)], 广告拦截 providers)。
-    mihomo_rules 拼成规则列表（去重），ruledup.conflicts 用来源 / 标签给出冲突提示"""
-    rule_providers, ab_prov, ab_rules = build_rule_providers(d, dc)
-    alias = ruledup.rs_alias(d, dc)
-    rs_secs = []
-    for r in d.get("rulesets", []):
-        if r["name"] in alias:  # 同地址的重复规则集：内容相同又排在后面，永远不会命中
-            continue
-        tgt = r.get("target", G_SEL) if r.get("target", G_SEL) in policies else G_SEL
-        # v9.2.0 切换不断连：没打开、也没切换过时与以前逐字相同（RULE-SET,名,目标）
-        rs_secs += [("ruleset", r["name"], x) for x in hotswitch.rules_for(d, r["name"], tgt, r.get("behavior") == "ipcidr")]
-    custom = [("custom", f"自定义规则第 {i + 1} 条", ruledup.alias_refs(x, alias))
-              for i, x in enumerate(fix_rule_policy(x, policies) for x in d["rules"]) if x]
-    pre = []
-    if d.get("proxy_mode") == "tun":  # TUN 模式下无法在 nftables 里按来源绕过，改用规则让这些设备直连
-        for x in d.get("bypass", []):
-            try:
-                if "%" in x:  # 带网卡的地址生成的 SRC-IP-CIDR 内核不认（以前整份配置加载失败）
-                    raise ValueError
-                n = ipaddress.ip_network(x.strip(), strict=False)
-                pre.append(f"SRC-IP-CIDR,{n},DIRECT")
-            except ValueError:
-                pass
-    guard = []
-    if dc["block_bypass"]:
-        guard = [f"AND,(({LAN_IN}),(DST-PORT,853)),REJECT",
-                 f"AND,(({LAN_IN}),(DST-PORT,443),(RULE-SET,dns-bypass-ip,no-resolve)),REJECT",
-                 f"AND,(({LAN_IN}),(RULE-SET,dns-bypass-domain)),REJECT"]
-    gem = [f"DOMAIN-SUFFIX,{x},{G_GG}" for x in gguard.GEMINI] if gguard.enabled(d) else []
-    # v9.2.9：规则集覆盖 Gemini 域名（AI / Google 分类）且目标不是 🔍 Google 时，Gemini 规则提到规则集前面，
-    # 否则 Gemini 跟着规则集走、同一会话被拆到两个出口。没有这样的规则集时位置与以前相同（内置那份去重后不重复）
-    gem_first = gem if gem and ruledup.gemini_first(d, policies) else []
-    # NTP（UDP 123）始终直连：time.android.com 等是 Google 的 IP，以前会分到 Google 组走节点，
-    # 节点不支持 UDP 时电视 / 盒子永远对不上时间，证书校验和 Google Play 安装前验证跟着失败（下载到 99% 卡住）
-    builtin = [
-        "GEOSITE,private,DIRECT", "GEOIP,private,DIRECT,no-resolve", "RULE-SET,cn-apps,DIRECT",
-        # QUIC 屏蔽（默认开）：走代理的 QUIC（UDP 443）常因节点 UDP 转发差而卡，拦掉后浏览器自动退回 TCP。
-        # 放这里：直连规则（private / cn-apps）已在前面命中；NOT 保护让 CN 域名 / IP 不受影响；
-        # 后面的 YouTube / Google 等分流规则只对 TCP 生效，UDP 443 已先被拦。以前放 MATCH 之前，域名规则已先命中，YouTube 的 QUIC 根本拦不到
-        *([QUIC_RULE] if (d.get("tun") or {}).get("quic_block", True) else []),
-        *gem, f"GEOSITE,category-ai-!cn,{G_AI}", f"GEOSITE,netflix,{G_NF}", f"GEOIP,netflix,{G_NF},no-resolve",
-        # 国行机的 Play 下载走 services.googleapis.cn，直连时被指到 Google 国内 CDN（*.xn--ngstr-lra8j.com），下载卡在 99%：两者走 Google 组
-        f"DOMAIN-SUFFIX,googleapis.cn,{G_GG}", f"DOMAIN-SUFFIX,xn--ngstr-lra8j.com,{G_GG}",
-        f"GEOSITE,youtube,{G_YT}", f"GEOSITE,google,{G_GG}", f"GEOIP,google,{G_GG},no-resolve",
-        f"GEOSITE,telegram,{G_TG}", f"GEOIP,telegram,{G_TG},no-resolve",
-        # Cloudflare 1.1.1.1 / 1.0.0.1 国内直连常被运营商干扰：固定走节点选择，不随漏网之鱼直连
-        f"IP-CIDR,1.1.1.1/32,{G_SEL},no-resolve", f"IP-CIDR,1.0.0.1/32,{G_SEL},no-resolve",
-        f"GEOSITE,geolocation-!cn,{G_SEL}",
-        "GEOSITE,cn,DIRECT", "GEOIP,CN,DIRECT",
-        f"MATCH,{G_FINAL}",
-    ]
-    secs = ([("pre", "TUN 绕过设备", x) for x in pre] + [("guard", "DNS 防绕过", x) for x in guard] + [("ntp", "NTP 直连", NTP_RULE)]
-            + [("adblock", "广告拦截", x) for x in ab_rules] + custom + [("gemini", "Gemini 跟随 Google", x) for x in gem_first]
-            + rs_secs + [("builtin", ruledup.builtin_label(x), x) for x in builtin])
-    return rule_providers, secs, ab_prov
-
-
-def rules_check(d):
-    """v9.2.9 规则页提示：预设列表、静态冲突 / 重复（ruledup.conflicts）、每个规则集的重叠提示、生成配置时去掉的重复规则"""
-    pol = rule_policy_names(d)
-    dc = dns_cfg(d)
-    _, secs, _ = rule_sections(d, pol, dc)
-    items, hints = ruledup.conflicts(secs, d, pol, dc)
-    presets = [{k: p[k] for k in ("id", "name", "url", "behavior", "format", "target", "note", "split_note")} for p in ruledup.PRESETS]
-    # v9.2.11：rs_alias 同地址被合并的规则集 → 保留的那个（mihomo 下合并掉的没有 rule-provider，规则数看保留者）
-    return {"presets": presets, "conflicts": items, "rs_hints": hints, "dedup": ruledup.dedup([x for _, _, x in secs])[1],
-            "rs_alias": ruledup.rs_alias(d, dc)}
-
-
-# Cloudflare 的 DNS 不支持 ECS（会忽略 edns-client-subnet）
-NO_ECS_DNS = re.compile(r"(?i)^[a-z]+://(?:\\[?2606:4700:4700::[0-9a-f]+\\]?|1\\.1\\.1\\.1|1\\.0\\.0\\.1|[\\w.-]*cloudflare-dns\\.com|one\\.one\\.one\\.one)(?:[:/#]|$)")
-ECS_SPARE = "https://dns11.quad9.net/dns-query"  # Quad9 支持 ECS 的入口（9.9.9.11）
-
-
-def ecs_capable(servers):
-    """mihomo 同时问 nameserver 里的所有服务器、用最先回来的结果：列表里有 Cloudflare 时它常先回、不带国内网段的海外结果，
-    ECS 就白加了。列表里还有支持 ECS 的服务器时去掉 Cloudflare，只剩一个时补 Quad9 的 ECS 入口（同一出口）保持冗余；
-    全是 Cloudflare 时原样保留"""
-    keep = [x for x in servers if not NO_ECS_DNS.match(x)]
-    if not keep or len(keep) == len(servers):
-        return list(servers)
-    if len(keep) == 1 and not any(x.startswith(ECS_SPARE) for x in keep):
-        frag = keep[0].partition("#")[2]
-        keep.append(ECS_SPARE + ("#" + frag if frag else ""))
-    return keep
-
-
-def with_ecs(server, ecs=CN_ECS):
-    """nameserver 加 ECS 参数：mihomo 的写法是 地址#策略组&ecs=网段，没有策略组时 地址#ecs=网段（仍按 respect-rules 走规则）"""
-    head, sep, frag = server.partition("#")
-    if not re.match(r"(?i)(?:udp|tcp|tls|https?|quic)://", head) or any(p.startswith("ecs=") for p in frag.split("&")):
-        return server
-    return head + "#" + (frag + "&" if frag else "") + "ecs=" + ecs
-
-
-def mihomo_dns(d, dc, policies, ab_prov, groups=()):
-    """dns 段：防泄露布局 + nameserver-policy"""
-    v6 = bool(d.get("ipv6"))
-    lbs, dex = lb_groups(groups), dns_exit(groups)
-    fx = lambda xs: [dns_no_lb(fix_dns_policy(x, policies), lbs, dex) for x in xs]
-    direct = fx(dc["direct"] or DNS_DEFAULT["direct"])
-    # 代理 DNS 没写 #策略组 时固定走 DNS 出口：以前跟着规则走「🚀 节点选择」，它指向负载均衡组时会轮到死节点，每次查询卡 5–15 秒
-    proxy_dns = [x if "#" in x or not dex else x + "#" + dex for x in fx(dc["proxy"])]
-    # v9.2.19：经节点发出的代理 DNS 带上国内网段 ECS（同 sing-box 的 client_subnet）。规则匹配 GEOIP,CN 前要先解析域名，
-    # 不在 geosite:cn 里的国内域名经海外节点解析会拿到海外 CDN 的 IP，GEOIP,CN 不命中、落到漏网之鱼走代理；
-    # 只影响分流判断用的解析结果，真正直连时由 direct-nameserver 解析。用户自己写了 ecs= 的保持原样
-    proxy_dns = ecs_capable(proxy_dns)
-    proxy_dns = [with_ecs(x) for x in proxy_dns]
-    plain_direct = [x.split("#", 1)[0] for x in direct]
-    mode = dc["mode"]
-    # 防泄露布局：默认 nameserver = 代理 DNS（经节点发出），只有 geosite:cn / private 用直连 DNS；
-    # 节点域名由 proxy-server-nameserver 解析，DIRECT 连接由 direct-nameserver 解析；不使用 fallback
-    dns = {
-        "enable": True, "listen": "[::]:1053" if v6 else "0.0.0.0:1053", "ipv6": v6, "enhanced-mode": mode,
-        "cache-algorithm": dc["cache"], "prefer-h3": False, "use-hosts": True, "use-system-hosts": False,
-        "respect-rules": bool(dc["respect_rules"]),
-        "default-nameserver": list(dc["default"] or DNS_DEFAULT["default"]),
-        "nameserver": proxy_dns or direct,
-        "proxy-server-nameserver": [x.split("#", 1)[0] for x in dc["pserver"]] or plain_direct,
-        "direct-nameserver": plain_direct, "direct-nameserver-follow-policy": False,
-    }
-    if mode == "fake-ip":
-        dns["fake-ip-range"] = "198.18.0.1/16"
-        ff = [x for x in dc["fake_filter"] if x.strip()]
-        dns["fake-ip-filter"] = ff + [x for x in LAN_DNS_SUFFIX if x not in ff]
-        if v6:
-            dns["fake-ip-range6"] = "fdfe:dcba:9876::1/64"
-    pol = {}
-    ab = d.get("adblock") or {}
-    if ab.get("enabled") and ab.get("dns"):  # DNS 层拦截：白名单先放行，其余命中拦截列表直接返回 NXDOMAIN
-        if "ad-allow" in ab_prov:
-            # 放行的域名照常走默认上游（有代理 DNS 时经节点并带国内 ECS）。以前一律走直连 DNS：白名单里的国外域名
-            # （如放行的 Google 统计 / YouTube 子域名）在 redir-host 下拿到国内 DNS 可能被污染的 IP，连接失败
-            pol["rule-set:ad-allow"] = list(dns["nameserver"])
-        scoped = adblock_scopes(d)  # 限定国内直连 / 国外代理的列表只在规则层拦（nameserver-policy 表达不了交集）
-        for k in ab_prov:
-            if k not in AB_RULE_ONLY and k not in scoped:
-                pol["rule-set:" + k] = "rcode://name_error"
-    for pe in dc["policies"]:  # 用户自定义的 nameserver-policy（排在内置分流之前，JSON 保序，mihomo 按顺序匹配）
-        if pe["match"] not in pol:
-            pol[pe["match"]] = fx(pe["servers"])
-    gw = lan_dns(d)
-    if gw:  # 局域网主机名 / 内网反向解析交给主路由 DNS（排在用户自定义之后、内置分流之前）
-        key = ",".join(LAN_DNS_SUFFIX + LAN_PTR_ZONES)
-        if not any(set(LAN_DNS_SUFFIX) & set(k.split(",")) for k in pol):
-            pol[key] = [gw]
-    if dc["policy"] and proxy_dns:  # 国内域名走直连 DNS，其余（含未知域名）走代理 DNS
-        pol.setdefault("rule-set:cn-apps", direct)
-        pol.setdefault("geosite:cn,private", direct)
-    if pol:
-        dns["nameserver-policy"] = pol
-    return dns
-
-
-_LAN_GW = {"t": 0.0, "v": ""}
-_LAN_NETS = [ipaddress.ip_network(c) for c in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
-
-
-def _lan_ip(v):
-    try:
-        ip = ipaddress.ip_address(str(v).strip())
-    except ValueError:
-        return ""
-    return str(ip) if any(ip in n for n in _LAN_NETS) else ""
-
-
-def lan_dns(d):
-    """解析局域网主机名用的 DNS：data.json 的 dns.lan（可写 off 关闭），否则自动取本机默认网关（主路由）。只认内网 IPv4"""
-    v = str((d.get("dns") or {}).get("lan") or os.environ.get("PANEL_LAN_DNS") or "").strip()
-    if v:
-        return "" if v.lower() in ("off", "none", "0") else _lan_ip(v)
-    if time.time() - _LAN_GW["t"] > 60:
-        rc, out = sh("ip -4 route show default 2>/dev/null", 5)
-        m = re.search(r"default via (\\S+)", out or "") if rc == 0 else None
-        _LAN_GW.update(t=time.time(), v=_lan_ip(m.group(1)) if m else "")
-    return _LAN_GW["v"]
-
-
-def mihomo_hosts(dc):
-    hosts = {}
-    for h in dc["hosts"]:
-        vals = hosts.setdefault(h["domain"], [])
-        vals += [v for v in h["value"] if v not in vals]
-    hosts = {k: (v[0] if len(v) == 1 else v) for k, v in hosts.items()}
-    return hosts
-
-
-def tun_params(d):
-    """TUN 参数归一化：mihomo_tun 与 sing-box sb_inbounds 共用同一决策（是否启用、协议栈回退、设备名、开关量）。"""
-    tc = d.get("tun") or TUN_DEFAULT
-    try:
-        mtu = int(tc.get("mtu") or 9000)
-    except (TypeError, ValueError):
-        mtu = 9000
-    return {
-        "enable": d.get("proxy_mode") == "tun",
-        "stack": tc.get("stack") if tc.get("stack") in TUN_STACKS else TUN_DEFAULT["stack"],
-        "device": safe_dev(tc.get("device")),
-        "auto_redirect": bool(tc.get("auto_redirect", True)),
-        "strict_route": bool(tc.get("strict_route", False)),
-        "mtu": max(1280, min(9000, mtu)),
-        "quic_block": bool(tc.get("quic_block", True)),
-        "mss_clamp": bool(tc.get("mss_clamp", False)),
-    }
-
-
-def mihomo_tun(d):
-    p = tun_params(d)
-    if not p["enable"]:
-        return {"enable": False}
-    # v9.2.4：按本次要生成的内核（d 里的 core）检测 gVisor。以前不传路径，mh_bin() 再 load() 一次 data.json 取「磁盘上当前的内核」：
-    # 从 mihomo 切到 Smart（或内核更新时给没在用的内核生成校验配置）时拿另一个程序的 gVisor 结果决定协议栈，还多读一次整份 data.json
-    return {"enable": True, "stack": mh_tun_stack(p["stack"], mh_bin(active_core(d))), "device": p["device"], "auto-route": True,
-            "auto-redirect": p["auto_redirect"], "auto-detect-interface": True, "dns-hijack": ["any:53", "tcp://any:53"],
-            "strict-route": p["strict_route"], "mtu": p["mtu"]}
-
-
-def mh_tun_stack(stack, path=None):
-    """mihomo 实际要写的协议栈：没有 sing-tun 自有协议栈，「默认」按 mixed；内核没编译 gVisor（-v 的 Use tags 里没有 with_gvisor）时
-    gvisor / mixed 启动即报错、TUN 起不来，改用 system"""
-    stack = "mixed" if stack == "auto" else stack
-    if stack in ("gvisor", "mixed") and not mh_has_gvisor(path):
-        return "system"
-    return stack
-
-
-_MH_GVISOR = {"key": None, "v": True}
-
-
-def mh_has_gvisor(path=None):
-    """mihomo 有没有编译 gVisor：-v 输出「Use tags: with_gvisor」（没有任何 tag 时不输出这一行 = 没有）。
-    没装、执行失败时按有处理，不改用户的设置"""
-    from .sb_config import _cap_cached
-    path = path or mh_bin()
-
-    def probe():
-        code, out = sh(f"{shlex.quote(path)} -v", timeout=15)
-        if code != 0 or not re.search(r"mihomo|clash", out, re.I):
-            return False, True
-        m = re.search(r"^Use tags:\\s*(.*)$", out, re.M)
-        return True, bool(m) and "with_gvisor" in re.split(r"[,\\s]+", m.group(1))
-    return _cap_cached(_MH_GVISOR, path, True, probe)
-
-
-
-def fix_rule_policy(rule, policies):
-    """自定义规则引用了不存在的策略组时改用节点选择，避免整份配置无法加载"""
-    rule = complete_rule(norm_rule(rule.strip(), policies), G_SEL)
-    if not rule or rule.startswith("#"):
-        return None
-    body, pol, flags = split_rule(rule)
-    if LOGICAL_RX.match(rule):
-        # 逻辑规则：策略同样是最后一项（可以带括号，如「HK(IPLC)」）。以前策略以「)」结尾的一律放行，
-        # 删掉的节点 / 组「Gone(X)」仍被引用时 mihomo 整份配置加载失败；没写策略的补上节点选择；
-        # 逻辑规则末尾的 no-resolve / src 由 norm_rule 去掉，这里不再拼回去（mihomo 会把它当成策略）
-        return f"{body},{pol if pol in policies else G_SEL}"
-    parts = rule.split(",")
-    i = rule_policy_index(parts)
-    if i > 0 and parts[i].strip() not in policies:
-        parts[i] = G_SEL
-    return ",".join(parts)
+import ipaddress, re
+
+from .base import (BUILTIN_POLICIES, DNS_DEFAULT, DNS_LISTS, G_AUTO, G_BW, G_DIRECT, G_MANUAL, G_OTHER,
+                   G_SEL, REGIONS, SIDE_GROUPS)
+from .data import auto_name, lb_dropped_names, lb_names, lb_old_name
+from .ruleutil import DOMAIN_RX, dns_policy_of, split_rule
 
 
 def safe_dev(name):
@@ -3278,7 +1493,7 @@ POLICY_NAME_RX = re.compile(r"^[\\w@!\\-.]+$")
 
 
 def norm_policy_match(m):
-    """nameserver-policy 的键：geosite:a,b / rule-set:x,y / 域名1,域名2（mihomo 不支持在一个键里混用）"""
+    """nameserver-policy 的键：geosite:a,b / rule-set:x,y / 域名1,域名2（一条里不能混用）"""
     parts = [x.strip() for x in str(m).split(",") if x.strip()]
     for pre in ("geosite:", "rule-set:"):
         if parts and parts[0].lower().startswith(pre):
@@ -3306,8 +1521,7 @@ _BARE_V6_RX = re.compile(r"^((?:udp|tcp|tls|https|quic|h3)://)?([0-9a-fA-F:]*:[0
 
 
 def norm_dns_addr(s):
-    """不带方括号的 IPv6 DNS 地址（2400:3200::1、udp://2400:3200::1）补上方括号：
-    以前原样写进配置，mihomo 解析不出端口拒绝启动，sing-box 配置生成直接抛异常（面板保存 DNS 后两个内核都起不来）"""
+    """不带方括号的 IPv6 DNS 地址（2400:3200::1、udp://2400:3200::1）补上方括号"""
     m = _BARE_V6_RX.match(s)
     if m and is_ip_addr(m.group(2)):
         return f"{m.group(1) or ''}[{m.group(2)}]{m.group(3) or ''}{m.group(4)}"
@@ -3347,40 +1561,6 @@ def dns_cfg(d):
     return dc
 
 
-def lb_groups(groups):
-    return {g.get("name") for g in groups or () if g.get("type") == "load-balance"}
-
-
-def dns_exit(groups):
-    """DNS 出口：「🚀 节点选择」里第一个不是负载均衡组的成员（竞技 / 自动 / 节点）。负载均衡组按连接轮换节点，
-    不及时剔除失败节点，DNS 轮到死节点就卡 5–15 秒、全局变慢，所以 DNS 不经负载均衡组"""
-    gm = {g.get("name"): g for g in groups or ()}
-    ms = (gm.get(G_SEL) or {}).get("proxies") or []
-    if not any((gm.get(m) or {}).get("type") == "load-balance" for m in ms):
-        return None  # 节点选择里没有负载均衡组：照旧跟随节点选择
-    for m in ms:
-        if m not in BUILTIN_POLICIES and m not in ("COMPATIBLE",) and (gm.get(m) or {}).get("type") != "load-balance":
-            return m
-    return None
-
-
-def dns_no_lb(server, lbs, dex):
-    """DNS 服务器后缀 #策略组 指向负载均衡组：改走 DNS 出口"""
-    pol = dns_policy_of(server)
-    if pol and dex and (pol in lbs or pol == G_SEL):  # 默认代理 DNS 写的就是 #🚀 节点选择
-        return server.split("#", 1)[0] + "#" + dex
-    return server
-
-
-def fix_dns_policy(server, policies):
-    """DNS 服务器后缀 #策略组 引用了不存在的组时改用节点选择"""
-    server = server.strip()
-    pol = dns_policy_of(server)
-    if pol and pol not in policies:
-        server = server.split("#", 1)[0] + "#" + G_SEL
-    return server
-
-
 def check_host_entry(h):
     dom, vals = h.get("domain", ""), h.get("value") or []
     if not HOST_KEY_RX.match(dom):
@@ -3396,9 +1576,7 @@ def check_host_entry(h):
 
 
 def dns_port_ok(s):
-    """DNS 地址里的端口是 1–65535 的数字、IPv6 方括号成对。DNS_RX 对带协议的地址只要求「非空白」：
-    以前 1.1.1.1:99999、udp://1.1.1.1:abc、tls://[::1 都能保存，生成 sing-box 配置时 urlsplit 抛 ValueError（Go 生成坏端口），
-    核心起不来、修改被回滚却只提示「生成配置失败」"""
+    """DNS 地址里的端口是 1–65535 的数字、IPv6 方括号成对（DNS_RX 对带协议的地址只要求「非空白」）"""
     base = s.split("#", 1)[0].strip()
     if base.startswith(("system", "dhcp://", "rcode://")):
         return True
@@ -3425,7 +1603,7 @@ def dns_port_ok(s):
 
 
 def validate_dns(dc, d):
-    pol = {g["name"] for g in build_config(dict(d, rules=[]))["proxy-groups"]} | BUILTIN_POLICIES | {n["proxy"]["name"] for n in d["nodes"]}
+    pol = rule_policy_names(d)
     errs = []
     for key, label in (("direct", "直连 DNS"), ("proxy", "代理 DNS"), ("default", "默认 DNS"), ("pserver", "节点域名解析 DNS")):
         for s in dc.get(key) or []:
@@ -3473,8 +1651,18 @@ def validate_dns(dc, d):
 
 
 def rule_policy_names(d):
-    """自定义规则可以引用的策略名：策略组 + 内置策略 + 节点名"""
-    return {g["name"] for g in build_config(dict(d, rules=[]))["proxy-groups"]} | BUILTIN_POLICIES | {n["proxy"]["name"] for n in d["nodes"]}
+    """自定义规则 / DNS 可以引用的策略名：honk 实际生成的组 + 旧组名别名（地区竞技/哈希/轮询等，
+    生成 honk 配置时映射到地区组，见 honk.honk_group_tags）+ 内置策略 + 手动节点名 + 自定义组名"""
+    names = {G_SEL, G_MANUAL, G_AUTO, G_BW, G_DIRECT, "GLOBAL"} | set(SIDE_GROUPS) | BUILTIN_POLICIES
+    for rname, _ in REGIONS:
+        names.update([rname, auto_name(rname), auto_name(rname, "自动优选"), lb_old_name(rname),
+                      *lb_names(rname), *lb_dropped_names(rname)])
+    names.update([G_OTHER, auto_name(G_OTHER), auto_name(G_OTHER, "自动优选"), lb_old_name(G_OTHER),
+                  *lb_names(G_OTHER), *lb_dropped_names(G_OTHER)])
+    names.update(g["name"] for g in d.get("custom_groups") or [] if isinstance(g, dict) and g.get("name"))
+    names.update(n["proxy"]["name"] for n in d.get("nodes") or []
+                 if isinstance(n, dict) and isinstance(n.get("proxy"), dict) and n["proxy"].get("name"))
+    return names
 
 
 def bad_rule_policies(rules, d, pol=None):
@@ -3488,7587 +1676,21 @@ def bad_rule_policies(rules, d, pol=None):
     return bad
 
 
-def write_config(d, path=None):
-    os.makedirs(os.path.join(CONF_DIR, "providers"), exist_ok=True)
-    if path is None:
-        migrate_ruleset_cache(d)
-    path = path or os.path.join(CONF_DIR, "config.yaml")
-    hotswitch.write_flags(d)  # 切换不断连的开关文件要在内核读配置之前就在
-    write_atomic(path, build_config(d))  # JSON 是 YAML 的子集，mihomo 可直接读取
-    return path
-
-
-def write_atomic(path, obj):
-    """先生成内容、写临时文件再改名：生成配置抛异常或写到一半断电时，原来的配置文件保持完整。
-    以前先 open(path, "w") 截断再生成，build 一出错（坏数据 / 回滚时旧数据也生成不了）正式配置就变成空文件，核心起不来"""
-    text = json.dumps(obj, ensure_ascii=False, indent=2)
-    tmp = f"{path}.tmp{os.getpid()}-{threading.get_ident()}"
-    try:
-        with open(tmp, "w") as f:
-            f.write(text)
-        try:  # 沿用原文件权限（以前是原地覆盖，权限不变）
-            os.chmod(tmp, os.stat(path).st_mode & 0o777)
-        except OSError:
-            pass
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
-
-
-def mh_bin(kind=None):
-    """mihomo 系内核的程序路径：smart → mihomo-smart，其余 → mihomo"""
-    return SMART_BIN if (kind or active_core()) == "smart" else MIHOMO_BIN
-
-
-def check_config(path, kind=None):
-    """用 mihomo -t 校验配置；没有核心程序时跳过"""
-    b = mh_bin(kind)
-    if not os.path.isfile(b):
-        return True, ""
-    code, out = sh(f"'{b}' -t -d '{CONF_DIR}' -f '{path}'", timeout=90)
-    if code == 0:
-        return True, ""
-    lines = [l for l in out.splitlines() if "level=error" in l or "level=fatal" in l or "test failed" in l.lower() or l.startswith("panic:")]
-    return False, "\\n".join(lines[-3:]) or out[-400:]
-
-'''
-_SRC['shunt.validate'] = '''"""/api/settings、/api/restore 的数据形状校验：残缺或类型不对的条目返回 400，不写进 data.json。
-
-data.json 里一条坏数据（规则集缺 url、节点缺 proxy、绕过列表混入数字……）会让生成配置抛异常，
-之后每次 /api/state 都 500，面板等于「变砖」。这里只查形状与取值范围，策略组引用等语义检查仍在各接口里做。"""
-import ipaddress, re
-
-from .base import DNS_LISTS, G_SEL, PROXY_MODES
-from .data import safe
-from .groups import NAME_BAD, clean_custom_group, clean_removed
-
-RS_BEHAVIORS = ("domain", "ipcidr", "classical")
-RS_FORMATS = ("yaml", "text", "mrs")
-MAC_RX = re.compile(r"([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}")
-URL_RX = re.compile(r"^https?://\\S+$")
-LIST_MAX = 20000
-
-
-def _list(v, label):
-    if not isinstance(v, list):
-        raise ValueError(f"{label}应为列表")
-    if len(v) > LIST_MAX:
-        raise ValueError(f"{label}条目过多")
-    return v
-
-
-def _str(v, label, empty=False):
-    if not isinstance(v, str):
-        raise ValueError(f"{label}应为文本")
-    v = v.strip()
-    if not v and not empty:
-        raise ValueError(f"{label}不能为空")
-    return v
-
-
-def _url(v, label):
-    v = _str(v, label)
-    if not URL_RX.match(v):
-        raise ValueError(f"{label}应为 http(s) 地址：{v[:80]}")
-    return v
-
-
-RS_RESERVED_RX = re.compile(r"^(?:cn-apps|dns-bypass-ip|dns-bypass-domain|ad-allow|ad-allowimp|ad-important|ad-custom|ad-customcn|ad-customproxy|ad-[0-9a-f]{8}|geosite-.*|geoip-.*)$", re.I)
-
-
-def rs_name_reserved(name):
-    """规则集名与内置 rule-provider（国内 App 名单、防绕过 DNS、广告拦截列表）或 sing-box 的 GEO 规则集 tag 同名：
-    mihomo 里内置的那份覆盖用户的（规则集静默失效），sing-box 里 geosite-xx 会顶替真正的 GEO 规则集"""
-    return bool(RS_RESERVED_RX.match(name))
-
-
-def clean_rulesets(v):
-    out, seen = [], set()
-    for i, r in enumerate(_list(v, "规则集")):
-        if not isinstance(r, dict):
-            raise ValueError(f"规则集第 {i + 1} 项格式不正确")
-        name = _str(r.get("name"), f"规则集第 {i + 1} 项的名称")
-        if NAME_BAD.search(name) or len(name) > 60:
-            raise ValueError(f"规则集名称不能含逗号、# 或引号，且不超过 60 字：{name}")
-        if name in seen:
-            raise ValueError(f"规则集重名：{name}")
-        if rs_name_reserved(name):
-            raise ValueError(f"规则集名称「{name}」与内置规则集冲突（cn-apps、dns-bypass-*、ad-allow、ad-allowimp、ad-important、ad-custom、ad-<8位id>、geosite-*、geoip-* 为保留名）")
-        seen.add(name)
-        rs = {"name": name, "url": _url(r.get("url"), f"规则集「{name}」的地址")}
-        beh, fmt = r.get("behavior", "domain"), r.get("format", "yaml")
-        if beh not in RS_BEHAVIORS:
-            raise ValueError(f"规则集「{name}」的类型只能是 " + " / ".join(RS_BEHAVIORS))
-        if fmt not in RS_FORMATS:
-            raise ValueError(f"规则集「{name}」的格式只能是 " + " / ".join(RS_FORMATS))
-        rs.update(behavior=beh, format=fmt, target=_str(r.get("target") or G_SEL, f"规则集「{name}」的目标策略"))
-        out.append(rs)
-    return out
-
-
-def bypass_ok(x):
-    if MAC_RX.fullmatch(x):
-        return True
-    if "%" in x:  # 以前 fe80::1%eth0 这种带网卡的地址也算合法：写进 nftables 集合语法错误、整份透明代理规则加载失败，
-        return False  # sing-box 的 source_ip_cidr 也解析不了（Go 后端本来就不收）
-    try:
-        ipaddress.ip_network(x, strict=False)
-        return True
-    except ValueError:
-        return False
-
-
-def clean_bypass(v):
-    out = []
-    for x in _list(v, "绕过设备"):
-        x = _str(x, "绕过设备的条目", empty=True)
-        if not x:
-            continue
-        if not bypass_ok(x):
-            raise ValueError(f"绕过设备只能填 IP、网段或 MAC 地址：{x[:60]}")
-        out.append(x)
-    return out
-
-
-def clean_tests(v):
-    out = []
-    for i, t in enumerate(_list(v, "延迟站点")):
-        if not isinstance(t, dict):
-            raise ValueError(f"延迟站点第 {i + 1} 项格式不正确")
-        name = _str(t.get("name"), f"延迟站点第 {i + 1} 项的名称")
-        out.append({"name": name[:40], "url": _url(t.get("url"), f"延迟站点「{name}」的网址")})
-    if not out:
-        raise ValueError("延迟站点不能为空")
-    return out
-
-
-def clean_rules(v):
-    out = []
-    for x in _list(v, "自定义规则"):
-        x = _str(x, "自定义规则", empty=True)
-        if "\\n" in x or "\\r" in x:
-            raise ValueError("自定义规则不能含换行")
-        if x:
-            out.append(x)
-    return out
-
-
-def sub_name_clash(name, others):
-    """订阅名只差符号（「机场 A」和「机场_A」）时会共用同一个节点缓存文件，互相覆盖：返回冲突的那个名字"""
-    k = safe(name)
-    return next((o for o in others if o != name and safe(o) == k), None)
-
-
-def rename_sub_clashes(subs):
-    """恢复备份时订阅名只差符号（会共用同一个节点缓存文件）：后出现的自动加 _2、_3… 改名。返回 (新列表, [(原名, 新名)])"""
-    out, renames, keys, names = [], [], set(), {s["name"] for s in subs}
-    for s in subs:
-        name = s["name"]
-        if safe(name) in keys:
-            k = 2
-            while f"{name}_{k}" in names or safe(f"{name}_{k}") in keys:
-                k += 1
-            new = f"{name}_{k}"
-            renames.append((name, new))
-            names.add(new)
-            s = dict(s, name=new)
-        keys.add(safe(s["name"]))
-        out.append(s)
-    return out, renames
-
-
-def rename_sub_refs(groups, renames):
-    """恢复时订阅被自动改名：自定义组里勾选的订阅节点 {sub, name} 跟着改指新名字（订阅自己的 removed 名单在订阅对象里，自然随它走）"""
-    m = dict(renames or [])
-    if not m:
-        return groups
-    out = []
-    for g in groups or []:
-        if isinstance(g, dict) and isinstance(g.get("sub_nodes"), list):
-            g = dict(g, sub_nodes=[dict(x, sub=m.get(x.get("sub"), x.get("sub"))) if isinstance(x, dict) else x for x in g["sub_nodes"]])
-        out.append(g)
-    return out
-
-
-def clean_subs(v):
-    seen = set()
-    out = []
-    for i, s in enumerate(_list(v, "订阅")):
-        if not isinstance(s, dict):
-            raise ValueError(f"订阅第 {i + 1} 项格式不正确")
-        name = _str(s.get("name"), f"订阅第 {i + 1} 项的名称")
-        if name in seen:
-            raise ValueError(f"订阅重名：{name}")
-        seen.add(name)
-        _url(s.get("url"), f"订阅「{name}」的地址")
-        for k in ("filter", "exclude"):
-            if s.get(k) is not None and not isinstance(s[k], str):
-                raise ValueError(f"订阅「{name}」的 {k} 应为文本")
-        if "removed" in s:  # 从订阅里删除的节点（v8.4.0）；旧备份没有这个字段
-            s = dict(s, removed=clean_removed(s["removed"], f"订阅「{name}」的已删除节点"))
-        out.append(s)
-    return out
-
-
-def clean_nodes(v):
-    for i, n in enumerate(_list(v, "节点")):
-        p = n.get("proxy") if isinstance(n, dict) else None
-        if not isinstance(p, dict):
-            raise ValueError(f"节点第 {i + 1} 项缺少 proxy")
-        name = _str(p.get("name"), f"节点第 {i + 1} 项的名称")
-        _str(p.get("type"), f"节点「{name}」的类型")
-        _str(p.get("server"), f"节点「{name}」的服务器")
-        port = p.get("port")
-        try:
-            ok = not isinstance(port, bool) and 0 < int(port) < 65536
-        except (TypeError, ValueError):
-            ok = False
-        if not ok:
-            raise ValueError(f"节点「{name}」的端口无效")
-    return v
-
-
-def clean_custom_groups(v):
-    out, seen = [], set()
-    for i, g in enumerate(_list(v, "自定义策略组")):
-        if not isinstance(g, dict):
-            raise ValueError(f"自定义策略组第 {i + 1} 项格式不正确")
-        g = clean_custom_group(g)
-        if g["name"] in seen:
-            raise ValueError(f"策略组重名：{g['name']}")
-        seen.add(g["name"])
-        out.append(g)
-    return out
-
-
-def clean_adblock(v):
-    if not isinstance(v, dict):
-        raise ValueError("广告拦截设置应为对象")
-    for i, l in enumerate(_list(v.get("lists", []), "广告拦截列表")):
-        if not isinstance(l, dict) or not isinstance(l.get("id"), str) or not l["id"].strip():
-            raise ValueError(f"广告拦截列表第 {i + 1} 项格式不正确")
-        _url(l.get("url"), f"广告拦截列表「{l['id']}」的地址")
-        if l.get("scope", "all") not in ("all", "cn", "proxy"):
-            raise ValueError(f"广告拦截列表「{l['id']}」的生效范围无效（all / cn / proxy）")
-    for k, label in (("black", "黑名单"), ("black_cn", "国内直连黑名单"), ("black_proxy", "国外代理黑名单"), ("white", "白名单")):
-        for x in _list(v.get(k, []), label):
-            _str(x, label, empty=True)
-    return v
-
-
-def clean_devices(v):
-    if not isinstance(v, dict) or not all(isinstance(k, str) and isinstance(x, str) for k, x in v.items()):
-        raise ValueError("设备备注格式不正确")
-    return v
-
-
-def clean_schedule(v):
-    if not isinstance(v, dict):
-        raise ValueError("定时任务应为对象")
-    for k in ("sub_update", "core_restart", "geo_update"):
-        x = v.get(k) or ""
-        if not isinstance(x, str) or (x and not re.fullmatch(r"([01]\\d|2[0-3]):[0-5]\\d", x)):
-            raise ValueError(f"定时任务时间格式应为 HH:MM：{x}")
-    try:
-        int(v.get("latency") or 0)
-    except (TypeError, ValueError):
-        raise ValueError("自动测速间隔应为数字")
-    return v
-
-
-def _dict(label):
-    def f(v):
-        if not isinstance(v, dict):
-            raise ValueError(f"{label}应为对象")
-        return v
-    return f
-
-
-def _int(label, lo=0, hi=10**9):
-    def f(v):
-        if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi:
-            raise ValueError(f"{label}应为 {lo}–{hi} 的数字")
-        return int(v)
-    return f
-
-
-def _bool(v):
-    return bool(v)
-
-
-def _text(label):
-    def f(v):
-        if v is None:
-            return ""
-        if not isinstance(v, (str, int)) or isinstance(v, bool):
-            raise ValueError(f"{label}应为文本")
-        return str(v).strip()
-    return f
-
-
-def _choice(label, opts):
-    def f(v):
-        if v not in opts:
-            raise ValueError(f"{label}只能是 " + " / ".join(opts))
-        return v
-    return f
-
-
-def _dns(v):
-    if not isinstance(v, dict):
-        raise ValueError("DNS 设置应为对象")
-    for k in DNS_LISTS + ("hosts", "policies"):
-        if k in v and not isinstance(v[k], list):
-            raise ValueError(f"DNS 的 {k} 应为列表")
-    for pe in v.get("policies") or []:
-        if not isinstance(pe, dict) or not isinstance(pe.get("servers", []), list):
-            raise ValueError("DNS 分流策略格式不正确")
-    return v
-
-
-CLEANERS = {
-    "rulesets": clean_rulesets, "bypass": clean_bypass, "tests": clean_tests, "rules": clean_rules, "subs": clean_subs,
-    "nodes": clean_nodes, "custom_groups": clean_custom_groups, "adblock": clean_adblock, "devices": clean_devices,
-    "schedule": clean_schedule, "dns": _dns, "tun": _dict("TUN 设置"), "groups_cfg": _dict("地区分组设置"),
-    "sub_interval": _int("订阅更新间隔", 0, 10**8), "log_limit": _int("日志上限", 1, 100),
-    "region_groups": _bool, "ipv6": _bool, "watchdog": _bool, "sniffer": _bool, "tproxy": _bool,
-    "tg_token": _text("Telegram Token"), "tg_chat": _text("Telegram Chat ID"), "gh_proxy": _text("GitHub 加速地址"), "gh_token": _text("GitHub Token"),
-    "mode": _choice("代理模式", ("rule", "global", "direct")), "proxy_mode": _choice("代理方式", tuple(PROXY_MODES) + ("",)),
-}
-
-
-def clean_fields(b, keys):
-    """按 CLEANERS 校验并规范化 b 中出现在 keys 里的字段，返回新 dict；有问题抛 ValueError（提示可直接给用户看）"""
-    if not isinstance(b, dict):
-        raise ValueError("请求内容应为 JSON 对象")
-    out = {}
-    for k in keys:
-        if k in b:
-            fn = CLEANERS.get(k)
-            out[k] = fn(b[k]) if fn else b[k]
-    return out
-'''
-_SRC['shunt.core'] = '''"""核心交互"""
-import itertools, json, os, threading, time
-
-from .base import CONF_DIR, LOCK, wd_hold
-from .errlog import log_err
-from .corehttp import core, core_json
-from .data import config_version, load, read_json, save
-from .groups import PROV, lb_snap_get, lb_snap_refresh, lb_snap_set, provider_nodes
-from .mihomo import build_config, check_config, migrate_ruleset_cache, write_config
-from .sb_common import SB_CONF, active_core
-from .sb_config import build_singbox, check_sb_config, sb_fetch_missing, sb_hot_reload, sb_log_error, sb_rule_need, sb_running_current, sb_sync_assets, write_sb_config
-from .honk import HONK_CONF, build_honk, check_honk_config, honk_deadman, honk_snapshot, write_honk_config
-from .sysopt import svc_restart
-from .notify import WD, core_alive
-
-
-_CONN_SNAP = {}
-_CONN_LOCK = threading.Lock()
-
-
-def conns_snapshot(timeout=5, ttl=2):
-    """1~2 秒 TTL 的 /connections 进程内共享快照。
-
-    stats（5 秒）、连接页（1 秒）、live（2 秒）三处原来各自全量抓取解析
-    （300 连接时 100~300KB JSON），现在复用同一份快照。返回的 dict 三处只读不改。
-    抓取失败返回 None（与原来语义一致），不缓存失败结果。"""
-    now = time.time()
-    v = _CONN_SNAP.get("v")
-    if v is not None and now - v[0] < ttl:
-        return v[1]
-    c = core_json("/connections", timeout=timeout)
-    if c is None:
-        return None
-    with _CONN_LOCK:
-        _CONN_SNAP["v"] = (time.time(), c)
-    return c
-
-
-def reload_core(prev=None, force=False):
-    """写配置 → mihomo -t / sing-box check 校验 → 热重载。
-
-    prev（修改前的 data.json）给出时，任何一步失败都回滚到它：校验失败、生成配置抛异常（如残缺的规则集）、
-    mihomo 热重载被拒、sing-box 重载后起不来。坏数据不会留在 data.json 里让 /api/state 一直 500"""
-    try:  # sing-box：新引用的 GEO / 规则集文件先下载（锁外；已有文件时零开销）
-        d = load()
-        if active_core(d) == "honk":
-            from .honk import honk_geo_sync
-            bad = honk_geo_sync(d.get("gh_proxy") or "")
-            if bad:
-                log_err("下载 honk GEO 数据", "；".join(bad)[:300])
-        if active_core(d) == "singbox":
-            bad = sb_fetch_missing(d)
-            if bad:
-                log_err("下载新引用的规则集", "；".join(bad)[:300])
-    except Exception as e:
-        log_err("下载新引用的规则集", e)
-    with RELOAD_LOCK:  # 重载整体串行：替换配置、热重载、被核心拒绝后的回滚不能与另一次重载交错
-        st = {}
-        _RELOAD_ST.__dict__.setdefault("stack", []).append(st)  # _reload_core 记下生成配置用的数据（重入时各用各的）
-        try:
-            return _reload_core(prev, force)
-        except Exception as e:
-            log_err("重载核心配置", e, tb=True)  # 临时配置文件已由 _reload_core 清理
-            if prev is None:
-                return False, "生成配置失败：" + str(e)[:300]
-            _rollback(prev, applied=st.get("applied"))  # 同样只退回这次改过的部分，不抹掉期间别的保存
-            return False, "生成配置失败，已撤销本次修改：" + str(e)[:300]
-        finally:
-            _RELOAD_ST.stack.pop()
-
-
-# 两次保存同时触发重载时，以前替换正式配置之后的热重载 / 回滚在锁外：A 被 mihomo 拒绝后按 A 的旧数据重写 config.yaml
-# 并重载，可能夹在 B 替换配置和 B 热重载之间，B 生效的其实是 A 回滚出的旧配置；sing-box 起不来时的回滚同理。
-# 现在整个 reload_core 串行（可重入：重载里再触发重载不会自锁）。加锁顺序固定为 RELOAD_LOCK → LOCK
-RELOAD_LOCK = threading.RLock()
-_RELOAD_ST = threading.local()
-
-
-def _revert_data(prev, applied=None):
-    """撤销一次修改：data.json 恢复为 prev。applied 是这次重载生成配置时用的数据。
-    之后又有别的保存（data.json 已不等于 applied）时按 prev / applied / 当前三方比较，只退回这次改过、且当前仍等于 applied 的部分
-    （_merge3）：字典逐键、规则集 / 订阅等按名字、规则等文本列表按条目，别的保存改的地方保留。
-    v8.10.24 只按顶层项退回，并发保存改了同一项（如两个页面都改了规则）时那一项整体退回 prev，对方的改动被一起抹掉。
-    这次只调整了顺序的列表：之后没人再调整顺序时顺序也退回（别人新加的项按当前位置插回）；之后别人又调整过顺序的保留别人的顺序。
-    同一个值两边都改了的，保留后来的（它会由那次保存自己的重载校验）。须在 LOCK 内调用"""
-    if applied is None:
-        save(prev)
-        return
-    cur = load()
-    if cur == applied:
-        save(prev)
-        return
-    save(_merge3(prev, applied, cur))
-
-
-_MISSING = object()
-
-
-def _merge3(p, a, c):
-    """三方合并：撤销 p → a 这次修改，保留 a → c 之间别人的修改。返回撤销后的值（_MISSING 表示应删掉这一项）"""
-    if c == a:
-        return p
-    if p == a:
-        return c
-    if isinstance(p, dict) and isinstance(a, dict) and isinstance(c, dict):
-        out = dict(c)
-        for k in set(p) | set(a) | set(c):
-            v = _merge3(p.get(k, _MISSING), a.get(k, _MISSING), c.get(k, _MISSING))
-            if v is _MISSING:
-                out.pop(k, None)
-            else:
-                out[k] = v
-        return out
-    if isinstance(p, list) and isinstance(a, list) and isinstance(c, list):
-        kp, ka, kc = _item_keys(p), _item_keys(a), _item_keys(c)
-        if kp is not None and ka is not None and kc is not None:
-            return _merge_list(p, a, c, kp, ka, kc)
-    return c  # 同一个值两边都改了（或结构对不上）：保留后来的，不抹掉别人的保存
-
-
-def _item_keys(lst):
-    """列表各项的身份：带 name 的字典按名字、文本 / 数字按值。
-    文本 / 数字重复出现时按「值 + 第几次出现」区分（同值的各项内容一样，认错了也不会把一项的内容换成另一项的）；
-    带 name 的字典名字重复、或有分不清身份的项时返回 None（不逐项合并）"""
-    keys, seen = [], {}
-    for x in lst:
-        if isinstance(x, dict) and isinstance(x.get("name"), str):
-            k = ("n", x["name"])
-            if k in seen:
-                return None
-            seen[k] = 1
-        elif isinstance(x, (str, int, float)) and not isinstance(x, bool):
-            v = ("v", type(x).__name__, x)
-            n = seen.get(v, 0)
-            seen[v] = n + 1
-            k = v + (n,)
-        else:
-            return None
-        keys.append(k)
-    return keys
-
-
-def _rel_order(keys, other):
-    s = set(other)
-    return [k for k in keys if k in s]
-
-
-def _merge_list(p, a, c, kp, ka, kc):
-    mp, ma = dict(zip(kp, p)), dict(zip(ka, a))
-    seq, val = [], {}
-    for k, x in zip(kc, c):
-        if k in ma and k in mp:
-            v = _merge3(mp[k], ma[k], x)
-            if v is _MISSING:
-                continue
-        elif k in ma and x == ma[k]:
-            continue  # 这次新加的、别人没再改：撤掉
-        else:
-            v = x  # 别人新加的，或这次加了之后又被别人改过
-        seq.append(k)
-        val[k] = v
-    for i, k in enumerate(kp):  # 这次删掉的、当前也没有：按原来的位置放回（跟在原来前面那一项后面）
-        if k in ma or k in val:
-            continue
-        pos = 0
-        for j in range(i - 1, -1, -1):
-            if kp[j] in val:
-                pos = seq.index(kp[j]) + 1
-                break
-        seq.insert(pos, k)
-        val[k] = mp[k]
-    # 这次调整了顺序、之后没人再调整（当前共有项的相对顺序仍等于 applied 的）：顺序也退回 prev 的。
-    # 改之前就有的项按 prev 的顺序排；别人新加的（prev 里没有）跟在当前列表里它前面那一项后面（加在末尾的仍在末尾），连续新加的保持在一起
-    if _rel_order(kp, ka) != _rel_order(ka, kp) and _rel_order(kc, ka) == _rel_order(ka, kc):
-        pos_p = {k: i for i, k in enumerate(kp)}
-        out = [k for k in kp if k in val]
-        last_old = max((i for i, k in enumerate(seq) if k in pos_p), default=-1)
-        prev_k = None
-        for i, k in enumerate(seq):
-            if k not in pos_p:
-                if i > last_old:
-                    out.append(k)  # 加在末尾的（后面没有原有项）：仍放在末尾
-                else:
-                    out.insert(out.index(prev_k) + 1 if prev_k is not None else 0, k)
-            prev_k = k
-        seq = out
-    return [val[k] for k in seq]
-
-
-def _rollback(prev, sb=None, applied=None):
-    """data.json 恢复为 prev（见 _revert_data），并按它重写当前内核的配置文件；返回 (内核是否 sing-box, 配置路径)"""
-    with LOCK:
-        _revert_data(prev, applied)
-        d = load()
-        kind = active_core(d)
-        if sb is None:
-            sb = kind == "singbox"
-        final = SB_CONF if sb else (HONK_CONF if kind == "honk" else os.path.join(CONF_DIR, "config.yaml"))
-        try:
-            (write_sb_config if sb else (write_honk_config if kind == "honk" else write_config))(d, final)
-        except Exception as e:  # 旧数据本身也生成不了：保留磁盘上原来的配置文件
-            log_err("回滚后重写配置", e)
-    return sb, final
-
-
-_TMP_SEQ = itertools.count(1)
-RELOAD_TRIES = 3  # 校验期间配置又被改了：重新生成再校验，最后一次在锁内校验（退回旧做法，保证能结束）
-
-
-def _gen_config(d, sb, tmp):
-    """生成待校验的配置到临时文件 tmp"""
-    # 旧版文件名的规则集缓存先改名（write_config / write_sb_config 只在写正式配置时做，这里写的是临时文件）：
-    # 面板升级后核心没重启、直接热重载时，以前 mihomo 按新文件名找不到缓存，规则集全部重新下载，下载不到（GitHub 被墙）的
-    # 规则集为空、对应分流规则失效
-    try:
-        migrate_ruleset_cache(d)
-    except Exception as e:
-        log_err("规则集缓存改名", e)
-    if sb == "honk":
-        return write_honk_config(d, tmp)
-    if sb:
-        try:  # 广告 / 白名单列表改动后，先把对应的 sing-box 规则集文件转换好，否则这些规则会被跳过
-            need = {k: v for k, v in sb_rule_need(d).items() if v.get("kind") == "adblock"}
-            if need:
-                sb_sync_assets(d, need=need)
-        except Exception as e:
-            print("sb adblock sync", e, flush=True)
-        return write_sb_config(d, tmp)
-    return write_config(d, tmp)
-
-
-STALE_TMP_AGE = 120
-
-
-def clean_stale_tmp(now=None):
-    """删掉上次没删成的临时配置（config.json.newN / config.yaml.newN）：重载中途面板进程被杀（在线更新、看门狗重启、
-    断电）时 finally 来不及执行，旧版本会一直留在 /etc/sing-box 里。持 RELOAD_LOCK 调用，同进程不会有正在用的临时文件；
-    只删 2 分钟前的，防别的进程（--gen 自检）正在写"""
-    now = now or time.time()
-    n = 0
-    for final in (SB_CONF, HONK_CONF, os.path.join(CONF_DIR, "config.yaml")):
-        dr, base = os.path.split(final)
-        try:
-            names = os.listdir(dr)
-        except OSError:
-            continue
-        for f in names:
-            if f.startswith(base + ".new") and f[len(base) + 4:].isdigit():
-                fp = os.path.join(dr, f)
-                try:
-                    if now - os.path.getmtime(fp) > STALE_TMP_AGE:
-                        os.remove(fp)
-                        n += 1
-                except OSError:
-                    pass
-    return n
-
-
-def _reload_core(prev, force=False):
-    """mihomo -t / sing-box check 最长 90 秒：以前整段持有全局 LOCK，期间所有 update()（设备备注、定时任务设置等）都被卡住。
-    现在锁内只生成配置并记下 config_version，校验在锁外做；校验完再拿锁，版本没变才替换正式配置，变了就按最新数据重来。
-
-    断流：sing-box 的 SIGHUP 重载会关掉旧实例，所有连接（视频、下载、游戏、SSH）一起断开。定时更新广告规则、
-    GEO / 规则集时配置文件本身往往一个字节都没变，变的只是 rules/ 下的规则集文件，而 sing-box 1.10+ 会自动
-    重新加载被修改的本地规则集文件（type: local 的 path），根本不需要 SIGHUP。所以新配置与磁盘上的完全相同、
-    且正在运行的进程确实加载的就是这份文件时，跳过重载，连接不断"""
-    clean_stale_tmp()
-    tmp = None
-    unchanged = False
-    old_snap = lb_snap_get()
-    lb_snap_refresh()  # 真正重载时才按最新测速刷新负载均衡成员（见 groups.lb_delays）
-    try:
-        for i in range(RELOAD_TRIES):
-            last = i == RELOAD_TRIES - 1
-            with LOCK:
-                d = load()
-                applied = load()  # 生成配置可能改动 d：另留一份原样的，回滚时判断之后有没有别的保存
-                if getattr(_RELOAD_ST, "stack", None):
-                    _RELOAD_ST.stack[-1]["applied"] = applied
-                ver = config_version()
-                kind = active_core(d)
-                sb = kind == "singbox"
-                final = SB_CONF if sb else (HONK_CONF if kind == "honk" else os.path.join(CONF_DIR, "config.yaml"))
-                tmp = f"{final}.new{next(_TMP_SEQ)}"  # 唯一临时文件：并发重载各用各的，不互相覆盖
-                _gen_config(d, "honk" if kind == "honk" else sb, tmp)
-                check = check_honk_config if kind == "honk" else (check_sb_config if sb else check_config)
-                if last:
-                    ok, err = check(tmp)
-            if not last:
-                ok, err = check(tmp)  # 锁外校验
-            with LOCK:
-                if not ok:
-                    if prev is not None:
-                        _revert_data(prev, applied)
-                    lb_snap_set(old_snap)  # 正式配置没换：快照也退回
-                    return False, "配置校验失败，已撤销本次修改：" + err
-                if config_version() != ver and not last:
-                    os.remove(tmp)  # 校验期间 data.json 被改过：这份配置已过时，丢掉重来
-                    tmp = None
-                    continue
-                if kind == "honk" and not force and _same_file(tmp, final):
-                    os.remove(tmp); tmp = None; unchanged = True; break
-                if sb and not force and sb_running_current() and (
-                        _same_file(tmp, final) or (old_snap is not None and _same_except_lb(tmp, final))):
-                    os.remove(tmp)  # 不替换：保留原文件的修改时间，sb_running_current 下次还能判断
-                    tmp = None
-                    unchanged = True
-                    lb_snap_set(old_snap)  # 只差负载均衡成员（测速变了）：不为它断开全部连接，快照退回磁盘上配置所用的那份
-                    break
-                if kind == "honk" and os.path.isfile(final) and not _same_file(tmp, final):
-                    try:
-                        honk_snapshot("重载前")  # 必须在替换前：快照存旧 config.dae，deadman 才能恢复到上一份可用配置
-                    except Exception as e:
-                        log_err("honk 配置快照", e)
-                os.replace(tmp, final)
-                tmp = None
-                break
-    finally:
-        if tmp:
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
-    if unchanged:
-        return True, "配置无变化，未重载核心（连接不中断）"
-    if WD["manual_stop"]:  # 用户手动停止了核心：只写配置，不替用户把核心拉起来（与 refresh_regions 一致）
-        return True, "配置已保存；核心已手动停止，下次启动时生效"
-    retest_soon()
-    if kind == "honk":
-        wd_hold(45, "honk 重载配置")
-        svc_restart(timeout=90)
-        for _ in range(30):
-            time.sleep(1)
-            if core_alive():
-                break
-        else:
-            if prev is not None:
-                _rollback(prev, applied=applied)
-                svc_restart(timeout=90)
-                return False, "honk 启动失败，已撤销本次修改（完整日志见核心日志）"
-            return False, "honk 30 秒内未响应（完整日志见核心日志）"
-        honk_deadman()
-        return True, "honk 配置已重载（60 秒断网自动回滚保护中）"
-    if sb:
-        ok, msg = sb_hot_reload()
-        if not ok and prev is not None:  # 配置能通过 sing-box check 但运行时启动失败（如内核缺少模块）：撤销并恢复
-            tail = sb_log_error()
-            _rollback(prev, sb=True, applied=applied)
-            svc_restart(timeout=90)
-            return False, "sing-box 启动失败，已撤销本次修改" + ("：" + tail if tail else "")
-        return ok, msg
-    wd_hold(45, "mihomo 重载配置")
-    code, body = core("PUT", "/configs?force=true", {"path": final}, timeout=30)
-    if code == 502:  # 核心没在跑，尝试启动
-        svc_restart()
-        return True, "已写入配置并重启 mihomo"
-    text = body.decode(errors="ignore") if isinstance(body, (bytes, bytearray)) else str(body or "")
-    if code >= 300:
-        if prev is None:
-            return False, text or f"mihomo 重载失败（{code}）"
-        # 核心拒绝了新配置、还在跑旧配置：data.json 和 config.yaml 也退回去，界面与实际生效的配置保持一致
-        _, final = _rollback(prev, sb=False, applied=applied)
-        core("PUT", "/configs?force=true", {"path": final}, timeout=30)
-        return False, "mihomo 重载失败，已撤销本次修改：" + (text[:300] or str(code))
-    return True, text or "配置已重载"
-
-
-def _same_except_lb(a, b):
-    """两份 sing-box 配置只差负载均衡组（loadbalance）的成员"""
-    def norm(fp):
-        with open(fp, encoding="utf-8") as f:
-            c = json.load(f)
-        for o in c.get("outbounds") or []:
-            if isinstance(o, dict) and o.get("type") == "loadbalance":
-                o.pop("outbounds", None)
-        return c
-    try:
-        return norm(a) == norm(b)
-    except (OSError, ValueError, AttributeError):
-        return False
-
-
-def _same_file(a, b):
-    try:
-        with open(a, "rb") as fa, open(b, "rb") as fb:
-            return fa.read() == fb.read()
-    except OSError:
-        return False
-
-
-def group_sig(cfg):
-    # use / exclude-filter 也要比：订阅节点勾选（v8.4.0）按 use 引用订阅，只比 proxies 会漏掉引用的订阅变化
-    return [(g["name"], g["type"], g.get("filter", ""), g.get("exclude-filter", ""), tuple(g.get("use") or []),
-             tuple(g.get("proxies") or [])) for g in cfg.get("proxy-groups") or []]
-
-
-def refresh_regions():
-    """订阅节点变化后，地区分组（存在哪些地区、是否生成均衡组）可能变化：与当前配置不同就重新生成并重载"""
-    if not core_alive():  # 核心没在运行（可能是手动停止）时不重载，免得把它拉起来
-        return False, "核心未运行"
-    provider_nodes(fresh=True)
-    if active_core() == "honk":
-        try:
-            cur = open(HONK_CONF, encoding="utf-8").read()
-        except OSError:
-            cur = None
-        new = build_honk(load())[0]
-        if cur == new:
-            return True, "节点与地区分组无变化"
-        ok, msg = reload_core()
-        return ok, "已按最新订阅节点更新配置" if ok else msg
-    if active_core() == "singbox":
-        cur = read_json(SB_CONF, None)
-        new = build_singbox(load())[0]
-        # 比较全部出站（节点参数 + 策略组成员），按 JSON 往返后的形式比：sing-box 的订阅由面板下载后写进配置，
-        # 机场换了节点的密码 / 服务器 / 端口但名字不变时，以前只比策略组成员，判定「无变化」不重载，
-        # 核心一直用旧参数连接（手动「更新」订阅也一样），节点全部不通
-        sig = lambda c: json.dumps((c or {}).get("outbounds") or [], ensure_ascii=False, sort_keys=True)
-        if cur and sig(cur) == sig(new):
-            return True, "节点与地区分组无变化"
-        ok, msg = reload_core()
-        return ok, "已按最新订阅节点更新配置" if ok else msg
-    cur = read_json(os.path.join(CONF_DIR, "config.yaml"), None)
-    if not cur:
-        return False, "当前配置不存在"
-    if group_sig(cur) == group_sig(build_config(load())):
-        return True, "地区分组无变化"
-    ok, msg = reload_core()
-    print(time.strftime("%F %T"), "[groups] 订阅节点变化，已重新生成地区分组：", ok, msg[:120], flush=True)
-    return ok, "地区分组已按最新订阅节点更新" if ok else msg
-
-
-def refresh_later(delay=8):
-    """过一会儿按核心里最新的订阅节点名单再核对一次策略组（有变化才重载；核心没在运行时什么都不做）"""
-    def run():
-        try:
-            refresh_regions()
-        except Exception as e:
-            print("refresh regions error", e, flush=True)
-    t = threading.Timer(delay, run)
-    t.daemon = True
-    t.start()
-
-
-def refresh_after_sub(name, wait=90):
-    """新订阅加入后等核心下载完节点，再更新地区分组"""
-    def run():
-        end = time.time() + wait
-        while time.time() < end:
-            time.sleep(10)
-            # 要等核心真正加载完这个订阅：名单里有它、且不是沿用的旧缓存（换了链接时缓存里还是旧链接的节点）
-            if name in provider_nodes(fresh=True) and name not in PROV.get("pending", ()):
-                break
-        try:
-            refresh_regions()
-        except Exception as e:
-            print("refresh regions error", e, flush=True)
-    threading.Thread(target=run, daemon=True).start()
-
-
-def _link():
-    # 唯一的延迟绑定：core.reload_core() 在重载后调用 latency.retest_soon() 触发补测，
-    # 而 latency 的定时调度器又需要 core.refresh_regions() —— 真互递归，无法通过移动代码破环。
-    # latency 侧已改为顶层导入 core，这里只延迟绑定 retest_soon 这一个名字。
-    global retest_soon
-    from .latency import retest_soon
-'''
-_SRC['shunt.corehttp'] = '''"""核心控制器 HTTP（叶子模块）：与 mihomo/sing-box/honk 控制器 API 对话。
-
-从 core.py 拆出：只依赖 base、data，无环；core.py 及其他模块从这里导入。
-honk 的组 tag 是 ASCII（proxy/manual/auto/jp/ai_service/streaming/custom_*），
-面板内部与 UI 统一用中文组名（🚀 节点选择等）：本模块在请求/应答两端翻译，
-其余模块不用感知 honk 的组名差异。honk 模块只在调用时懒导入，避免循环导入。
-"""
-import json
-import os
-import re
-import urllib.request
-import urllib.error
-from urllib.parse import quote, unquote
-
-from .base import CTRL, DATA_FILE, mass_begin, mass_end
-from .data import load
-
-DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # 访问本机控制器绝不走系统代理
-
-
-_SECRET = [None, ""]
-
-
-def ctrl_secret():
-    """控制器密钥按 data.json 修改时间缓存：每秒的实时请求不再反复读取解析整份配置"""
-    try:
-        st = os.stat(DATA_FILE)
-        key = (st.st_mtime_ns, st.st_size)
-    except OSError:
-        key = None
-    if key is None or _SECRET[0] != key:
-        _SECRET[:] = [key, load()["secret"]]
-    return _SECRET[1]
-
-
-def _honk_maps():
-    """当前核心是 honk 时返回 (tag→面板组名, 面板组名→tag)，否则 (None, None)"""
-    try:
-        d = load()
-        if (d.get("core") or "mihomo") != "honk":
-            return None, None
-        from .honk import honk_group_aliases, honk_group_tags
-        return honk_group_aliases(d), honk_group_tags(d)
-    except Exception:
-        return None, None
-
-
-_HONK_TYPE = {"selector": "Selector", "urltest": "URLTest", "url_test": "URLTest", "load_balance": "LoadBalance", "loadbalance": "LoadBalance", "fallback": "Fallback",
-              "loadbalance": "LoadBalance", "score": "URLTest"}
-
-
-def _honk_req(path, body, tags):
-    """请求翻译：/proxies/<组>、/group/<组>/delay 路径里的面板组名 → honk tag；
-    PUT 选节点的 body.name 若是面板组名也翻译（节点原名不在 tags 里，不受影响）"""
-    m = re.match(r"^/(proxies|group)/([^/?]+)(/delay)?(\\?.*)?$", path)
-    if m:
-        name = unquote(m.group(2))
-        if name in tags:
-            path = "/" + m.group(1) + "/" + quote(tags[name], safe="") + (m.group(3) or "") + (m.group(4) or "")
-    if isinstance(body, dict) and isinstance(body.get("name"), str) and body["name"] in tags:
-        body = dict(body, name=tags[body["name"]])
-    return path, body
-
-
-def _honk_resp(raw, aliases):
-    """应答翻译：/proxies 的组键名/name/now/fixed/all、连接 chains 里的 honk tag → 面板组名；
-    组 type 小写（selector/urltest…）规范成 UI 认的 Selector/URLTest…。
-    只翻译组条目（有 all）与 direct/block 内置，节点原名不动"""
-    try:
-        j = json.loads(raw)
-    except Exception:
-        return raw
-    if not isinstance(j, dict):
-        return raw
-    changed = False
-
-    def tr(v):
-        return aliases.get(v, v) if isinstance(v, str) else v
-
-    px = j.get("proxies")
-    if isinstance(px, dict):
-        out = {}
-        for k, v in px.items():
-            if isinstance(v, dict) and ("all" in v or k in ("direct", "block", "GLOBAL")):
-                nk = tr(k)
-                v = dict(v)
-                if isinstance(v.get("name"), str):
-                    v["name"] = tr(v["name"])
-                if isinstance(v.get("now"), str):
-                    v["now"] = tr(v["now"])
-                if isinstance(v.get("fixed"), str):
-                    v["fixed"] = tr(v["fixed"])
-                if isinstance(v.get("all"), list):
-                    v["all"] = [tr(x) for x in v["all"]]
-                if isinstance(v.get("type"), str) and v["type"] in _HONK_TYPE:
-                    v["type"] = _HONK_TYPE[v["type"]]
-                out[nk] = v
-                changed = changed or nk != k
-            else:
-                out[k] = v
-        j["proxies"] = out
-    # 单个组查询 GET /proxies/<组>：顶层就是组对象
-    if isinstance(j.get("all"), list) and isinstance(j.get("name"), str):
-        j = dict(j)
-        j["name"] = tr(j["name"])
-        if isinstance(j.get("now"), str):
-            j["now"] = tr(j["now"])
-        if isinstance(j.get("fixed"), str):
-            j["fixed"] = tr(j["fixed"])
-        j["all"] = [tr(x) for x in j["all"]]
-        if isinstance(j.get("type"), str) and j["type"] in _HONK_TYPE:
-            j["type"] = _HONK_TYPE[j["type"]]
-        changed = True
-    conns = j.get("connections")
-    if isinstance(conns, list):
-        for c in conns:
-            if isinstance(c, dict) and isinstance(c.get("chains"), list):
-                c["chains"] = [tr(x) for x in c["chains"]]
-                changed = True
-    return json.dumps(j, ensure_ascii=False).encode() if changed else raw
-
-
-def core(method, path, body=None, timeout=10):
-    aliases, tags = _honk_maps()
-    if tags:
-        path, body = _honk_req(path, body, tags)
-    data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(CTRL + path, data=data, method=method,
-                                 headers={"Authorization": "Bearer " + ctrl_secret(), "Content-Type": "application/json"})
-    mass = method == "GET" and "/group/" in path and "/delay" in path  # 全节点测速：核心高负载，看门狗暂停判定
-    tok = mass_begin() if mass else None
-    try:
-        with DIRECT_OPENER.open(req, timeout=timeout) as r:
-            raw = r.read()
-            return r.status, (_honk_resp(raw, aliases) if aliases else raw)
-    except urllib.error.HTTPError as e:
-        return e.code, e.read()
-    except Exception as e:
-        return 502, json.dumps({"message": "核心未运行或无法连接: %s" % e}).encode()
-    finally:
-        if tok is not None:
-            mass_end(tok)
-
-
-def core_json(path, timeout=10):
-    code, raw = core("GET", path, timeout=timeout)
-    if code != 200:
-        return None
-    try:
-        return json.loads(raw)
-    except Exception:
-        return None
-'''
-_SRC['shunt.nodeprobe'] = '''"""逐个节点测速（/proxies/{节点}/delay），给整组测速结果不可靠的场合补测。
-
-sing-box（实测 1.14.3）的 /group/{组}/delay 同时只测 10 个节点、整组共用一个 timeout，应答里只列测通的节点：
-排在前面的失效节点占满并发等到超时，后面的可用节点根本没轮到测，也不会出现在结果里（全部没测到时照样 200 {}）。
-所以 sing-box 下「组结果里缺席」不等于「测速失败」，要逐个节点再测一次才能下结论。mihomo 的整组测速会测完全部节点，
-缺席就是失败（全部失败回 504），不需要补测。
-
-notify.check_nodes（全部超时告警前复核）、health.run_check（节点健康检查）、schedule 的定时测速、retest_soon（重载后补测）、
-前端经 /api/core/group/…/delay 发起的整组测速（「全部测速」、组测速、概览测速）、订阅 healthcheck 共用这里的逻辑。
-
-并发控制：所有调用方共用一个信号量（同时最多 PROBE_WORKERS 个单节点测速），同一节点同时只测一次（后到的等先到的结果）。
-以前每个调用方各开 32 个线程：前端「全部测速」同时测 GLOBAL 与手动选择两个组、再赶上重载后补测，路由器上会叠到上百个并发测速。
-"""
-import json
-import threading
-import time
-from urllib.parse import quote
-
-from .base import BUILTIN_POLICIES, G_MANUAL, HC, mass_begin, mass_end
-from .corehttp import core, core_json
-
-PROBE_WORKERS = 8    # 逐个节点测速的全局并发上限（所有调用方合计）
-PROBE_BUDGET = 90    # 默认最多用多少秒（期间按「全节点测速中」登记，看门狗暂停判定）；必须小于 base.MASS_MAX_AGE
-UI_BUDGET = 60       # 前端发起的整组测速 / 订阅 healthcheck 的补测上限（加上整组测速本身最多约 2 分钟）
-_SEM = threading.BoundedSemaphore(PROBE_WORKERS)
-_INFLIGHT = {}       # {节点: [Event, 结果]}：正在测的节点，后到的调用方等同一个结果
-_INFLIGHT_LOCK = threading.Lock()
-NON_NODE_TYPES = {"Direct", "Reject", "RejectDrop", "Pass", "Compatible", "Dns", "Block"}
-
-
-def node_delay(name):
-    """单节点测速：延迟毫秒（>0 可用）/ 0 超时或失败（两个内核都是 504 超时、503 测速出错）/
-    None 没有结论（核心没应答 502、节点已不在 404、应答解析不了等）"""
-    code, raw = core("GET", f"/proxies/{quote(name, safe='')}/delay?url={quote(HC)}&timeout=5000", timeout=20)
-    if code in (503, 504):
-        return 0
-    if code != 200:
-        return None
-    try:
-        v = json.loads(raw).get("delay")
-    except Exception:
-        return None
-    return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0
-
-
-def node_alive(name):
-    """True 可用 / False 超时或失败 / None 没有结论"""
-    v = node_delay(name)
-    return None if v is None else v > 0
-
-
-def _probe_shared(name, deadline):
-    """受全局信号量限制的单节点测速；同一节点正在被别的调用方测时直接等它的结果。到 deadline 还没轮到 / 没测完返回 None"""
-    with _INFLIGHT_LOCK:
-        slot = _INFLIGHT.get(name)
-        owner = slot is None
-        if owner:
-            slot = _INFLIGHT[name] = [threading.Event(), None]
-    if not owner:
-        slot[0].wait(max(0.0, deadline - time.monotonic()))
-        return slot[1]
-    try:
-        left = deadline - time.monotonic()
-        if left <= 0 or not _SEM.acquire(timeout=left):
-            return None
-        try:
-            slot[1] = node_delay(name)
-        finally:
-            _SEM.release()
-        return slot[1]
-    finally:
-        with _INFLIGHT_LOCK:
-            _INFLIGHT.pop(name, None)
-        slot[0].set()
-
-
-def probe_nodes(names, budget=PROBE_BUDGET, stop=None, progress=None):
-    """并发逐个测速，返回 {节点: 延迟 | 0 | None}；预算内没测完的节点记 None（没有结论）。
-    stop(节点, 结果) 返回真时提前结束（其余节点记 None）；progress(已完成数) 每测完一个调用一次"""
-    names = list(dict.fromkeys(n for n in names if isinstance(n, str) and n))
-    out = dict.fromkeys(names)
-    if not names:
-        return out
-    tok = mass_begin()  # 测速期间核心负载高，看门狗暂停判定
-    from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout, as_completed  # 按需导入
-    ex = ThreadPoolExecutor(min(PROBE_WORKERS, len(names)))
-    deadline = time.monotonic() + budget
-    try:
-        futs = {ex.submit(_probe_shared, n, deadline): n for n in names}
-        done = 0
-        try:
-            for f in as_completed(futs, timeout=budget):
-                n = futs[f]
-                try:
-                    out[n] = f.result()
-                except Exception:
-                    out[n] = None
-                done += 1
-                if progress:
-                    progress(done)
-                if stop and stop(n, out[n]):
-                    break
-        except FuturesTimeout:
-            pass  # 节点太多，预算内没测完：剩下的保持 None
-        return out
-    finally:
-        ex.shutdown(wait=False, cancel_futures=True)
-        mass_end(tok)
-
-
-def confirm_all_down(members, budget=PROBE_BUDGET):
-    """「全部超时」告警前逐个节点复核：True 全部失败 / False 有节点可用 / None 没有结论（核心重载中、预算内没测完）"""
-    names = [m for m in members if isinstance(m, str) and m]
-    if not names:
-        return True
-    res = probe_nodes(names, budget, stop=lambda n, v: bool(v))
-    vals = list(res.values())
-    if any(vals):
-        return False
-    return True if all(v == 0 for v in vals) else None
-
-
-def fill_absent(results, budget=PROBE_BUDGET, progress=None):
-    """sing-box 整组测速的结果 {节点: 延迟(0=缺席/失败)} → 缺席的逐个补测。
-    返回新的 {节点: 延迟}：测通的写延迟、确认失败的写 0，没有结论的节点不出现（本轮不记失败也不记成功）"""
-    miss = [n for n, v in results.items() if not v]
-    out = dict(results)
-    if not miss:
-        return out
-    for n, v in probe_nodes(miss, budget, progress=progress).items():
-        if v is None:
-            out.pop(n, None)
-        else:
-            out[n] = v
-    return out
-
-
-def group_nodes(group):
-    """组的直接成员里的节点（不含策略组、DIRECT / REJECT 等内置出站）；核心没应答或组不存在返回 None"""
-    px = (core_json("/proxies", timeout=8) or {}).get("proxies")
-    if not isinstance(px, dict) or not isinstance(px.get(group), dict):
-        return None
-    out = []
-    for m in px[group].get("all") or []:
-        p = px.get(m)
-        if not isinstance(m, str) or m in BUILTIN_POLICIES or not isinstance(p, dict):
-            continue
-        if p.get("all") is not None or p.get("type") in NON_NODE_TYPES:
-            continue
-        out.append(m)
-    return out
-
-
-def manual_nodes(pg):
-    """🖐️ 手动选择里的节点。v9.2.6 起这个组也含策略组（排在节点前），健康检查 / 全部节点测速 / 带宽择优
-    只要节点：按 /proxies 的类型去掉策略组。核心没应答时退回组的 all（去掉 DIRECT 等内置出站）。
-    v9.2.7：mihomo 的 /proxies 不列订阅（proxy-provider）里的节点，以前按「在 /proxies 里且不是组」取，订阅节点全被丢掉
-    （只剩手动节点：健康检查 / 带宽择优报「手动选择组里没有节点」，手动节点不通就误报全部节点超时）。
-    现在从组的 all 里只去掉 /proxies 认得的策略组和内置出站，不在 /proxies 里的成员按节点算"""
-    allm = [m for m in ((pg.get("all") if isinstance(pg, dict) else None) or []) if isinstance(m, str) and m not in BUILTIN_POLICIES]
-    px = (core_json("/proxies", timeout=8) or {}).get("proxies")
-    if not isinstance(px, dict):
-        return allm
-    if not allm and isinstance(px.get(G_MANUAL), dict):  # 调用方没给组信息：用 /proxies 里的
-        allm = [m for m in px[G_MANUAL].get("all") or [] if isinstance(m, str) and m not in BUILTIN_POLICIES]
-    out = []
-    for m in allm:
-        p = px.get(m)
-        if isinstance(p, dict) and (p.get("all") is not None or p.get("type") in NON_NODE_TYPES):
-            continue
-        out.append(m)
-    return out
-
-
-def fill_group(group, code, raw, budget=UI_BUDGET):
-    """sing-box 整组测速（/group/{组}/delay）的应答 → 缺席的节点逐个补测后，按同样格式（只列测通的）返回 (状态码, 应答)。
-    整组测速本身失败（非 200）、组成员取不到时原样返回；补测后仍全部不通时与原来一样回 200 {}"""
-    if code != 200:
-        return code, raw
-    try:
-        data = json.loads(raw or b"{}")
-    except Exception:
-        return code, raw
-    if not isinstance(data, dict):
-        return code, raw
-    nodes = group_nodes(group)
-    if not nodes:
-        return code, raw
-    res = fill_absent({n: (data.get(n) if isinstance(data.get(n), int) and not isinstance(data.get(n), bool) else 0) for n in nodes}, budget)
-    out = {k: v for k, v in data.items() if k not in res}  # 组成员里的策略组等：保留核心原来的结果
-    out.update({k: v for k, v in res.items() if v and v > 0})
-    return 200, json.dumps(out, ensure_ascii=False).encode()
-'''
-_SRC['shunt.sb_common'] = '''"""sing-box 内核"""
-import os
-
-from .errlog import log_err
-from .base import CONF_DIR, PANEL_DIR
-from .data import load
-from .sysopt import wfile
-# 面板数据（订阅、节点、规则、DNS、设备）两个内核共用；切换内核时按各自格式生成独立的配置文件：
-#   mihomo   → /etc/mihomo/config.yaml
-#   sing-box → /etc/sing-box/config.json
-# 魔改版内核（sb_is_fork）有 loadbalance 出站组：负载均衡组原样生成（多节点聚合），故障转移仍按 urltest。
-# 官方 sing-box 没有负载均衡 / 故障转移组：自定义的这两类组降级为 urltest（自动测速），地区「⚖️ 负载均衡」组与
-# 「自动优选」完全相同，不再重复生成，引用它的地方自动改指向同地区的「自动优选」。
-SB_BIN = os.environ.get("SB_BIN", "/usr/local/bin/sing-box")
-SB_DIR = os.environ.get("SB_DIR", "/etc/sing-box")
-SB_CONF = os.path.join(SB_DIR, "config.json")
-SB_RULE_DIR = os.environ.get("SB_RULES", os.path.join(SB_DIR, "rules"))
-SB_SUB_DIR = os.path.join(PANEL_DIR, "sb_subs")
-CORE_FILE = os.path.join(PANEL_DIR, "core")  # init.d/shunt-core 读取它决定启动哪个内核
-CORE_PID = os.environ.get("PANEL_CORE_PID", "/run/shunt-core.pid" if (os.path.isfile("/etc/init.d/shunt-core")
-                                                                       or os.path.isfile("/etc/systemd/system/shunt-core.service")) else "/run/mihomo.pid")
-CORES = {"mihomo": "mihomo", "smart": "mihomo Smart", "singbox": "sing-box", "honk": "honk"}
-SB_GEO = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo"
-SB_REPO = os.environ.get("SB_REPO", "https://github.com/SagerNet/sing-box/releases")
-SB_API = os.environ.get("SB_API", "https://api.github.com/repos/SagerNet/sing-box/releases")
-# 魔改版 sing-box：多了 loadbalance 出站组，能做真正的多节点聚合（负载均衡）。
-# 默认装 reF1nd 的最新正式版（reF1nd/sing-box-releases：有稳定版、编译了 gVisor、有 musl 包，但只发 amd64 / arm64）；
-# 其他架构（armv7、mips 等）退回 MiChongs/sing-box（基于 reF1nd，只发预发布版、没编译 gVisor）
-FORK_REPO = os.environ.get("SB_FORK_REPO", "https://github.com/reF1nd/sing-box-releases/releases")
-FORK_API = os.environ.get("SB_FORK_API", "https://api.github.com/repos/reF1nd/sing-box-releases/releases")
-FORK_ARCHES = ("amd64", "arm64")
-FORK2_REPO = os.environ.get("SB_FORK2_REPO", "https://github.com/MiChongs/sing-box/releases")
-FORK2_API = os.environ.get("SB_FORK2_API", "https://api.github.com/repos/MiChongs/sing-box/releases")
-FORK_NAME = "魔改版（reF1nd）"
-SB_UA = ("clash.meta", "v2rayN/6.45")
-SB_STATE = {"warn": [], "subs": {}}
-
-
-def active_core(d=None):
-    c = (d or load()).get("core") or "mihomo"
-    return c if c in CORES else "mihomo"
-
-
-def core_conf_path(kind=None):
-    k = kind or active_core()
-    if k == "singbox":
-        return SB_CONF
-    if k == "honk":
-        from .honk import HONK_CONF
-        return HONK_CONF
-    return os.path.join(CONF_DIR, "config.yaml")
-
-
-def write_core_file(kind):
-    try:
-        wfile(CORE_FILE, kind + "\\n")
-    except OSError as e:
-        log_err("记录当前内核", e)
-
-'''
-_SRC['shunt.sb_yaml'] = '''"""极简 YAML 读取（只为解析 Clash 订阅里的 proxies 列表；面板保持零依赖）"""
-import copy, json, re
-
-_LINE_RX = re.compile(r"\\r\\n|\\r|\\n")
-_TRIM = "".join(map(chr, range(33))) + "\\x7f\\x85\\xa0\\u200b\\u2028\\u2029\\u3000\\ufeff"
-
-
-def text_lines(text):
-    """规则集 / 过滤列表 / 订阅文本按行拆开：\\r\\n、\\n、单独的 \\r（老 Mac 格式）都算换行，去掉开头的 BOM。
-    不用 str.splitlines：它还会在 \\x0b \\x0c \\x1c-\\x1e \\x85 \\u2028 等字符处断行，把一条规则拆成两半；
-    而 re.M 的「^」又只认 \\n，单独 \\r 换行的文件以前整份当成一行（「payload:」认不出、规则全部丢失）"""
-    return _LINE_RX.split(text.lstrip("\\ufeff"))
-
-
-def trim_line(s):
-    """去掉行首尾的空白和控制字符（\\x00、BOM、零宽空格等）；行中间的原样保留"""
-    return s.strip(_TRIM)
-def _y_strip_comment(s):
-    q = None
-    for i, ch in enumerate(s):
-        if q:
-            if ch == q and (q == "'" or s[i - 1] != "\\\\"):
-                q = None
-        elif ch in "'\\"":
-            q = ch
-        elif ch == "#" and (i == 0 or s[i - 1] in " \\t"):
-            return s[:i].rstrip()
-    return s.rstrip()
-
-
-# 凭据类字段：不加引号的值按原文保留（password: 12.50 / 0123 / true / 1:20 都是文本，不能变成数字、布尔）
-RAW_KEYS = frozenset(("password", "uuid", "auth", "auth-str", "auth_str", "psk", "private-key", "private_key",
-                      "public-key", "public_key", "short-id", "short_id", "obfs-password", "obfs_password",
-                      "token", "username"))
-
-
-def raw_key(k):
-    return isinstance(k, str) and k.strip().lower() in RAW_KEYS
-
-
-def _y_raw(s):
-    """凭据字段的值：引号照常解析，不加引号的按原文保留；空、~、null 仍是空"""
-    s = s.strip()
-    if not s or s[0] in "'\\"" or s in ("~", "null", "Null", "NULL"):
-        return _y_scalar(s)
-    return s
-
-
-def _y_scalar(s):
-    s = s.strip()
-    if not s:
-        return None
-    if s[0] == '"' and s.endswith('"') and len(s) > 1:
-        try:
-            return json.loads(s)
-        except Exception:
-            return s[1:-1]
-    if s[0] == "'" and s.endswith("'") and len(s) > 1:
-        return s[1:-1].replace("''", "'")
-    low = s.lower()
-    if low in ("true", "yes", "on"):
-        return True
-    if low in ("false", "no", "off"):
-        return False
-    if low in ("null", "~"):
-        return None
-    if re.fullmatch(r"[-+]?\\d+", s) and not (len(s.lstrip("+-")) > 1 and s.lstrip("+-")[0] == "0"):
-        return int(s)
-    if re.fullmatch(r"[-+]?\\d+\\.\\d+", s):
-        return float(s)
-    return s
-
-
-def _y_flow(s, i=0):
-    """解析 {..} / [..] 流式集合，返回 (值, 结束位置)"""
-    def ws(i):
-        while i < len(s) and s[i] in " \\t\\r\\n":
-            i += 1
-        return i
-
-    def scalar(i, stops, raw=False):
-        i = ws(i)
-        if i < len(s) and s[i] in "'\\"":
-            q = s[i]
-            j = i + 1
-            while j < len(s):
-                if s[j] == q:
-                    if q == "'" and j + 1 < len(s) and s[j + 1] == "'":
-                        j += 2
-                        continue
-                    if q == '"' and s[j - 1] == "\\\\":
-                        j += 1
-                        continue
-                    break
-                j += 1
-            return _y_scalar(s[i:j + 1]), j + 1
-        j = i
-        while j < len(s) and s[j] not in stops:
-            if s[j] == ":" and "}" in stops and (j + 1 >= len(s) or s[j + 1] in " ,}"):
-                break
-            j += 1
-        return (_y_raw if raw else _y_scalar)(s[i:j]), j
-
-    def value(i, stops, raw=False):
-        i = ws(i)
-        if i < len(s) and s[i] in "{[":
-            return _y_flow(s, i)
-        return scalar(i, stops, raw)
-
-    i = ws(i)
-    if s[i] == "{":
-        out, i = {}, i + 1
-        while True:
-            i = ws(i)
-            if i >= len(s):
-                raise ValueError("YAML 花括号未闭合")
-            if s[i] == "}":
-                return out, i + 1
-            k, i = scalar(i, ",}")
-            i = ws(i)
-            v = None
-            if i < len(s) and s[i] == ":":
-                v, i = value(i + 1, ",}", raw_key(k))
-            out[str(k)] = v
-            i = ws(i)
-            if i < len(s) and s[i] == ",":
-                i += 1
-    if s[i] == "[":
-        out, i = [], i + 1
-        while True:
-            i = ws(i)
-            if i >= len(s):
-                raise ValueError("YAML 方括号未闭合")
-            if s[i] == "]":
-                return out, i + 1
-            v, i = value(i, ",]")
-            out.append(v)
-            i = ws(i)
-            if i < len(s) and s[i] == ",":
-                i += 1
-    return scalar(i, "")
-
-
-FLOW_MAX = 200  # 一个流式集合最多跨这么多行，超过就当它没闭合，不再往后吞
-
-
-def _y_depth(s):
-    """括号深度变化：引号里的不算（引号只在值的开头才算引号，Bob's 这种普通文字里的撇号不算）"""
-    q, n, prev = None, 0, ","
-    for i, ch in enumerate(s):
-        if q:
-            if ch == q and (q == "'" or s[i - 1] != "\\\\"):
-                q, prev = None, ch
-            continue
-        if ch in "'\\"" and prev in "{[,:":
-            q = ch
-        elif ch in "{[":
-            n += 1
-        elif ch in "}]":
-            n -= 1
-        if ch not in " \\t":
-            prev = ch
-    return n
-
-
-_FLOW_KEY = re.compile(r"""^\\s*(?:-\\s+)*(?:(?:"(?:[^"\\\\]|\\\\.)*"|'[^']*'|[^\\s'"{}\\[\\],:#&*-][^:#]*?|-[^\\s:#][^:#]*?)\\s*:\\s+)?(?:&[^\\s{}\\[\\],]+\\s+)?""")
-_ANCHOR = re.compile(r"^&([^\\s{}\\[\\],]+)(?:\\s+|$)")
-
-
-def _y_flow_start(c):
-    """行内流式集合（{..} / [..]）开始的位置：「- {a: 1}」「key: [a, b]」「[a]」；没有返回 -1"""
-    m = _FLOW_KEY.match(c)
-    i = m.end() if m else 0
-    return i if c[i:i + 1] in ("{", "[") else -1
-
-
-def yaml_lite(text):
-    """块状 / 流式映射与列表、引号字符串、注释、锚点 &a / 别名 *a / 合并键 <<: *a（机场常用来复用节点参数）。
-    以前不认锚点：「- &a {name: …}」整条被当成一个字符串、「- &a」后面的块状节点整段丢掉，没有 PyYAML 的设备上这些节点静默消失"""
-    raw = []
-    for line in text_lines(text.replace("\\t", "  ")):
-        line = line.rstrip(_TRIM)
-        if line.strip() in ("---", "...") or not line.strip() or line.lstrip().startswith("#"):
-            continue
-        raw.append(line)
-    lines, buf, depth, nbuf = [], "", 0, 0
-    for line in raw:  # 跨行的流式集合合并成一行
-        c = _y_strip_comment(line)
-        if buf:
-            buf += " " + c.strip()
-            depth += _y_depth(c)
-            nbuf += 1
-        else:
-            st = _y_flow_start(c)
-            if st < 0:  # 这一行没有流式集合（块状写法里的 HK[01 之类不算括号）
-                lines.append((len(c) - len(c.lstrip(" ")), c.strip()))
-                continue
-            buf, depth, nbuf = c, _y_depth(c[st:]), 1
-        # 以前每行都对整段已合并的内容重新去注释、数括号，且引号里的 [ 也计数：
-        # 一个节点名带「[」就让后面所有行并成一行，2000 个节点要十几秒（平方级）。现在逐行累计，最多合并 FLOW_MAX 行
-        if depth <= 0 or nbuf >= FLOW_MAX:
-            lines.append((len(buf) - len(buf.lstrip(" ")), buf.strip()))
-            buf = ""
-    if buf:
-        lines.append((len(buf) - len(buf.lstrip(" ")), buf.strip()))
-
-    def split_kv(t):
-        if t[:1] in "'\\"":
-            q = t[0]
-            j = t.find(q, 1)
-            while q == '"' and j > 0 and t[j - 1] == "\\\\":
-                j = t.find(q, j + 1)
-            if j > 0 and t[j + 1:j + 2] == ":":
-                return _y_scalar(t[:j + 1]), t[j + 2:].strip()
-            return None
-        m = re.match(r"^([^:{}\\[\\],]+?)\\s*:(?:\\s+(.*)|$)", t)
-        return (m.group(1).strip(), (m.group(2) or "").strip()) if m else None
-
-    anchors = {}
-
-    def anchor(v):
-        """去掉值开头的锚点 &a，返回 (锚点名或 None, 剩下的值)"""
-        m = _ANCHOR.match(v)
-        return (m.group(1), v[m.end():].strip()) if m else (None, v)
-
-    def alias(v):
-        if isinstance(v, str) and re.fullmatch(r"\\*[^\\s{}\\[\\],]+", v):
-            return copy.deepcopy(anchors[v[1:]]) if v[1:] in anchors else v
-        if isinstance(v, dict):
-            return merge({k: alias(x) for k, x in v.items()})
-        if isinstance(v, list):
-            return [alias(x) for x in v]
-        return v
-
-    def merge(m):
-        """<<: *a / <<: [*a, *b]：合并进来，自己写的键优先"""
-        if "<<" not in m:
-            return m
-        src = m.pop("<<")
-        out = {}
-        for x in (src if isinstance(src, list) else [src]):
-            if isinstance(x, dict):
-                out.update({k: v for k, v in x.items() if k not in out})
-        out.update(m)
-        return out
-
-    def inline(v, raw=False):
-        name, v = anchor(v)
-        if v.startswith(("{", "[")):
-            r = alias(_y_flow(v)[0])
-        elif v in ("|", ">", "|-", ">-"):
-            r = ""
-        elif raw and v and not v.startswith("*"):
-            r = _y_raw(v)
-        else:
-            r = alias(_y_scalar(v)) if v else None
-        if name:
-            anchors[name] = r
-        return r
-
-    def block(i, ind):
-        if i >= len(lines):
-            return None, i
-        if lines[i][1].startswith("- ") or lines[i][1] == "-":
-            out = []
-            while i < len(lines) and lines[i][0] == ind and (lines[i][1].startswith("- ") or lines[i][1] == "-"):
-                rest = lines[i][1][1:].strip()
-                name, rest = anchor(rest)
-                if name and not rest:  # 「- &a」后面跟块状映射
-                    if i + 1 < len(lines) and lines[i + 1][0] > ind:
-                        v, i = block(i + 1, lines[i + 1][0])
-                    else:
-                        v, i = None, i + 1
-                    anchors[name] = v
-                    out.append(v)
-                    continue
-                if name:
-                    rest = "&" + name + " " + rest  # 行内值：交给 inline 记录锚点
-                    if not rest[len(name) + 2:].startswith(("{", "[")) and split_kv(rest[len(name) + 2:]) is not None:
-                        rest = rest[len(name) + 2:]  # 「- &a key: v」锚点给整个映射：少见，按普通映射解析（锚点不记录）
-                if not rest:
-                    if i + 1 < len(lines) and lines[i + 1][0] > ind:
-                        v, i = block(i + 1, lines[i + 1][0])
-                    else:
-                        v, i = None, i + 1
-                    out.append(v)
-                    continue
-                kv = None if rest.startswith(("{", "[", "&")) else split_kv(rest)
-                if kv is None:
-                    out.append(inline(rest))
-                    i += 1
-                    continue
-                sub = ind + len(lines[i][1]) - len(rest)
-                lines[i] = (sub, rest)  # 「- key: v」等价于下一级映射的第一行
-                v, i = block(i, sub)
-                out.append(v)
-            return out, i
-        out = {}
-        while i < len(lines) and lines[i][0] == ind and not lines[i][1].startswith("- "):
-            kv = split_kv(lines[i][1])
-            if kv is None:
-                i += 1
-                continue
-            k, v = kv
-            i += 1
-            name, rest = anchor(v) if v else (None, v)
-            if name and not rest:  # 「key: &a」后面跟块状值
-                if i < len(lines) and (lines[i][0] > ind or (lines[i][0] == ind and lines[i][1].startswith("- "))):
-                    out[str(k)], i = block(i, lines[i][0])
-                else:
-                    out[str(k)] = None
-                anchors[name] = out[str(k)]
-            elif v and v not in ("|", ">", "|-", ">-"):
-                out[str(k)] = inline(v, raw_key(k))
-            elif i < len(lines) and (lines[i][0] > ind or (lines[i][0] == ind and lines[i][1].startswith("- "))):
-                if v in ("|", ">", "|-", ">-"):
-                    parts = []
-                    while i < len(lines) and lines[i][0] > ind:
-                        parts.append(lines[i][1])
-                        i += 1
-                    out[str(k)] = ("\\n" if v.startswith("|") else " ").join(parts)
-                else:
-                    out[str(k)], i = block(i, lines[i][0])
-            else:
-                out[str(k)] = None
-        return merge(out), i
-
-    if not lines:
-        return None
-    return block(0, lines[0][0])[0]
-'''
-_SRC['shunt.sb_subs'] = '''"""订阅：sing-box 不能自己拉取订阅，由面板下载、解析成节点后写进配置"""
-import json, os, re, threading, time, urllib.request, urllib.error
-
-from .errlog import log_err
-from .base import CONF_DIR, DEFAULT_EXCLUDE, PANEL_DIR, dl_check, read_full
-from .data import load, read_json, safe, write_json
-from .links import b64d, parse_link
-from .groups import PROV, rx, sub_cache_path
-from .sb_common import SB_UA
-from .sb_yaml import RAW_KEYS, text_lines, yaml_lite
-from .sysopt import proxy_opener
-from .notify import core_alive
-
-_DEBUG_LOCK = threading.Lock()  # sub-debug.txt 并发写保护
-SUBS_WAIT = 180  # 并发更新订阅整体最多等这么多秒
-
-
-_LOADER = None
-
-
-def _yaml_loader():
-    """PyYAML 的 SafeLoader，但凭据字段（password / uuid / short-id …）不加引号的值按原文当文本：
-    safe_load 会把 password: 12.50 变成 12.5、0123 变成 83、true 变成 True、1:20 变成 80（YAML 1.1 六十进制）"""
-    global _LOADER
-    if _LOADER is None:
-        import yaml
-
-        class Loader(yaml.SafeLoader):
-            def construct_mapping(self, node, deep=False):
-                if isinstance(node, yaml.MappingNode):
-                    for kn, vn in node.value:
-                        if (isinstance(kn, yaml.ScalarNode) and isinstance(vn, yaml.ScalarNode) and vn.style is None
-                                and str(kn.value).strip().lower() in RAW_KEYS
-                                and vn.value not in ("", "~", "null", "Null", "NULL")):
-                            vn.tag = "tag:yaml.org,2002:str"
-                return super().construct_mapping(node, deep=deep)
-
-        _LOADER = Loader
-    return _LOADER
-
-
-def _yaml_full(text):
-    try:
-        import yaml  # 设备装了 py3-yaml 就用完整解析器
-        y = yaml.load(text, Loader=_yaml_loader())  # noqa: S506 - SafeLoader 子类
-        return y if isinstance(y, dict) else None
-    except ImportError:
-        return None
-    except Exception:
-        return None
-
-
-def _yaml_section(text, key):
-    """取出顶层 key: 段落原文（到下一个顶层键为止）"""
-    lines = text_lines(text.replace("\\t", "  "))
-    out, on = [], False
-    for ln in lines:
-        top = ln[:1] not in ("", " ", "-", "#")
-        if top:
-            m = re.match(r"^[\\"']?([^:\\"']+)[\\"']?\\s*:", ln)
-            on = bool(m and m.group(1).strip() == key)
-            if on:
-                out.append(f"{key}:" + ln.split(":", 1)[1])
-            continue
-        if on:
-            out.append(ln)
-    return "\\n".join(out) if out else ""
-
-
-def _yaml_items(sec):
-    """整段解析失败时，按列表项逐条解析，坏的跳过"""
-    lines = text_lines(sec)[1:]
-    ind = next((len(x) - len(x.lstrip(" ")) for x in lines if x.strip().startswith("-")), None)
-    if ind is None:
-        return []
-    items, cur = [], []
-    for ln in lines:
-        if ln.strip().startswith("-") and len(ln) - len(ln.lstrip(" ")) == ind:
-            if cur:
-                items.append(cur)
-            cur = [ln]
-        elif cur:
-            cur.append(ln)
-    if cur:
-        items.append(cur)
-    out = []
-    for it in items:
-        try:
-            v = yaml_lite("x:\\n" + "\\n".join(it))
-            v = (v or {}).get("x")
-            if isinstance(v, list) and v and isinstance(v[0], dict):
-                out.append(v[0])
-        except Exception as e:
-            log_err("订阅节点解析（跳过一条）", e)
-    return out
-
-
-_ALIAS_RX = re.compile(r"(?:^|[\\s\\[{,:])\\*[^\\s{}\\[\\],]+")  # YAML 别名 *a
-
-
-def sub_yaml(text):
-    """Clash/mihomo 订阅 → {"proxies": [...], "proxy-providers": {...}}，尽量容错"""
-    y = _yaml_full(text)
-    if y is not None:
-        return {"proxies": y.get("proxies") or [], "proxy-providers": y.get("proxy-providers") or {}}
-    res = {"proxies": [], "proxy-providers": {}}
-    for key in ("proxies", "proxy-providers"):
-        sec = _yaml_section(text, key)
-        if not sec:
-            continue
-        v = None
-        try:
-            v = (yaml_lite(sec) or {}).get(key)
-        except Exception:
-            v = None
-        if key == "proxies" and _ALIAS_RX.search(sec):
-            # 节点引用了别名 *a：锚点常定义在 proxies 之外的顶层键里（x-common: &c …），只解析 proxies 段落时
-            # 别名解析不出来，节点缺 type / server 被整条丢掉。这时按整份文本再解析一次，节点不少于段落解析的就用它
-            try:
-                vf = (yaml_lite(text) or {}).get(key)
-            except Exception:
-                vf = None
-            if isinstance(vf, list) and len(vf) >= (len(v) if isinstance(v, list) else 0):
-                v = vf
-        if key == "proxies":
-            n_items = sum(1 for x in text_lines(sec) if re.match(r"^\\s*-\\s", x))
-            if not isinstance(v, list) or len(v) < n_items:
-                alt = _yaml_items(sec)
-                if len(alt) > len(v if isinstance(v, list) else []):
-                    v = alt
-            res[key] = v if isinstance(v, list) else []
-        else:
-            res[key] = v if isinstance(v, dict) else {}
-    return res
-
-
-def parse_sub_text(text, fetch=None, depth=0):
-    """订阅内容 → mihomo 风格节点列表。支持 Clash YAML、sing-box JSON、Base64 / 明文分享链接"""
-    t = text.strip().lstrip("\\ufeff")
-    if t.startswith("{"):
-        try:
-            j = json.loads(t)
-            if isinstance(j, dict) and isinstance(j.get("outbounds"), list):
-                # outbounds 里混了非对象元素时以前 o.get 抛 AttributeError（只捕获了 ValueError），整个订阅更新失败；tag 统一成文本
-                return [{"_sb": o, "name": str(o["tag"]), "type": o.get("type")} for o in j["outbounds"]
-                        if isinstance(o, dict) and o.get("type") not in ("selector", "urltest", "direct", "block", "dns")
-                        and o.get("tag") and o.get("server")], []
-        except ValueError:
-            pass
-    if re.search(r"(?m)^[\\"']?(proxies|proxy-providers)[\\"']?\\s*:", t):
-        y = sub_yaml(t)
-        ps = y.get("proxies") if isinstance(y.get("proxies"), list) else []
-        # 名称统一成文本：YAML 里 name: 2024 会解析成数字，后面的筛选正则 / 去重遇到数字会抛 TypeError，整个订阅更新失败
-        out = [dict(p, name=str(p["name"]).strip()) for p in ps
-               if isinstance(p, dict) and p.get("name") not in (None, "") and p.get("type") and str(p["name"]).strip()]
-        # 读不出来的条目计入「无法识别已跳过」：以前静默丢弃，节点少了也没有任何提示
-        errs = [f"第 {i} 个节点无法识别" for i, p in enumerate(ps, 1)
-                if not (isinstance(p, dict) and p.get("name") not in (None, "") and p.get("type") and str(p["name"]).strip())]
-        pv = y.get("proxy-providers") if isinstance(y.get("proxy-providers"), dict) else {}
-        # 聚合配置：mihomo 自己会去拉 proxy-providers，sing-box 不会，这里由面板逐个下载展开
-        for pname, prov in pv.items():
-            if not isinstance(prov, dict) or not prov.get("url") or depth > 1 or fetch is None:
-                continue
-            try:
-                sub, e2 = parse_sub_text(fetch(str(prov["url"])), fetch, depth + 1)
-                names = {x["name"] for x in out}
-                for x in sub:
-                    if x["name"] in names:
-                        x["name"] = f"{x['name']} [{pname}]"
-                    out.append(x)
-                errs += e2
-            except Exception as e:
-                errs.append(f"{pname}：{str(e)[:80]}")
-        if out or ps or pv:
-            return out, errs
-        return [], errs or ["订阅是 mihomo 配置，但没读到 proxies 节点"]
-    body = t
-    if "://" not in t:
-        try:
-            body = b64d(re.sub(r"\\s+", "", t))
-        except Exception:
-            body = ""
-    out, errs = [], []
-    for i, line in enumerate([x.strip() for x in text_lines(body) if re.match(r"^\\s*[A-Za-z][\\w+.\\-]*://", x)], 1):
-        try:
-            p = parse_link(line)
-            p["name"] = (p.get("name") or f"{p['type']}-{p['server']}:{p['port']}").strip()
-            out.append(p)
-        except Exception as e:
-            errs.append(f"第 {i} 条：{e}")
-    return out, errs
-
-
-def _sub_get(url, ua):
-    """下载订阅里嵌套的 proxy-providers 地址：先代理后直连"""
-    last = None
-    for use_proxy in ((True, False) if core_alive() else (False,)):
-        try:
-            dl_check(url, via_proxy=use_proxy)  # SSRF 防护：直连时校验 DNS，走代理时由代理解析（字面内网 IP 永远拦截）
-        except IOError as e:
-            last = e
-            continue
-        req = urllib.request.Request(url, headers={"User-Agent": ua})
-        try:
-            with proxy_opener(use_proxy).open(req, timeout=30) as r:
-                return read_full(r, 20 << 20).decode("utf-8", "ignore")
-        except Exception as e:
-            last = e
-    raise IOError(str(last)[:120])
-
-
-def _sub_nodes_save(s, nodes, errs, info, ua, note=""):
-    """按订阅的筛选 / 排除过滤后写入面板缓存；返回 (节点数, 消息)"""
-    flt, exc = s.get("filter") or "", s.get("exclude", DEFAULT_EXCLUDE) or ""
-    rf, re_ = rx(flt) if flt else None, rx(exc) if exc else None
-    nodes = [p for p in nodes if (not rf or rf.search(p["name"])) and not (re_ and re_.search(p["name"]))]
-    ui = {}
-    for part in info.split(";"):
-        k, _, v = part.strip().partition("=")
-        if k in ("upload", "download", "total", "expire") and v.strip().isdigit():
-            ui[k.capitalize()] = int(v)
-    write_json(sub_cache_path(s["name"]), {"name": s["name"], "updated": int(time.time()), "nodes": nodes,
-                                           "info": ui, "skipped": len(errs), "ua": ua})
-    return len(nodes), note + f"{len(nodes)} 个节点" + (f"（{len(errs)} 条无法识别已跳过）" if errs else "")
-
-
-def _mihomo_cache_fallback(s, ua):
-    """所有 UA 都没解析出节点时，用 mihomo 以前下载的 ./providers/<名>.yaml 兜底（刚从 mihomo 切到 sing-box 时用得上）。
-    只在面板还没有这个订阅的缓存、或 mihomo 的缓存比面板缓存新时才用：以前只要第一个 UA 没解析出节点就直接读它，
-    不再试下一个 UA，并照常报「N 个节点」——mihomo 缓存往往是切换内核前的旧文件，订阅明明换了节点，
-    「更新」一直显示成功、节点却一直是旧的。返回 (节点, 错误) 或 None"""
-    cache = os.path.join(CONF_DIR, "providers", safe(s["name"]) + ".yaml")
-    try:
-        mt = os.path.getmtime(cache)
-    except OSError:
-        return None
-    try:
-        if os.path.getmtime(sub_cache_path(s["name"])) >= mt:
-            return None
-    except OSError:
-        pass
-    try:
-        with open(cache, encoding="utf-8", errors="ignore") as f:
-            nodes, errs = parse_sub_text(f.read(), lambda u, _ua=ua: _sub_get(u, _ua))
-    except (OSError, ValueError):
-        return None
-    return (nodes, errs) if nodes else None
-
-
-def sb_fetch_sub(s, gh=""):
-    """下载并解析一个订阅，写入缓存；返回 (节点数, 消息)。
-    依次试 SB_UA 里的每个 UA（每个 UA 先代理后直连），第一个解析出节点的结果写入缓存；
-    全部失败时抛 IOError，面板缓存里上次的节点保持不变（不会把旧节点当成这次更新的结果报成功）"""
-    panel = s.get("panel") or {}
-    if panel.get("token"):  # 面板账号绑定的订阅：先刷新订阅地址（token 可能轮换）；登录过期时直接失败，保留旧节点
-        from .panellogin import PanelExpiredError, refresh_subscribe_url
-        try:
-            refresh_subscribe_url(s)
-        except PanelExpiredError as e:
-            raise IOError(str(e) + "（已保留上次的节点）")
-    last = ""
-    for ua in SB_UA:
-        try:
-            data = None
-            for use_proxy in ((True, False) if core_alive() else (False,)):
-                try:
-                    dl_check(s["url"], via_proxy=use_proxy)  # SSRF 防护：直连时校验 DNS，走代理时由代理解析（字面内网 IP 永远拦截）
-                except IOError as e:
-                    last = str(e)[:150]
-                    continue
-                # 每次新建 Request：走代理失败后 urllib 已把代理地址写进 Request，复用会让「直连重试」仍然连到代理
-                req = urllib.request.Request(s["url"], headers={"User-Agent": ua})
-                try:
-                    with proxy_opener(use_proxy).open(req, timeout=30) as r:
-                        data = read_full(r, 20 << 20)
-                        info = r.headers.get("subscription-userinfo") or ""
-                    break
-                except Exception as e:
-                    last = str(e)[:150]
-            if data is None:
-                continue
-            nodes, errs = parse_sub_text(data.decode("utf-8", "ignore"), lambda u, _ua=ua: _sub_get(u, _ua))
-            if not nodes:
-                last = "没有解析出节点" + ("：" + errs[0] if errs else "")
-                try:  # 留一份原文方便排查（只保留最近一次）；原文含节点密码，600 权限
-                    with _DEBUG_LOCK:
-                        dbg = os.path.join(PANEL_DIR, "sub-debug.txt")
-                        with open(dbg, "wb") as f:
-                            f.write(data[:2 << 20])
-                        os.chmod(dbg, 0o600)
-                except OSError:
-                    pass
-                continue  # 换下一个 UA 再试（机场常按 UA 返回不同格式）
-            return _sub_nodes_save(s, nodes, errs, info, ua)
-        except Exception as e:
-            last = str(e)[:150]
-    fb = _mihomo_cache_fallback(s, SB_UA[0])
-    if fb is not None:
-        return _sub_nodes_save(s, fb[0], fb[1], "", "", f"订阅这次没有解析出节点（{(last or '下载失败')[:80]}），暂用 mihomo 之前下载的缓存：")
-    raise IOError((last or "下载失败") + ("（已保留上次的节点）" if os.path.isfile(sub_cache_path(s["name"])) else ""))
-
-
-def _cached_names(name):
-    """面板缓存里某订阅的节点名列表（没有缓存时 None）：更新前后对比，节点没变时在结果里注明"""
-    try:
-        with open(sub_cache_path(name)) as f:
-            return [str(p.get("name") or "") for p in json.load(f).get("nodes") or [] if isinstance(p, dict)]
-    except (OSError, ValueError, AttributeError):
-        return None
-
-
-_SUBDL = {}  # 订阅名 → 正在下载它的线程（上一次 sb_update_subs 超时返回后线程可能还在跑）
-_SUBDL_LOCK = threading.Lock()
-
-
-def sb_update_subs(names=None, d=None):
-    """并发更新订阅：每个订阅一个线程（单个订阅仍串行走 UA/代理/直连回退），整体耗时取决于最慢的一个。
-    同一个订阅正在被另一次更新下载（定时 / 自动 / 手动 / 编辑订阅同时触发，或上次超时的线程还没结束）时
-    不再起第二个下载线程：等那一次的结果（以前两个线程同时拉同一个订阅、先后覆盖同一个缓存文件）"""
-    d = d or load()
-    gh = d.get("gh_proxy") or ""
-    subs = [s for s in d["subs"] if not names or s["name"] in names]
-    ok, bad = [], []
-    res_lock = threading.Lock()
-    t0 = int(time.time())
-
-    def one(s):
-        try:
-            before = _cached_names(s["name"])
-            n, msg = sb_fetch_sub(s, gh)
-            if before and before == _cached_names(s["name"]):
-                msg += "（节点与上次相同）"
-            with res_lock:
-                ok.append(f"{s['name']}：{msg}")
-        except Exception as e:
-            with res_lock:
-                bad.append(f"{s['name']}：{e}")
-        finally:
-            with _SUBDL_LOCK:
-                if _SUBDL.get(s["name"]) is threading.current_thread():
-                    _SUBDL.pop(s["name"], None)
-
-    ths = []
-    with _SUBDL_LOCK:
-        for s in subs:
-            t = _SUBDL.get(s["name"])
-            if t is not None and t.is_alive():
-                ths.append((s, t, True))
-                continue
-            t = threading.Thread(target=one, args=(s,))
-            _SUBDL[s["name"]] = t
-            ths.append((s, t, False))
-    for s, t, shared in ths:
-        if not shared:
-            t.start()
-    end = time.time() + SUBS_WAIT  # 整体最多等 SUBS_WAIT 秒（以前逐个 join(180)，几个订阅都卡住时要等 N×180 秒）
-    for _, t, _ in ths:
-        t.join(max(0.1, end - time.time()))
-    with res_lock:  # 超时还没结束的线程之后再写结果也不影响这里返回的快照
-        ok_out = list(ok)
-        bad_out = list(bad) + [f"{s['name']}：下载超时" for s, t, shared in ths if t.is_alive() and not shared]
-    for s, t, shared in ths:  # 等的是另一次更新的下载：按缓存是否刷新判断成败
-        if not shared:
-            continue
-        c = read_json(sub_cache_path(s["name"]), {}) or {}
-        if t.is_alive():
-            bad_out.append(f"{s['name']}：另一次更新正在下载这个订阅，还没结束")
-        elif int(c.get("updated") or 0) >= t0 - 1 and c.get("nodes"):
-            ok_out.append(f"{s['name']}：{len(c['nodes'])} 个节点（与同时进行的另一次更新合并）")
-        else:
-            bad_out.append(f"{s['name']}：同时进行的另一次更新没有成功")
-    # 只让缓存过期、保留旧名单：下次 provider_nodes 拿新名单与它比较，有变化才能推进 provider_rev()。
-    # 以前把 data 清成 None，比较时没有旧名单，rev 永远不变：sing-box 下订阅更新出新地区后，/api/state 的策略组名单
-    # （策略下拉框、按设备分流目标）一直按旧缓存返回，直到下次改设置
-    PROV["t"] = 0
-    return ok_out, bad_out
-
-
-'''
-_SRC['shunt.panellogin'] = '''"""Xboard / V2Board 面板账号登录：用面板账号拉取订阅地址。
-
-- 两套面板同一套接口，不用区分（type 字段只做展示）：
-  POST {host}/api/v1/passport/auth/login，JSON {email, password} → data.auth_data（Xboard 回 status=success、auth_data 为「Bearer xxx」；
-  V2Board 没有 status、auth_data 是 JWT）
-  GET  {host}/api/v1/user/getSubscribe，头 Authorization: {auth_data}（原样）→ data.subscribe_url（绝对地址，直接用）
-  GET  {host}/api/v1/user/info → 流量 / 到期信息（尽力而为，拿不到不影响登录）
-- 密码绝不存储、不记日志；只存 token。
-- 面板绑定的订阅更新时：先用存的 token 重新调 getSubscribe 刷新订阅地址（token 可能轮换），再拉取；
-  401 / 带 token 的 403（过期）时保留旧节点并报「面板登录已过期，请重新登录」，不清空节点。
-- 面板 host 过 dl_check 做 SSRF 防护（与订阅下载同一口径）。
-"""
-import json, urllib.request, urllib.error
-
-from .base import dl_check
-from .data import update
-from .errlog import log_err
-from .mihomo import drop_provider_cache
-
-PANEL_TYPE = "Xboard / V2Board"
-
-
-class PanelExpiredError(Exception):
-    """面板登录已过期（token 失效，需重新登录）"""
-
-
-def _api(host, path, token=None, data=None, timeout=15):
-    """调面板 API，返回解析后的 JSON。401 直接抛 PanelExpiredError；其他失败按直连/代理换路重试一次后抛 IOError"""
-    from .notify import core_alive
-    from .sysopt import proxy_opener
-    url = host.rstrip("/") + path
-    dl_check(url)  # SSRF 防护：面板地址也必须是公网地址
-    last = None
-    for use_proxy in ((True, False) if core_alive() else (False, True)):
-        # 每次新建 Request：走代理失败后 urllib 已把代理地址写进 Request，复用会让「直连重试」仍然连到代理
-        body = json.dumps(data).encode() if data is not None else None
-        headers = {"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"}
-        if token:
-            headers["Authorization"] = auth_header(token)
-        req = urllib.request.Request(url, data=body, headers=headers, method="POST" if data is not None else "GET")
-        try:
-            with proxy_opener(use_proxy).open(req, timeout=timeout) as r:
-                return json.loads(r.read().decode("utf-8", "ignore") or "{}")
-        except urllib.error.HTTPError as e:
-            msg = _err_message(e)
-            # 401 / 带 token 的 403：Xboard / V2Board 的用户接口登录失效时回 403「未登录或登陆已过期」（以前只认 401，过期当成网络错误）
-            if e.code == 401 or (token and e.code == 403):
-                raise PanelExpiredError("面板登录已过期，请重新登录")
-            if msg and e.code < 502:  # 面板明确回了错误原因（密码错误、账号被封、密码错误次数过多……）：直接报，不再换路重试
-                raise IOError(msg[:150])
-            last = e
-        except Exception as e:
-            last = e
-    raise IOError(f"请求面板失败：{last}"[:150])
-
-
-def auth_header(token):
-    """Authorization 头：Xboard 的 auth_data 已是「Bearer xxx」原样发送；V2Board 的 auth_data 是 JWT，中间件直接解密头的值，
-    不能再加 Bearer 前缀（以前一律加「Bearer 」，V2Board 每个用户接口都 403）"""
-    return str(token or "").strip()
-
-
-def _err_message(e):
-    """面板错误响应里的 message（Xboard {"status":"fail","message":…}、V2Board abort(500, …) 的 {"message":…}）"""
-    try:
-        j = json.loads(e.read().decode("utf-8", "ignore") or "{}")
-    except Exception:
-        return ""
-    m = j.get("message") if isinstance(j, dict) else ""
-    return str(m).strip() if isinstance(m, str) else ""
-
-
-def get_subscribe_url(host, token):
-    """调 getSubscribe 拿订阅地址（绝对地址，直接用，不要自己拼）"""
-    j = _api(host, "/api/v1/user/getSubscribe", token=token)
-    url = ((j.get("data") or {}).get("subscribe_url") or "").strip()
-    if not url.startswith("http"):
-        raise ValueError("面板没有返回有效的订阅地址")
-    return url
-
-
-def get_user_info(host, token):
-    """流量 / 到期信息（尽力而为）：返回 {} 也不影响登录"""
-    try:
-        d = _api(host, "/api/v1/user/info", token=token).get("data") or {}
-    except Exception:
-        return {}
-    return {k: d[k] for k in ("transfer_enable", "u", "d", "expired_at", "plan_id", "money") if k in d}
-
-
-def panel_login(host, email, password):
-    """登录面板账号。返回 (订阅地址, 面板信息 dict)。密码只用来登录，不存储、不记日志"""
-    host = (host or "").strip().rstrip("/")
-    if not host.startswith(("http://", "https://")):
-        raise ValueError("面板地址应以 http:// 或 https:// 开头")
-    if not email or not password:
-        raise ValueError("请填写邮箱和密码")
-    j = _api(host, "/api/v1/passport/auth/login", data={"email": email, "password": password})
-    # Xboard 回 {"status":"success","data":{…}}；V2Board 只回 {"data":{…}}，没有 status（以前要求 status=success，V2Board 一律「登录失败」）
-    data = j.get("data") if isinstance(j, dict) else None
-    if str(j.get("status") or "success") != "success" or not isinstance(data, dict):
-        raise ValueError(str(j.get("message") or "登录失败")[:120])
-    token = str(data.get("auth_data") or "").strip()
-    if not token:
-        raise ValueError("登录成功但没有返回 token")
-    url = get_subscribe_url(host, token)
-    return url, {"host": host, "token": token, "type": PANEL_TYPE, "info": get_user_info(host, token)}
-
-
-def refresh_subscribe_url(s):
-    """刷新面板绑定订阅的地址：token 可能轮换，先用存的 token 重新调 getSubscribe。
-    返回 True（地址变了）/ False（没变）。登录过期抛 PanelExpiredError；其他网络错误只记日志、沿用旧地址"""
-    panel = s.get("panel") or {}
-    token, host = panel.get("token"), panel.get("host")
-    if not token or not host:
-        return False
-    try:
-        url = get_subscribe_url(host, token)
-    except PanelExpiredError:
-        raise
-    except Exception as e:
-        log_err("面板订阅刷新", e)
-        return False
-    if url and url != s.get("url"):
-        name = s["name"]
-
-        def fn(d):
-            for x in d["subs"]:
-                if x["name"] == name:
-                    x["url"] = url
-        update(fn)
-        drop_provider_cache(name)  # mihomo 缓存按旧链接存着，换地址后不能再用
-        s["url"] = url
-        return True
-    return False
-'''
-_SRC['shunt.sb_nodes'] = '''"""节点：mihomo 字段 → sing-box outbound"""
-import re
-def _sb_tls(p, sni_key="servername", force=False):
-    if not (p.get("tls") or force):
-        return None
-    t = {"enabled": True}
-    sni = p.get(sni_key) or p.get("sni") or p.get("servername")
-    if sni:
-        t["server_name"] = str(sni)
-    if p.get("skip-cert-verify"):
-        t["insecure"] = True
-    if p.get("alpn"):
-        t["alpn"] = [str(a) for a in (p["alpn"] if isinstance(p["alpn"], list) else str(p["alpn"]).split(","))]
-    if p.get("disable-sni"):
-        t["disable_sni"] = True
-    fp = p.get("client-fingerprint")
-    ro = p.get("reality-opts")
-    if ro:
-        t["reality"] = {"enabled": True, "public_key": str(ro.get("public-key") or ""), "short_id": str(ro.get("short-id") or "")}
-        fp = fp or "chrome"
-    if fp and fp not in ("none",):
-        t["utls"] = {"enabled": True, "fingerprint": "chrome" if fp == "random" else str(fp)}
-    return t
-
-
-def _sb_transport(p):
-    net = (p.get("network") or "tcp").lower()
-    if net == "ws":
-        o = p.get("ws-opts") or {}
-        path = str(o.get("path") or "/")
-        hdr = {k: (v[0] if isinstance(v, list) else str(v)) for k, v in (o.get("headers") or {}).items()}
-        if o.get("v2ray-http-upgrade"):
-            t = {"type": "httpupgrade", "path": path}
-            if hdr.get("Host"):
-                t["host"] = hdr.pop("Host")
-            if hdr:
-                t["headers"] = hdr
-            return t
-        t = {"type": "ws", "path": path}
-        m = re.search(r"[?&]ed=(\\d+)", path)
-        if m:
-            t["path"] = re.sub(r"[?&]ed=\\d+", "", path) or "/"
-            t["max_early_data"], t["early_data_header_name"] = int(m.group(1)), "Sec-WebSocket-Protocol"
-        elif o.get("max-early-data"):
-            t["max_early_data"] = int(o["max-early-data"])
-            t["early_data_header_name"] = o.get("early-data-header-name") or "Sec-WebSocket-Protocol"
-        if hdr:
-            t["headers"] = hdr
-        return t
-    if net == "grpc":
-        return {"type": "grpc", "service_name": str((p.get("grpc-opts") or {}).get("grpc-service-name") or "")}
-    if net == "h2":
-        o = p.get("h2-opts") or {}
-        t = {"type": "http", "path": str(o.get("path") or "/")}
-        if o.get("host"):
-            t["host"] = [str(h) for h in (o["host"] if isinstance(o["host"], list) else [o["host"]])]
-        return t
-    if net == "http":
-        o = p.get("http-opts") or {}
-        path = o.get("path") or ["/"]
-        t = {"type": "http", "path": str(path[0] if isinstance(path, list) else path), "method": str(o.get("method") or "GET")}
-        hosts = (o.get("headers") or {}).get("Host")
-        if hosts:
-            t["host"] = [str(h) for h in (hosts if isinstance(hosts, list) else [hosts])]
-        return t
-    if net in ("tcp", ""):
-        return None
-    raise ValueError(f"sing-box 不支持传输方式 {net}")
-
-
-def _mbps(v):
-    m = re.match(r"\\s*(\\d+)", str(v or ""))
-    return int(m.group(1)) if m else 0
-
-
-def _sb_ports(v):
-    """端口跳跃范围 → sing-box server_ports：「20000-30000」「20000:30000」「443,8443」「[20000-30000, 443]」都转成 ["20000:30000", …]，
-    单个端口写成 "443:443"。以前已是「a:b」写法的会被拼成 "a:b:a:b"，sing-box 启动报错"""
-    items = v if isinstance(v, (list, tuple)) else str(v).replace("/", ",").split(",")
-    out = []
-    for x in items:
-        m = re.fullmatch(r"(\\d+)\\s*(?:[-:]\\s*(\\d+))?", str(x).strip())
-        if not m:
-            continue
-        a, b = int(m.group(1)), int(m.group(2) or m.group(1))
-        if 0 < min(a, b) and max(a, b) <= 65535:
-            out.append(f"{min(a, b)}:{max(a, b)}")
-    return out
-
-
-def _uuid_ok(v):
-    """sing-box 的 tuic 出站按标准 UUID 严格解析（vmess / vless 会把任意文本映射成 UUID，tuic 不会）"""
-    import uuid
-    try:
-        uuid.UUID(str(v or ""))
-        return True
-    except ValueError:
-        return False
-
-
-def sb_outbound(p, tag):
-    """返回 sing-box outbound；不支持的协议抛 ValueError"""
-    if p.get("_sb"):
-        o = dict(p["_sb"])
-        o["tag"] = tag
-        return o
-    t = str(p.get("type") or "").lower()
-    o = {"tag": tag, "server": str(p.get("server") or ""), "server_port": int(p.get("port") or 0)}
-    if not o["server"] or not o["server_port"]:
-        raise ValueError("缺少服务器或端口")
-    if t == "wireguard":  # sing-box 1.11 起 WireGuard 是 endpoint（build_singbox 把它挪到 endpoints），可像出站一样被策略组引用
-        addr = [a for a in (str(p.get("ip") or "").split("/")[0], str(p.get("ipv6") or "").split("/")[0]) if a]
-        if not addr or not p.get("private-key") or not p.get("public-key"):
-            raise ValueError("WireGuard 缺少本机地址或密钥")
-        peer = {"address": o["server"], "port": o["server_port"], "public_key": str(p["public-key"]),
-                "allowed_ips": ["0.0.0.0/0", "::/0"], "persistent_keepalive_interval": 30}
-        if p.get("pre-shared-key"):
-            peer["pre_shared_key"] = str(p["pre-shared-key"])
-        r = p.get("reserved")
-        if isinstance(r, list) and len(r) == 3:
-            peer["reserved"] = [int(x) & 255 for x in r]
-        return {"type": "wireguard", "tag": tag, "mtu": int(p.get("mtu") or 1280), "private_key": str(p["private-key"]),
-                "address": [a + ("/128" if ":" in a else "/32") for a in addr], "peers": [peer]}
-    if t == "ss":
-        o.update(type="shadowsocks", method=str(p.get("cipher") or ""), password=str(p.get("password") or ""))
-        pl, po = p.get("plugin"), p.get("plugin-opts") or {}
-        if pl == "obfs":
-            o["plugin"], o["plugin_opts"] = "obfs-local", f"obfs={po.get('mode', 'http')};obfs-host={po.get('host', 'bing.com')}"
-        elif pl == "v2ray-plugin":
-            opts = [f"mode={po.get('mode', 'websocket')}"] + ([f"host={po['host']}"] if po.get("host") else []) + \\
-                   ([f"path={po['path']}"] if po.get("path") else []) + (["tls"] if po.get("tls") else [])
-            o["plugin"], o["plugin_opts"] = "v2ray-plugin", ";".join(opts)
-        elif pl:
-            raise ValueError(f"sing-box 不支持 ss 插件 {pl}")
-        if p.get("udp-over-tcp"):
-            o["udp_over_tcp"] = True
-    elif t == "vmess":
-        o.update(type="vmess", uuid=str(p.get("uuid") or ""), security=str(p.get("cipher") or "auto"), alter_id=int(p.get("alterId") or 0))
-    elif t == "vless":
-        o.update(type="vless", uuid=str(p.get("uuid") or ""), packet_encoding="xudp")
-        if p.get("flow"):
-            o["flow"] = str(p["flow"])
-    elif t == "trojan":
-        o.update(type="trojan", password=str(p.get("password") or ""))
-        o["tls"] = _sb_tls(p, "sni", force=True)
-    elif t == "hysteria2":
-        o.update(type="hysteria2", password=str(p.get("password") or ""))
-        if p.get("ports"):
-            o["server_ports"] = _sb_ports(p["ports"])
-        if p.get("obfs"):
-            o["obfs"] = {"type": str(p["obfs"]), "password": str(p.get("obfs-password") or "")}
-        hi = _mbps(p.get("hop-interval") or p.get("hop_interval") or p.get("hopInterval"))  # 端口跳跃间隔（秒），mihomo 写 hop-interval: 30
-        if o.get("server_ports") and hi:
-            o["hop_interval"] = f"{hi}s"
-        for k, sk in (("up", "up_mbps"), ("down", "down_mbps")):
-            if _mbps(p.get(k)):
-                o[sk] = _mbps(p.get(k))
-        o["tls"] = _sb_tls(p, "sni", force=True)
-    elif t == "tuic":
-        if not _uuid_ok(p.get("uuid")):  # TUIC v4（只有 token）或 uuid 不合法：sing-box check 直接 FATAL，整份配置都用不了
-            raise ValueError("sing-box 只支持 TUIC v5（需要合法的 uuid），TUIC v4 / token 节点不支持")
-        o.update(type="tuic", uuid=str(p.get("uuid") or ""), password=str(p.get("password") or ""),
-                 congestion_control=str(p.get("congestion-controller") or "bbr"),
-                 udp_relay_mode=str(p.get("udp-relay-mode") or "native"))
-        if p.get("reduce-rtt"):
-            o["zero_rtt_handshake"] = True
-        o["tls"] = _sb_tls(dict(p, alpn=p.get("alpn") or ["h3"]), "sni", force=True)
-    elif t == "hysteria":
-        o.update(type="hysteria", up_mbps=_mbps(p.get("up")) or 10, down_mbps=_mbps(p.get("down")) or 50)
-        if p.get("auth-str") or p.get("auth_str"):
-            o["auth_str"] = str(p.get("auth-str") or p.get("auth_str"))
-        if p.get("obfs"):
-            o["obfs"] = str(p["obfs"])
-        o["tls"] = _sb_tls(p, "sni", force=True)
-    elif t == "anytls":
-        o.update(type="anytls", password=str(p.get("password") or ""))
-        o["tls"] = _sb_tls(p, "sni", force=True)
-    elif t in ("http", "socks5"):
-        o["type"] = "http" if t == "http" else "socks"
-        if t == "socks5":
-            o["version"] = "5"
-            if p.get("tls"):  # sing-box 的 socks 出站没有 tls 字段：以前照样写进去，整份配置校验失败（unknown field）
-                raise ValueError("sing-box 的 SOCKS5 出站不支持 TLS")
-        if p.get("username"):
-            o["username"], o["password"] = str(p["username"]), str(p.get("password") or "")
-    elif t == "ssh":
-        o.update(type="ssh", user=str(p.get("username") or "root"))
-        if p.get("password"):
-            o["password"] = str(p["password"])
-        if p.get("private-key"):
-            o["private_key"] = str(p["private-key"])
-    else:
-        raise ValueError(f"sing-box 不支持 {t or '未知'} 协议")
-    if t in ("vmess", "vless", "http"):
-        tls = _sb_tls(p, "servername")
-        if tls:
-            o["tls"] = tls
-    if t in ("vmess", "vless", "trojan"):
-        tr = _sb_transport(p)
-        if tr:
-            o["transport"] = tr
-    if o.get("tls") is None:
-        o.pop("tls", None)
-    elif t in ("hysteria2", "tuic", "hysteria"):
-        # QUIC 协议不能用 uTLS：sing-box 每次连接都报 unsupported usage for uTLS（延迟测试显示超时）。
-        # 机场的 Clash 订阅常给所有节点都带 client-fingerprint，mihomo 对 hy2 / tuic 直接忽略，sing-box 这里也去掉
-        o["tls"].pop("utls", None)
-    if p.get("udp") is False and t in ("ss",):
-        o["network"] = "tcp"
-    if p.get("dialer-proxy") and p["dialer-proxy"] != "DIRECT":  # 链式代理（SOCKS5 落地的前置节点）
-        o["detour"] = str(p["dialer-proxy"])
-    return o
-'''
-_SRC['shunt.sb_rules'] = '''"""规则：mihomo 规则字符串 → sing-box 路由规则"""
-import ipaddress
-import re
-
-from .ruleutil import RULE_FLAGS, _rs_tag, _wildcard_regex, idna_domain, split_rule
-from .sb_common import SB_GEO
-
-# 值里可能带逗号的规则类型：mihomo 把类型与策略之间的所有项拼回去当值（如 DOMAIN-REGEX,^a{1,3}\\.com$）
-_REGEX_TYPES = {"DOMAIN-REGEX", "PROCESS-NAME-REGEX", "PROCESS-PATH-REGEX", "URL-REGEX"}
-
-
-def geo_srs_entry(kind, name):
-    """GEOIP/GEOSITE → (tag, 规则集条目)。SBRules.use_geo 与 sb_geo_rule_sets 共用，避免两处硬编码同一 URL 格式。"""
-    tag = _rs_tag(kind, name)
-    return tag, {"kind": "geo", "url": f"{SB_GEO}/{kind}/{name.lower()}.srs", "path": f"{kind}-{name.lower()}.srs"}
-
-
-def _split_top(s):
-    """「(A,b),(C,d)」按最外层逗号拆分"""
-    out, depth, cur = [], 0, ""
-    for ch in s:
-        if ch == "(":
-            depth += 1
-        elif ch == ")":
-            depth -= 1
-        if ch == "," and depth == 0:
-            out.append(cur)
-            cur = ""
-        else:
-            cur += ch
-    if cur:
-        out.append(cur)
-    return out
-
-
-def _cidr(val):
-    """单个 IP（规则集文件里常见、没经过 norm_rule）补成 /32、/128；「[2001:db8::1]」去掉方括号"""
-    v = val.strip()
-    if "/" in v:
-        return v
-    try:
-        ip = ipaddress.ip_address(v.strip("[]"))
-        return f"{ip}/{32 if ip.version == 4 else 128}"
-    except ValueError:
-        return v
-
-
-class SBRules:
-    """收集翻译过程中用到的规则集、入站，以及无法翻译的条目"""
-
-    def __init__(self, cfg, inbounds, alias, rule_sets):
-        self.cfg, self.inbounds, self.alias, self.rule_sets = cfg, inbounds, alias, rule_sets
-        self.warn = []
-        # 匹配目标 IP 的规则集（ipcidr / classical）：与 mihomo 一致，引用它们且没写 no-resolve / src 时先解析域名再匹配。
-        # build_singbox 会按已转换好的 classical 文件里有没有 IP 条目再收窄
-        self.ip_sets = {k for k, v in ((cfg or {}).get("rule-providers") or {}).items()
-                        if isinstance(v, dict) and v.get("behavior") in ("ipcidr", "classical")}
-
-    def use_geo(self, kind, name):
-        tag, entry = geo_srs_entry(kind, name)
-        if tag not in self.rule_sets:
-            self.rule_sets[tag] = entry
-        return tag
-
-    def cond(self, typ, val, src=False):
-        """单个匹配条件 → sing-box 规则字段（dict）；不支持时返回 None。
-        src：规则带「,src」参数（mihomo 按来源地址匹配 IP-CIDR / GEOIP / RULE-SET），以前被忽略、当成目标地址匹配"""
-        typ, val = typ.strip().upper(), val.strip()
-        if typ in ("DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-WILDCARD"):  # 规则集文件里的中文域名同样转成 punycode
-            val = idna_domain(val)
-        if typ == "DOMAIN":
-            return {"domain": [val.lower()]}
-        if typ == "DOMAIN-SUFFIX":  # 规则集文件里的值没经过 norm_rule：「+.a.com」「*.a.com」同样去掉前缀，否则按字面永远不命中
-            return {"domain_suffix": [re.sub(r"^(?:\\+\\.|\\*\\.|\\.)+", "", val.lower())]}
-        if typ == "DOMAIN-KEYWORD":
-            return {"domain_keyword": [val.lower()]}
-        if typ == "DOMAIN-REGEX":
-            return {"domain_regex": [val]}
-        if typ == "DOMAIN-WILDCARD":  # 「*」可跨多级（与 mihomo 一致），不能用 _mh_domain（那是域名集合里「*」只算一级的写法）
-            v = val.lower()
-            return {"domain_regex": [_wildcard_regex(v)]} if ("*" in v or "?" in v) else {"domain": [v]}
-        if typ in ("IP-CIDR", "IP-CIDR6"):
-            return {"source_ip_cidr" if src else "ip_cidr": [_cidr(val)]}
-        if typ in ("SRC-IP-CIDR",):
-            return {"source_ip_cidr": [_cidr(val)]}
-        if typ in ("DST-PORT", "SRC-PORT", "IN-PORT"):
-            key = {"DST-PORT": "port", "SRC-PORT": "source_port", "IN-PORT": "port"}[typ]
-            ports, ranges = [], []
-            for x in val.replace("/", ",").split(","):
-                x = x.strip()
-                if re.fullmatch(r"\\d+", x):
-                    ports.append(int(x))
-                elif re.fullmatch(r"\\d+-\\d+", x):
-                    ranges.append(x.replace("-", ":"))
-            c = {}
-            if ports:
-                c[key] = ports
-            if ranges:
-                c[key + "_range"] = ranges
-            if typ == "IN-PORT":
-                return None
-            return c or None
-        if typ == "NETWORK":
-            return {"network": [val.lower()]}
-        if typ == "GEOSITE":
-            return {"rule_set": [self.use_geo("geosite", val)]}
-        if typ == "GEOIP":
-            if val.lower() in ("private", "lan"):
-                return {"source_ip_is_private" if src else "ip_is_private": True}
-            r = {"rule_set": [self.use_geo("geoip", val)]}
-            return dict(r, rule_set_ip_cidr_match_source=True) if src else r
-        if typ == "RULE-SET":
-            if val not in self.rule_sets:
-                return None
-            # v9.2.9：classical 规则集里的 GEOSITE 分类（sing-box 规则集文件里放不下）在这里一并引用，规则内多个 rule_set 是「或」
-            tags = [val] + [self.use_geo("geosite", g) for g in self.rule_sets[val].get("geo") or ()]
-            return {"rule_set": tags, "rule_set_ip_cidr_match_source": True} if src else {"rule_set": tags}
-        if typ == "IN-TYPE":
-            want = {"TPROXY": "tproxy-in", "TUN": "tun-in", "MIXED": "mixed-in", "HTTP": "mixed-in", "SOCKS5": "mixed-in"}
-            tags = sorted({want[x] for x in val.upper().split("/") if want.get(x) in self.inbounds})
-            return {"inbound": tags} if tags else False
-        if typ == "PROCESS-NAME-WILDCARD":  # v9.2.9：sing-box 没有进程名通配，按路径最后一段转成正则（* 任意串、? 单个字符，不跨目录）
-            return {"process_path_regex": ["(?:^|[/\\\\\\\\])" + "".join(
-                "[^/\\\\\\\\]*" if c == "*" else "[^/\\\\\\\\]" if c == "?" else re.escape(c) for c in val) + "$"]}
-        if typ in ("PROCESS-NAME", "PROCESS-PATH"):
-            return {"process_name" if typ == "PROCESS-NAME" else "process_path": [val]}
-        if typ == "PROCESS-PATH-REGEX":
-            return {"process_path_regex": [val]}
-        return None
-
-    def logical(self, typ, inner):
-        """AND / OR / NOT → 规则 dict / None（不支持）/ False（永不命中）/ True（永远命中）。
-        以前任何一个子条件「永不命中」（如 TProxy 模式下的 IN-TYPE,TUN）就把整条规则当成永不命中：
-        OR 里的其余条件、NOT 取反后本该永远成立的条件都被一起丢掉"""
-        subs = []
-        for part in _split_top(inner):
-            part = part.strip()
-            if part.startswith("(") and part.endswith(")"):
-                part = part[1:-1]
-            r = self.match(part)
-            if r is None:
-                return None
-            subs.append(r)
-        if not subs:
-            return None
-        if typ == "NOT":
-            if len(subs) == 1 and isinstance(subs[0], bool):
-                return not subs[0]
-            if any(x is False for x in subs):  # NOT(A 且 永不命中) = 永远命中
-                return True
-            subs = [x for x in subs if x is not True]
-            if not subs:
-                return False
-            r = dict(subs[0]) if len(subs) == 1 else {"type": "logical", "mode": "and", "rules": subs}
-            r["invert"] = not r.get("invert", False)
-            return r
-        if typ == "AND":
-            if any(x is False for x in subs):
-                return False
-            subs = [x for x in subs if x is not True]
-            if not subs:
-                return True
-        else:  # OR
-            if any(x is True for x in subs):
-                return True
-            subs = [x for x in subs if x is not False]
-            if not subs:
-                return False
-        if len(subs) == 1:
-            return subs[0]
-        return {"type": "logical", "mode": typ.lower(), "rules": subs}
-
-    def match(self, body, flags=()):
-        """不含策略的匹配部分 → 规则 dict / None（不支持）/ False（永不命中）。
-        flags：规则末尾的参数（no-resolve / src）；逻辑规则的子规则自带的参数（如 (IP-CIDR,a/24,src)）在这里拆出"""
-        m = re.match(r"^(AND|OR|NOT)\\s*,\\s*\\((.*)\\)$", body.strip(), re.I)
-        if m:
-            return self.logical(m.group(1).upper(), m.group(2))
-        typ, _, val = body.partition(",")
-        if not val:
-            return None
-        items = val.split(",")
-        k = len(items)
-        while k > 1 and items[k - 1].strip().lower() in RULE_FLAGS:
-            k -= 1
-        flags = {x.strip().lower() for x in items[k:]} | {x.strip().lower() for x in flags}
-        # DOMAIN-REGEX 等正则的值本身可能带逗号（^a{1,3}\\.com$）：以前只取第一项，被截成「^a{1」永远不命中
-        v = ",".join(items[:k]) if typ.strip().upper() in _REGEX_TYPES else items[0]
-        return self.cond(typ, v, src="src" in flags)
-
-    def action(self, pol):
-        pol = self.alias.get(pol.strip(), pol.strip())
-        if pol in ("REJECT",):
-            # no_drop（v9.2.14）：sing-box 默认 30 秒内同一规则拒绝超过 50 次就临时改成静默丢弃，TProxy / TUN 下客户端收不到任何回应，
-            # 要等到超时（App 上报 / 资源域名被广告规则拒绝时刷视频卡一下）。mihomo 的 REJECT 一直是立即拒绝，保持一致
-            return {"action": "reject", "no_drop": True}
-        if pol == "REJECT-DROP":
-            return {"action": "reject", "method": "drop"}
-        if pol in ("DIRECT", "COMPATIBLE"):
-            return {"action": "route", "outbound": "DIRECT"}
-        if pol == "PASS":
-            return None
-        return {"action": "route", "outbound": pol}
-
-    def rule(self, line):
-        """完整规则「类型,值,策略[,no-resolve][,src]」→ (规则 dict 或 None, 是否需要先解析域名)"""
-        body, pol, flags = split_rule(line)
-        flags = [x.lower() for x in flags]
-        typ = body.split(",")[0].strip().upper()
-        if typ == "MATCH":
-            return None, False
-        act = self.action(pol)
-        r = self.match(body, flags)
-        if act is None or r is False:
-            return None, False
-        if r is None:
-            self.warn.append(f"规则「{line[:80]}」sing-box 不支持，已跳过")
-            return None, False
-        if r is True:  # 逻辑规则化简后永远命中：sing-box 规则至少要一个条件，用「TCP 或 UDP」表示全部流量
-            r = {"network": ["tcp", "udp"]}
-        r = dict(r, **act)
-        if typ in ("AND", "OR", "NOT"):
-            needs = _logical_needs_resolve(body, self.ip_sets)
-        elif "no-resolve" in flags or "src" in flags or r.get("ip_is_private"):  # 按来源匹配不需要解析目标域名
-            needs = False
-        elif typ == "RULE-SET":  # 以前 RULE-SET 一律不解析：ipcidr / classical 规则集里的 IP 条目对域名连接永远不命中
-            needs = body.split(",", 1)[1].strip() in self.ip_sets
-        else:
-            needs = typ in ("GEOIP", "IP-CIDR", "IP-CIDR6")
-        return r, needs
-
-
-def _logical_needs_resolve(body, ip_sets=()):
-    """逻辑规则里有不带 no-resolve / src 的 IP 类子条件（含 ipcidr / classical 规则集）时，mihomo 同样会先解析域名再匹配。
-    以前只看行首类型：AND,((NETWORK,UDP),(IP-CIDR,1.2.3.0/24)) 在 sing-box 下域名连接永远不解析，规则对域名访问不生效"""
-    for m in re.finditer(r"\\(\\s*(GEOIP|IP-CIDR6?|RULE-SET)\\s*,([^()]*)\\)", body, re.I):
-        typ = m.group(1).upper()
-        args = [x.strip().lower() for x in m.group(2).split(",")]
-        if "no-resolve" in args[1:] or "src" in args[1:] or (typ == "GEOIP" and args[0] in ("private", "lan")):
-            continue
-        if typ == "RULE-SET" and m.group(2).split(",")[0].strip() not in ip_sets:
-            continue
-        return True
-    return False
-'''
-_SRC['shunt.sb_dns'] = '''"""DNS"""
-import ipaddress
-import re
-from urllib.parse import urlsplit
-
-from .base import CN_DNS, DNS_DEFAULT, G_SEL, LAN_DNS_SUFFIX, LAN_PTR_ZONES
-from .mihomo import ECS_SPARE, NO_ECS_DNS, dns_cfg, fix_dns_policy, is_ip_addr, lan_dns, policy_parts
-from .ruleutil import AB_RULE_ONLY, _mh_domain, adblock_scopes, dns_policy_of
-def _sb_dns_server(addr, tag, boot, warn, via=None):
-    """mihomo DNS 地址（含 #策略组）→ sing-box DNS server。
-    via：没写 #策略组 时经哪个出站发出（respect-rules 开启时的代理 DNS）；不传就是直连"""
-    addr = addr.strip()
-    pol = dns_policy_of(addr)
-    base = addr.split("#", 1)[0]
-    s = {"tag": tag}
-    if base.startswith("system"):
-        s["type"] = "local"
-    elif base.startswith("dhcp://"):
-        s["type"] = "dhcp"
-        ifc = base[7:]
-        if ifc and ifc != "system":
-            s["interface"] = ifc
-    else:
-        m = re.match(r"^(https|tls|quic|h3|udp|tcp)://(.+)$", base)
-        scheme, rest = (m.group(1), m.group(2)) if m else ("udp", base)
-        s["type"] = scheme
-        if is_ip_addr(rest.strip("[]")):
-            # 以前裸 IPv6（如 2001:4860:4860::8888，校验允许）交给 urlsplit 取端口会抛 ValueError，整份配置生成失败（500）；
-            # 现在整体是 IP 就直接用（不带端口）
-            u, host = urlsplit("x://"), rest.strip("[]")
-        else:
-            u = urlsplit("x://" + rest)
-            host = u.hostname or rest
-        s["server"] = host
-        if u.port:
-            s["server_port"] = u.port
-        if scheme in ("https", "h3") and u.path and u.path != "/dns-query":
-            s["path"] = u.path
-        if not is_ip_addr(host) and boot:
-            s["domain_resolver"] = boot
-    if pol in ("DIRECT", "COMPATIBLE", "PASS"):
-        # 「#DIRECT」：sing-box 的 DIRECT 是空的 direct 出站，detour 指向它启动即报错
-        # （detour to an empty direct outbound makes no sense），不写 detour 就是直连
-        pass
-    elif pol in ("REJECT", "REJECT-DROP"):  # sing-box 没有 REJECT 出站，detour 指向不存在的出站整份配置加载失败
-        warn.append(f"DNS「{addr}」指定的策略 {pol} sing-box 不支持，已按直连处理")
-    elif pol:
-        s["detour"] = pol
-    elif via:
-        s["detour"] = via
-    return s
-
-
-def _domestic(addr):
-    """国内 / 本机 / 内网 DNS：respect-rules 下 mihomo 按规则也是直连发出"""
-    base = addr.split("#", 1)[0]
-    if CN_DNS.search(base) or base.startswith(("system", "dhcp://", "rcode://")):
-        return True
-    try:
-        host = urlsplit("x://" + re.sub(r"^[a-z0-9]+://", "", base)).hostname or ""
-    except ValueError:  # 「[::1」这类写错的地址 urlsplit 会抛异常，以前整份配置生成 500
-        host = ""
-    try:  # 裸 IPv6（如 fe80::1，不带方括号）urlsplit 取不出主机，先整体按 IP 解析
-        ip = ipaddress.ip_address(base.strip().strip("[]"))
-    except ValueError:
-        try:
-            ip = ipaddress.ip_address(host)
-        except ValueError:
-            return False
-    # 以前用 ip.is_private：100.64.0.0/10（CGNAT，如 Tailscale MagicDNS 100.100.100.100）不算内网，
-    # respect-rules 下被改成经节点发出，节点那头根本到不了 → 这些域名全部解析失败。现在按明确的内网段判断（与 Go 一致）
-    return any(ip in n for n in _LOCAL_NETS)
-
-
-_LOCAL_NETS = [ipaddress.ip_network(c) for c in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "127.0.0.0/8",
-                                                 "169.254.0.0/16", "::1/128", "fc00::/7", "fe80::/10")]
-
-
-def sb_dns(d, cfg, policies, rs, alias, v6, race=False):
-    """race：内核支持 1.14 的 evaluate / race 时为 True（见 sb_config.sb_dns_race_ok），直连 DNS 首选 + 备用并发查询"""
-    dc = dns_cfg(d)
-    warn = rs.warn
-    fixd = lambda x: (x.split("#", 1)[0] + "#" + alias[dns_policy_of(x)]) if dns_policy_of(x) in alias else x
-    fx = lambda xs: [fix_dns_policy(fixd(x), policies) for x in xs]
-    servers, tags = [], {}
-
-    # respect-rules：mihomo 的 nameserver / nameserver-policy 查询连接遵循分流规则（国外 DNS 经节点发出）。
-    # sing-box 以前不读这个开关：没写 #策略组 的代理 DNS 直接从 WAN 明文发出（泄露 / 被干扰），防泄露检测却显示正常。
-    # 现在这类服务器经节点选择发出（国内 / 内网 DNS 照旧直连，与 mihomo 按规则的结果一致）
-    via = G_SEL if dc["respect_rules"] and G_SEL in policies else None
-
-    def server(addr, boot="dns-boot", routed=False):
-        if addr.startswith("rcode://"):
-            return addr
-        det = via if routed and not _domestic(addr) else None
-        key = (addr, det)  # 同一地址作节点域名解析（直连）和代理 DNS（经节点）时分成两个服务器，避免节点域名解析绕回节点
-        if key in tags:
-            return tags[key]
-        tag = f"dns-{len(tags) + 1}"
-        servers.append(_sb_dns_server(addr, tag, boot, warn, det))
-        tags[key] = tag
-        return tag
-
-    boot_list = list(dc["default"] or DNS_DEFAULT["default"])
-    servers.append(_sb_dns_server(boot_list[0], "dns-boot", None, warn))
-    direct = fx(dc["direct"] or DNS_DEFAULT["direct"])
-    proxy = fx(dc["proxy"])
-    t_direct = server(direct[0])
-    t_proxy = server(proxy[0], routed=True) if proxy else None
-    t_node = server(dc["pserver"][0].split("#", 1)[0]) if dc["pserver"] else server(direct[0].split("#", 1)[0])
-    final = t_proxy or t_direct
-    rules = []
-    fake = dc["mode"] == "fake-ip"
-    if fake:  # 局域网后缀始终不走 Fake-IP（找不到主路由时也至少拿真实解析结果）
-        dc = dict(dc, fake_filter=dc["fake_filter"] + [x for x in LAN_DNS_SUFFIX if x not in dc["fake_filter"]])
-    fc = _fake_filter_cond(dc, rs) if fake else None
-
-    def add_route(c, tgt):
-        """按域名指定上游的 DNS 规则（广告白名单 / 自定义 DNS 策略）。fake-ip 模式下 mihomo 的 nameserver-policy 只决定
-        用哪个上游，A / AAAA 照样返回 fake-ip（只有 fake-ip-filter 和 hosts 拿真实 IP）。以前这些规则排在 fakeip 规则之前，
-        sing-box 直接返回真实 IP：不能嗅探的连接丢了域名、域名规则失效，白名单里的国外域名还拿到国内 DNS（可能被污染）的结果"""
-        if not fake or tgt.get("action") != "route":
-            rules.append(dict(c, **tgt))
-            return
-        if fc:  # 同时在 Fake-IP 过滤名单里的：照旧用指定的上游解析真实 IP
-            rules.append({"type": "logical", "mode": "and", "rules": [c, fc], **tgt})
-        rules.append(dict(c, query_type=["A", "AAAA"], action="route", server="dns-fake", rewrite_ttl=1))
-        rules.append(dict(c, **tgt))  # 其余查询类型（HTTPS / TXT / MX 等）走指定的上游
-
-    ab = d.get("adblock") or {}
-    # 按类型认广告拦截规则集：以前按名字前缀「ad-」认，用户自己的规则集叫 ad-xxx（哪怕目标是直连）也会被 DNS 层拦成 NXDOMAIN
-    ab_sets = [k for k, v in rs.rule_sets.items() if k.startswith("ad-") and v.get("kind") == "adblock"]
-    if ab.get("enabled") and ab.get("dns") and ab_sets:
-        # 与 mihomo 一致：限定国内直连 / 国外代理的列表只在路由层拦。以前 sing-box 在 DNS 层把它们一律拦成 NXDOMAIN，
-        # 「只拦国内直连」的列表连走代理的国外域名也拦了（反之亦然），切换内核后拦截范围不同
-        scoped = adblock_scopes(d)
-        bl = [k for k in ab_sets if k not in AB_RULE_ONLY and k not in scoped]
-        if bl and "ad-allow" in ab_sets:
-            # 白名单只是「不拦」：命中拦截列表且不在白名单才返回 NXDOMAIN，放行的域名继续按下面的分流规则选上游。
-            # 以前白名单一律走直连 DNS，国外域名在 redir-host 下拿到国内 DNS 可能被污染的结果
-            rules.append({"type": "logical", "mode": "and", "rules": [{"rule_set": bl}, {"rule_set": ["ad-allow"], "invert": True}],
-                          "action": "predefined", "rcode": "NXDOMAIN"})
-        elif bl:
-            rules.append({"rule_set": bl, "action": "predefined", "rcode": "NXDOMAIN"})
-
-    def policy_cond(match):
-        kind, names = policy_parts(match)
-        if kind == "geosite":
-            return {"rule_set": [rs.use_geo("geosite", n) for n in names]}
-        if kind == "rule-set":
-            have = [n for n in names if n in rs.rule_sets]
-            # v9.2.9：classical 规则集里的 GEOSITE 分类一并引用（与路由规则一致）
-            have += [rs.use_geo("geosite", g) for n in list(have) for g in rs.rule_sets[n].get("geo") or ()]
-            return {"rule_set": list(dict.fromkeys(have))} if have else None
-        c = {}
-        for n in names:
-            k, v = _mh_domain(n)
-            c.setdefault(k, []).append(v)
-        return c
-
-    def target(servers_):
-        s0 = servers_[0]
-        if s0.startswith("rcode://"):
-            rc = {"success": "NOERROR", "format_error": "FORMERR", "server_failure": "SERVFAIL", "name_error": "NXDOMAIN",
-                  "not_implemented": "NOTIMP", "refused": "REFUSED"}.get(s0[8:], "NXDOMAIN")
-            return {"action": "predefined", "rcode": rc}
-        return {"action": "route", "server": server(s0, routed=True)}
-
-    for pe in dc["policies"]:
-        c = policy_cond(pe["match"])
-        if c:
-            add_route(c, target(fx(pe["servers"])))
-        else:
-            warn.append(f"DNS 策略「{pe['match']}」引用的规则集 sing-box 中不存在，已跳过")
-    exact = {}
-    for h in dc["hosts"]:
-        ips = [v for v in h["value"] if is_ip_addr(v)]
-        if h["domain"].startswith(("+.", "*.")) or not ips:
-            warn.append(f"hosts「{h['domain']}」sing-box 只支持精确域名 → IP，已跳过")
-            continue
-        # 同一域名写了多条（如一条 IPv4、一条 IPv6）：与 mihomo_hosts 一样合并去重。以前后一条覆盖前一条，sing-box 下丢记录
-        vals = exact.setdefault(h["domain"], [])
-        vals += [v for v in ips if v not in vals]
-    if exact:
-        servers.append({"type": "hosts", "tag": "dns-hosts", "predefined": exact})
-        # 放在最前：mihomo 的 hosts 先于 nameserver-policy / 广告拦截生效；以前排在 DNS 策略之后，
-        # 同时被 DNS 策略（或拦截列表）覆盖的域名在 sing-box 下 hosts 不生效，两个内核结果不同
-        rules.insert(0, {"domain": sorted(exact), "action": "route", "server": "dns-hosts"})
-    gw = lan_dns(d)
-    if gw:  # 局域网主机名 / 内网 PTR：主路由 DNS 返回真实 IP（排在 Fake-IP 之前，与 mihomo 的 fake-ip-filter + nameserver-policy 一致）
-        lc = {}
-        for x in LAN_DNS_SUFFIX + LAN_PTR_ZONES:
-            k, v = _mh_domain(x)
-            lc.setdefault(k, []).append(v)
-        rules.append(dict(lc, action="route", server=server(gw)))
-    cn_cond = {"rule_set": [rs.use_geo("geosite", "cn"), rs.use_geo("geosite", "private")]}
-    if "cn-apps" in rs.rule_sets:  # 内置国内 App 名单与 geosite:cn 一样走直连 DNS
-        cn_cond["rule_set"].insert(0, "cn-apps")
-    if fake:
-        # v7.5.9 曾把范围从 198.18.0.0/15 缩小到 /16，导致老版本分配的 198.19.x.x 映射变孤儿
-        # （sing-box 不认识 → missing fakeip record）。/15 是 /16 的超集，含 198.18.x 和 198.19.x
-        servers.append({"type": "fakeip", "tag": "dns-fake", "inet4_range": "198.18.0.0/15",
-                        **({"inet6_range": "fc00::/18"} if v6 else {})})
-        if fc:  # Fake-IP 过滤名单：按国内 / 国外分流到真实 DNS
-            if dc["policy"] and t_proxy:
-                rules.append({"type": "logical", "mode": "and", "rules": [fc, cn_cond], "action": "route", "server": t_direct})
-            rules.append(dict(fc, action="route", server=final))
-        # TTL 改成 1（与 mihomo 的 fake-ip 一致）：sing-box 默认 600 秒，内核被强制结束或切换内核后映射丢失时，
-        # 客户端还会拿缓存的 198.18.x 连 10 分钟，日志刷「missing fakeip record」，期间这些网站都打不开
-        rules.append({"query_type": ["A", "AAAA"], "action": "route", "server": "dns-fake", "rewrite_ttl": 1})
-    if dc["policy"] and t_proxy:
-        rules.append(dict(cn_cond, action="route", server=t_direct))
-    # v9.2.14：直连 DNS 以前只用列表第一个（doh.pub），alidns 等被丢掉，首选抖一下国内域名就解析超时。
-    # 1.14+ 内核把发往直连 DNS 的规则改成首选 + 备用同时查询、谁先给出有效结果（NOERROR / NXDOMAIN）用谁，与 mihomo 并发查询 nameserver 一致
-    bak = [x for x in direct[1:] if not x.startswith("rcode://") and x.split("#", 1)[0] != direct[0].split("#", 1)[0]]
-    if race and bak and not direct[0].startswith("rcode://") and _race_safe(rules, rs):
-        rules = _race_direct(rules, t_direct, server(bak[0]))
-    # v9.2.23：分流前解析（route 的 resolve，带国内网段 client_subnet）以前用代理 DNS 第一个，默认是 1.1.1.1，
-    # Cloudflare 忽略 ECS，名单外的国内域名照样拿到海外 IP、落进漏网之鱼。现在用列表里第一个支持 ECS 的，没有就用 Quad9 的 ECS 入口（同一出口）
-    t_ecs = None
-    if proxy:
-        ecs_addr = next((x for x in proxy if not NO_ECS_DNS.match(x) and not x.startswith("rcode://")), None)
-        if ecs_addr is None:
-            frag = proxy[0].partition("#")[2]
-            ecs_addr = ECS_SPARE + ("#" + frag if frag else "")
-        det = via if not _domestic(ecs_addr) else None
-        t_ecs = tags.get((ecs_addr, det))
-        if not t_ecs:  # 固定标签：不打乱其他 DNS 服务器的编号（直连 DNS 并发查询的备用服务器在它之前加入）
-            t_ecs = "dns-ecs"
-            servers.append(_sb_dns_server(ecs_addr, t_ecs, "dns-boot", warn, det))
-    out = {"servers": servers, "rules": rules, "final": final, "strategy": "prefer_ipv4" if v6 else "ipv4_only",
-           "cache_capacity": 4096}
-    return out, t_node, t_direct, t_proxy, t_ecs
-
-
-
-def _rule_sets_in(r):
-    """DNS 规则（含逻辑规则的子规则）引用的规则集"""
-    out = list(r.get("rule_set") or []) if isinstance(r.get("rule_set"), list) else ([r["rule_set"]] if r.get("rule_set") else [])
-    for x in r.get("rules") or []:
-        if isinstance(x, dict):
-            out += _rule_sets_in(x)
-    return out
-
-
-def _race_safe(rules, rs):
-    """用到 1.14 的 evaluate 后，sing-box 拒绝 DNS 规则里引用只有 IP 条目的规则集（旧的地址过滤写法，启动 / check 直接报错）。
-    DNS 策略 / Fake-IP 过滤引用了可能含 IP 的规则集（ipcidr、带 IP 的 classical、还没下载的）时不启用，保持原来的单服务器写法"""
-    ip_sets = getattr(rs, "ip_sets", set()) or set()
-    return not any(t in ip_sets for r in rules for t in _rule_sets_in(r))
-
-
-def _race_direct(rules, primary, backup):
-    """把「route → 直连 DNS」的规则展开成：首选、备用各 evaluate 一次（并发），哪个先返回 NOERROR / NXDOMAIN 就用哪个（race），
-    都没有有效结果时返回首选的结果。evaluate 只在条件命中时发出，后面的 respond 规则按 tag 只认这一组的结果"""
-    out, n = [], 0
-    for r in rules:
-        if r.get("action") != "route" or r.get("server") != primary:
-            out.append(r)
-            continue
-        n += 1
-        ta, tb = f"direct-{n}", f"direct-{n}-bak"
-        cond = {k: v for k, v in r.items() if k not in ("action", "server")}
-        out += [dict(cond, action="evaluate", server=primary, tag=ta), dict(cond, action="evaluate", server=backup, tag=tb)]
-        out += [{"match_response": t, "response_rcode": rc, "race": True, "action": "respond"}
-                for t in (ta, tb) for rc in ("NOERROR", "NXDOMAIN")]
-        out.append({"match_response": ta, "action": "respond"})
-    return out
-
-
-def _fake_filter_cond(dc, rs):
-    """Fake-IP 过滤名单 → sing-box DNS 规则条件（没有条目返回 None）"""
-    conds = {}
-    for x in dc["fake_filter"]:
-        if x.lower().startswith("geosite:"):
-            conds.setdefault("rule_set", []).append(rs.use_geo("geosite", x[8:]))
-        elif x.lower().startswith("rule-set:"):
-            if x[9:] in rs.rule_sets:
-                conds.setdefault("rule_set", []).append(x[9:])
-        elif x.strip():
-            k, v = _mh_domain(x)
-            conds.setdefault(k, []).append(v)
-    if not conds:
-        return None
-    parts = [{k: v} for k, v in conds.items() if k == "rule_set"]
-    dom = {k: v for k, v in conds.items() if k != "rule_set"}
-    if dom:
-        parts.insert(0, dom)
-    return parts[0] if len(parts) == 1 else {"type": "logical", "mode": "or", "rules": parts}
-'''
-_SRC['shunt.sb_config'] = '''"""生成 sing-box 配置"""
-import ipaddress, json, os, re, shlex, signal, threading, time, urllib.request, urllib.error
-
-from .base import (
-    AB_DIR, BUILTIN_POLICIES, CN_ECS, CTRL_HOST, CTRL_PORT, G_BW, G_MANUAL, G_OTHER, G_SEL, MIHOMO_LOG, MIXED, REGIONS, UA, dl_check, read_full, wd_hold)
-from .errlog import log_err
-from . import hotswitch, ruledup
-from .data import _atomic_write, auto_name, lb_dropped_names, lb_names, lb_old_name, load, rs_file, safe, write_json
-from .groups import bw_resolve, clean_custom_group, gcfg, pick_plan, prio_groups, prov_set, rx, sub_orig_nodes, LB_TOL, lb_delays, lb_members
-from .mihomo import BUILTIN_GEO, mh_has_gvisor, RS_SB_EXTS, build_config, build_rule_providers, dns_cfg, migrate_ruleset_cache, policy_parts, tun_params, write_atomic, write_config
-from .corehttp import core_json
-from .sb_common import CORE_PID, SB_BIN, SB_CONF, SB_DIR, SB_RULE_DIR, SB_STATE, active_core
-from .sb_yaml import text_lines, trim_line, yaml_lite
-from .groups import sb_provider_nodes, sb_sub_cache, sb_sub_meta, sb_sub_outbounds
-from .sb_nodes import sb_outbound
-from .sb_rules import SBRules, geo_srs_entry
-from .ruleutil import LOGICAL_RX, _mh_domain, split_rule, strip_comment
-from .sb_dns import sb_dns
-from .sysopt import nft_ok, proxy_opener, sh, svc_restart
-from .notify import core_alive
-
-def build_singbox(d):
-    """把 build_config 生成的 mihomo 结构翻译成 sing-box 配置；返回 (配置, 警告列表, 需要的规则集文件)"""
-    sub_out = sb_sub_outbounds(d)
-    # 经 prov_set 写入：名单变了要推进 provider_rev()，/api/state 的策略组缓存和 /api/ping 版本号才会更新
-    prov_set(time.time(), {k: [n for n, _ in v] for k, v in sub_out.items()})
-    cfg = build_config(d)
-    v6 = bool(d.get("ipv6"))
-    gc = gcfg(d)
-    gc["_lbd"] = lb_delays()
-    gc["_prio"] = prio_groups(d)
-    warn = []
-    outbounds, node_names, prov_names = sb_node_outbounds(d, cfg, sub_out, warn)
-    picks = sb_custom_picks(d, sub_out, prov_names)
-    alias, group_outs = sb_group_outbounds(cfg, gc, node_names, prov_names, warn, picks, sb_is_fork())
-    outbounds += group_outs
-    gt = ("selector", "urltest", "loadbalance")
-    group_out = [o for o in outbounds if o["type"] in gt]
-    outbounds = group_out + [o for o in outbounds if o["type"] not in gt] + [{"type": "direct", "tag": "DIRECT"}]
-    policies = {o["tag"] for o in outbounds} | BUILTIN_POLICIES
-    inbounds = sb_inbounds(d, v6, warn)
-    ld_in = [{"type": "mixed", "tag": l["name"], "listen": "127.0.0.1", "listen_port": l["port"]}
-             for l in cfg.get("listeners") or [] if l.get("proxy") in policies]  # SOCKS5 落地检测入站（预览）
-    inbounds += ld_in
-    in_tags = {i["tag"] for i in inbounds}
-    rule_sets = sb_rule_sets(cfg, warn)
-    tr = SBRules(cfg, in_tags, alias, rule_sets)
-    tr.warn = warn
-    tr.ip_sets = sb_ip_sets(tr.ip_sets, rule_sets)
-    # 路由规则
-    route_rules = [{"inbound": [i["tag"] for i in ld_in if i["tag"] == l["name"]], "action": "route", "outbound": l["proxy"]}
-                   for l in cfg.get("listeners") or [] if l.get("proxy") in policies]
-    sniff = d.get("sniffer", True) or dns_cfg(d)["mode"] == "fake-ip"
-    if sniff:
-        route_rules.append({"action": "sniff"})
-    # protocol: dns 要靠 sniff 识别：嗅探关闭时（redir-host）TUN 收到的 53 端口 DNS 以前不被劫持、直接按 IP 分流发出去，
-    # 不经面板 DNS（广告拦截 / 分流 DNS 失效）。与 mihomo 的 dns-hijack any:53 一致，改按目标端口 53 劫持
-    route_rules += [{"inbound": ["dns-in"], "action": "hijack-dns"},
-                    {"protocol": ["dns"], "action": "hijack-dns"} if sniff else {"port": [53], "action": "hijack-dns"},
-                    {"clash_mode": "Direct", "action": "route", "outbound": "DIRECT"}]
-    route_rules += sb_global_direct(d)
-    route_rules.append({"clash_mode": "Global", "action": "route", "outbound": G_SEL if G_SEL in policies else "DIRECT"})
-    resolved = False
-    final = "DIRECT"
-    for line in cfg["rules"]:
-        if line.upper().startswith("MATCH,"):
-            # 与 mihomo 一致：第一条 MATCH 之后的规则都不再生效。以前只记下 final 后继续翻译，自定义规则里写的
-            # 「MATCH,DIRECT」被后面内置的分流规则和最后的 MATCH 覆盖、等于没写；MATCH,REJECT 也变成了直连
-            act = tr.action(line.split(",", 1)[1])
-            if act is None:  # PASS：跳过这条
-                continue
-            if act.get("action") == "reject":
-                route_rules.append(dict({"network": ["tcp", "udp"]}, **act))
-            else:
-                final = act.get("outbound", "DIRECT")
-            break
-        r, needs = tr.rule(line)
-        if r is None:
-            continue
-        if r.get("action") == "route" and r.get("outbound") not in policies:
-            r["outbound"] = G_SEL if G_SEL in policies else "DIRECT"
-        if needs and not resolved:  # 与 mihomo 一致：没有 no-resolve 的 IP 规则先解析域名再匹配
-            route_rules.append({"action": "resolve"})
-            resolved = True
-        route_rules.append(r)
-    dns, t_node, t_direct, t_proxy, t_ecs = sb_dns(d, cfg, policies, tr, alias, v6, race=sb_dns_race_ok())
-    if resolved and t_proxy:
-        # v9.2.25：sing-box 的 resolve 结果会被直连出站直接拿来连（mihomo 直连时会用直连 DNS 重新解析）。
-        # 国内名单（cn-apps / geosite:cn / private）以前也经代理 DNS 解析：百度对 Google 的 ECS 不认，
-        # www.baidu.com 拿到 103.235.46.x 海外 IP 再直连，延迟 200 ms 上下。现在名单内的域名用直连 DNS 解析，名单外的照旧
-        cn = sb_cn_sets(tr) if dns_cfg(d)["policy"] else []
-        out = []
-        for r in route_rules:
-            if r.get("action") == "resolve":
-                if cn:
-                    out.append({"rule_set": list(cn), "action": "resolve", "server": t_direct})
-                    r = {"rule_set": list(cn), "invert": True, "action": "resolve"}
-                r["server"] = t_ecs or t_proxy
-                r["client_subnet"] = CN_ECS  # 经代理 DNS 解析时按国内网段返回，国内 CDN 域名才能命中 GEOIP,CN 直连
-            out.append(r)
-        route_rules = out
-    elif resolved:
-        for r in route_rules:
-            if r.get("action") == "resolve":
-                r["server"] = t_direct
-    defs, missing = sb_rule_set_defs(rule_sets, warn)
-    route_rules = sb_prune_rules(route_rules, missing)
-    dns["rules"] = sb_prune_rules(dns["rules"], missing)
-    mode = {"global": "Global", "direct": "Direct"}.get(d.get("mode"), "Rule")
-    endpoints = [o for o in outbounds if o.get("type") == "wireguard"]  # WireGuard（WARP 等）在 sing-box 里是 endpoint
-    outbounds = [o for o in outbounds if o.get("type") != "wireguard"]
-    conf = {
-        "log": {"level": "info", "timestamp": True},
-        "dns": dns,
-        "inbounds": inbounds,
-        "outbounds": outbounds,
-        "route": {"rules": route_rules, "rule_set": defs, "final": final if final in policies else "DIRECT",
-                  "auto_detect_interface": True, "default_domain_resolver": t_node},
-        "experimental": {"clash_api": {"external_controller": f"{CTRL_HOST}:{CTRL_PORT}", "secret": d["secret"],
-                                       "default_mode": mode},
-                         "cache_file": {"enabled": True, "path": os.path.join(SB_DIR, "cache.db"), "store_fakeip": True}},
-    }
-    if sb_has_unified():
-        conf["experimental"]["urltest_unified_delay"] = True
-    if endpoints:
-        conf["endpoints"] = endpoints
-    need = {tag: rsd for tag, rsd in rule_sets.items() if rsd["kind"] not in ("inline", "switch")}
-    return conf, list(dict.fromkeys(warn)), need
-
-
-def sb_global_direct(d):
-    """「全局代理」模式下仍直连的流量（排在 clash_mode Global 之前，只在全局模式生效）。
-    以前全局模式一条 Global 规则把所有流量都送去节点：TUN 模式下「绕过设备」（nftables 管不到，靠 SRC-IP-CIDR 规则直连）、
-    经路由器转发的局域网 / 保留地址、NTP 对时全部走节点，绕过设备照样被代理、跨网段访问局域网断开；TProxy 模式下这些在
-    nftables 里本来就不进核心，两种代理方式表现不一致。现在这三类在全局模式下也直连"""
-    rules = []
-    if d.get("proxy_mode") == "tun":
-        src = []
-        for x in d.get("bypass") or []:
-            try:
-                if "%" in x:  # 带网卡的地址 sing-box 不认
-                    raise ValueError
-                n = str(ipaddress.ip_network(x.strip(), strict=False))
-            except (AttributeError, TypeError, ValueError):
-                continue
-            if n not in src:
-                src.append(n)
-        if src:
-            rules.append({"clash_mode": "Global", "source_ip_cidr": src, "action": "route", "outbound": "DIRECT"})
-    rules.append({"clash_mode": "Global", "ip_is_private": True, "action": "route", "outbound": "DIRECT"})
-    rules.append({"clash_mode": "Global", "network": ["udp"], "port": [123], "action": "route", "outbound": "DIRECT"})
-    return rules
-
-
-def sb_node_outbounds(d, cfg, sub_out, warn):
-    """手动节点与订阅节点 → (outbounds, 手动节点名, {订阅名: 节点名列表})"""
-    outbounds, node_names, prov_names = [], [], {}
-    for p in cfg["proxies"]:
-        try:
-            outbounds.append(sb_outbound(p, p["name"]))
-            node_names.append(p["name"])
-        except ValueError as e:
-            warn.append(f"节点「{p['name']}」：{e}，已跳过")
-    skipped = 0
-    convs = {}
-    for sname, lst in sub_out.items():
-        conv = []
-        for name, p in lst:
-            try:
-                conv.append((name, p, sb_outbound(p, name)))
-            except (ValueError, TypeError, AttributeError, KeyError):
-                # 订阅内容不可信：字段类型不对（如 ws-opts.headers / grpc-opts / plugin-opts 是文本或列表）时 .get / .items
-                # 抛 AttributeError，以前只捕获 ValueError / TypeError，一个坏节点让整份 sing-box 配置生成失败（订阅更新、
-                # 改任何设置都报错，开机 --gen 也生成不了）。跳过这个节点，与协议不支持的节点同样计数提示
-                skipped += 1
-        convs[sname] = conv
-    # detour 可以指向本订阅以外、但在最终配置里存在的出站（手动节点、其他订阅的节点、策略组、DIRECT / direct）：保持不变
-    region_lb = {n for r, _ in REGIONS + [(G_OTHER, None)] for n in lb_names(r) + lb_dropped_names(r) + [lb_old_name(r)]}
-    base_known = set(node_names) | {g["name"] for g in cfg["proxy-groups"] if g["name"] not in region_lb} | {"DIRECT", "direct"}
-    all_sub = {name for conv in convs.values() for name, _, _ in conv}
-    dropped = {}
-    for sname, conv in convs.items():
-        mine = {name for name, _, _ in conv}
-        convs[sname], dropped[sname] = sb_fix_detour(conv, base_known | (all_sub - mine))
-    # 跨订阅成环（订阅 A 的节点 detour 到订阅 B 的节点，B 的又 detour 回 A）：sb_fix_detour 只看本订阅，把对方当成
-    # 「存在的外部出站」放行，以前整环原样写进配置，sing-box 启动失败；现在整环跳过（依赖它们的在下面的循环里一并跳过）
-    owner = {name: sname for sname, conv in convs.items() for name, _, _ in conv}
-    det = {name: o.get("detour") for conv in convs.values() for name, _, o in conv}
-    for start in list(det):
-        seen, cur = [], start
-        while cur in owner and cur not in seen:
-            seen.append(cur)
-            cur = det.get(cur)
-        if cur in seen:  # 回到了走过的订阅节点：从 cur 开始的这一段是环
-            for n in seen[seen.index(cur):]:
-                sname = owner[n]
-                if n not in dropped[sname]:
-                    dropped[sname].append(n)
-                    convs[sname] = [x for x in convs[sname] if x[0] != n]
-    while True:  # 跨订阅：前置节点在别的订阅里被跳过的，依赖它的也跳过
-        gone = {n for v in dropped.values() for n in v}
-        more = False
-        for sname, conv in convs.items():
-            keep = [x for x in conv if not (x[2].get("detour") in gone and x[2]["detour"] not in base_known)]
-            if len(keep) != len(conv):
-                dropped[sname] += [x[0] for x in conv if x not in keep]
-                convs[sname] = keep
-                more = True
-        if not more:
-            break
-    for sname, conv in convs.items():
-        lost = dropped[sname]
-        if lost:
-            msg = f"订阅「{sname}」中 {len(lost)} 个节点的前置代理（detour）不存在，已跳过：" + "、".join(lost[:5]) + \\
-                  ("…" if len(lost) > 5 else "")
-            warn.append(msg)
-            log_err("sing-box 订阅 detour", msg)
-        prov_names[sname] = [name for name, _, _ in conv]
-        outbounds += [o for _, _, o in conv]
-    if any(o.get("detour") == "direct" for o in outbounds) and not any(o.get("tag") == "direct" for o in outbounds):  # 订阅里常见的小写 direct：补一个同名直连出站，原样保留 detour
-        outbounds.append({"type": "direct", "tag": "direct"})
-    if skipped:
-        warn.append(f"订阅中有 {skipped} 个节点的协议 sing-box 不支持（如 ssr、snell、wireguard）或参数格式不正确，已跳过")
-    for s in d["subs"]:
-        if not sb_sub_cache(s["name"]).get("updated"):
-            warn.append(f"订阅「{s['name']}」还没有下载过节点")
-    return outbounds, node_names, prov_names
-
-
-def sb_fix_detour(conv, known=()):
-    """sing-box JSON 订阅的节点可带 detour（前置代理，指向订阅里另一个节点的原 tag）。节点全局去重改名后原 tag 可能失效：
-    按「原 tag → 现名」重映射；指向本订阅以外、但在最终配置里存在的出站（known：DIRECT / direct、手动节点、其他订阅节点、策略组）
-    原样保留；哪里都不存在（被筛选 / 协议不支持 / 本来就没有）或成环时跳过该节点，保证整份配置能通过 check。
-    conv: [(现名, 原节点, outbound)]，返回 (保留的 conv, 跳过的节点名)"""
-    if not any(o.get("detour") for _, _, o in conv):
-        return conv, []
-    known = set(known)
-    tag_map = {}
-    for name, p, _ in conv:
-        orig = str(((p.get("_sb") or {}).get("tag")) or p.get("name") or "")
-        tag_map.setdefault(orig, name)
-    names = {name for name, _, _ in conv}
-    dep = {}
-    for name, p, o in conv:
-        det = o.get("detour")
-        if det:
-            det = str(det)
-            if det in tag_map:
-                tgt = tag_map[det]
-            elif det in names or det in known:
-                tgt = det
-            else:
-                tgt = None
-            if tgt is not None:
-                o["detour"] = tgt
-            dep[name] = tgt
-    bad = set()
-    changed = True
-    while changed:  # 前置节点被跳过的，依赖它的也跳过；成环的整环跳过
-        changed = False
-        for name, tgt in dep.items():
-            if name in bad:
-                continue
-            seen, cur = {name}, tgt
-            ok = tgt is not None
-            while ok and cur is not None:
-                if cur not in names:  # 本订阅以外的出站：上面已确认存在
-                    break
-                if cur in bad or cur in seen:
-                    ok = False
-                    break
-                seen.add(cur)
-                cur = dep.get(cur)
-            if not ok:
-                bad.add(name)
-                changed = True
-    return [x for x in conv if x[0] not in bad], [x[0] for x in conv if x[0] in bad]
-
-
-def sb_custom_picks(d, sub_out, prov_names):
-    """自定义组勾选的订阅节点 → {组名: (用户正则或 "", [出站 tag])}。按「订阅 + 节点原名」映射到本次生成配置里去重改名后的 tag
-    （sb_sub_outbounds 的命名），被 detour / 协议不支持跳过的、已失效的都不列出"""
-    out = {}
-    orig = None
-    for cg in d.get("custom_groups") or []:
-        try:
-            cg = clean_custom_group(cg)
-        except ValueError:
-            continue
-        if not cg["sub_nodes"]:
-            continue
-        if orig is None:
-            orig = sub_orig_nodes(d)
-        plan = pick_plan(d, cg, orig)
-        tags = []
-        for sname, names in plan.items():
-            alive = set(prov_names.get(sname) or [])
-            want = set(names)
-            tags += [tag for tag, p in sub_out.get(sname) or [] if str(p.get("name") or "") in want and tag in alive and tag not in tags]
-        out[cg["name"]] = (cg["filter"] if cg["filter"] and cg["subs"] else "", tags)
-    # 🚀 带宽择优指定节点：mihomo 的 filter 用原名，这里按原名映射回本次生成配置里去重改名后的 tag。
-    # 指定节点全失效时不写 picks——mihomo 侧已回退全部节点，sing-box 侧也按 use+filter 走全部节点。
-    bw_names = [str(n).strip() for n in ((d.get("bw_cfg") or {}).get("nodes") or []) if str(n).strip()]
-    if bw_names:
-        r = bw_resolve(d, bw_names)
-        if r["manual"] or r["subs"]:
-            tags = []
-            for sname, names in r["subs"].items():
-                alive = set(prov_names.get(sname) or [])
-                want = set(names)
-                tags += [tag for tag, p in sub_out.get(sname) or [] if str(p.get("name") or "") in want and tag in alive and tag not in tags]
-            out[G_BW] = ("", tags)
-    return out
-
-
-SB_IDLE_DEFAULT = 1800  # urltest / loadbalance / smart 默认 idle_timeout 30m
-
-
-def sb_idle(o, keep):
-    """测速组的 idle_timeout：不懒惰（keep）时 720h 一直测；否则测速间隔超过默认 30m 时设成与间隔相同。
-    sing-box 要求 interval ≤ idle_timeout，否则启动时报「interval must be less or equal than idle_timeout」退出，
-    而 sing-box check 不会发现（组在启动时才校验）；面板允许测速间隔填到 86400 秒"""
-    iv = int(o["interval"].rstrip("s"))
-    if keep:
-        o["idle_timeout"] = "720h"
-    elif iv > SB_IDLE_DEFAULT:
-        o["idle_timeout"] = f"{iv}s"
-    return o
-
-
-def sb_group_outbounds(cfg, gc, node_names, prov_names, warn, picks=None, fork=False):
-    """策略组：官方内核下地区负载均衡与自动优选相同 → 去掉并重定向引用；其余 load-balance / fallback 改为 urltest。
-    魔改版内核（fork）：负载均衡组生成 loadbalance（多节点聚合），只有故障转移改为 urltest。返回 (别名表, 组 outbounds)"""
-    outbounds = []
-    alias = {}
-    region_lb = set()
-    for r, _ in REGIONS + [(G_OTHER, None)]:
-        for n in ([] if fork else lb_names(r)) + lb_dropped_names(r) + [lb_old_name(r)]:
-            alias[n] = auto_name(r)
-            region_lb.add(n)
-    groups = [g for g in cfg["proxy-groups"] if g["name"] not in region_lb]
-    gnames = {g["name"] for g in groups}
-    alias = {k: v for k, v in alias.items() if v in gnames}
-    prio = gc.get("_prio") or set()  # 主备故障转移组（v9.2.0）：selector + 面板按顺序探活，不再降级成自动测速
-    lb_custom = [g["name"] for g in groups if (g["type"] == "fallback" and g["name"] not in prio) or (g["type"] == "load-balance" and not fork)]
-    if lb_custom:
-        what = "故障转移组" if fork else "负载均衡 / 故障转移组（换成魔改版内核可用负载均衡）"
-        warn.append(f"sing-box 没有{what}，已按自动测速运行：" + "、".join(lb_custom[:6]) + ("…" if len(lb_custom) > 6 else ""))
-    all_sub = [n for v in prov_names.values() for n in v]
-    known = set(node_names) | set(all_sub) | gnames
-    for g in groups:
-        members = []
-        for m in g.get("proxies") or []:
-            m = alias.get(m, m)
-            if m in ("REJECT", "REJECT-DROP", "PASS"):
-                continue
-            if m == "COMPATIBLE":
-                m = "DIRECT"
-            if (m in known or m == "DIRECT") and m != g["name"] and m not in members:
-                members.append(m)
-        pk = (picks or {}).get(g["name"])
-        if pk is not None:  # 勾选了订阅节点的自定义组：mihomo 用的合并 filter 不适用于改名后的 tag，这里按用户正则 + 勾选的 tag 展开
-            uf, tags = pk
-            if uf and g.get("use"):
-                r = rx(uf)
-                members += [n for u in g["use"] for n in prov_names.get(u, []) if r and r.search(n) and n not in members]
-            members += [t for t in tags if t not in members and t != g["name"]]
-        elif g.get("use"):
-            pool = [n for u in g["use"] for n in prov_names.get(u, [])]
-            f, ex = g.get("filter"), g.get("exclude-filter")
-            rf, rex = (rx(f) if f else None), (rx(ex) if ex else None)
-            members += [n for n in pool if (not rf or rf.search(n)) and not (rex and rex.search(n)) and n not in members]
-        if not members:
-            members = ["DIRECT"]
-        if g["type"] == "select":
-            o = {"type": "selector", "tag": g["name"], "outbounds": members, "interrupt_exist_connections": False}
-        elif g["type"] == "fallback" and g["name"] in prio:  # 默认选第一个（主用）；面板 failover.fo_loop 按顺序探活后切换
-            o = {"type": "selector", "tag": g["name"], "outbounds": members, "default": members[0], "interrupt_exist_connections": False}
-        elif g["type"] == "load-balance" and fork:  # 魔改版：多节点聚合，按策略把连接分摊到组内各节点，自动跳过不健康的节点
-            members = lb_members(members, gc.get("_lbd") or {}, max(LB_TOL, int(gc.get("tolerance") or 0)))
-            o = {"type": "loadbalance", "tag": g["name"], "outbounds": members,
-                 "strategy": g.get("strategy") or gc.get("strategy") or "consistent-hashing",
-                 "url": g.get("url") or gc["url"], "interval": f"{max(int(g.get('interval') or gc['interval']), 30)}s"}
-            sb_idle(o, not g.get("lazy", True))
-        else:
-            o = {"type": "urltest", "tag": g["name"], "outbounds": members, "url": g.get("url") or gc["url"],
-                 "interval": f"{max(int(g.get('interval') or gc['interval']), 30)}s",
-                 "tolerance": int(g.get("tolerance") if g.get("tolerance") is not None else gc["tolerance"]),
-                 "interrupt_exist_connections": False}
-            sb_idle(o, g["type"] == "url-test" and not g.get("lazy", True))
-        outbounds.append(o)
-    # v9.2.6：🖐️ 手动选择 里的策略组（mihomo.manual_groups 加的）在 sing-box 下按订阅展开后没有成员（只剩 DIRECT 占位）时去掉
-    empty = {o["tag"] for o in outbounds if o["outbounds"] == ["DIRECT"] and o["tag"] != G_MANUAL}
-    for o in outbounds:
-        if o["tag"] == G_MANUAL and empty & set(o["outbounds"]):
-            o["outbounds"] = [m for m in o["outbounds"] if m not in empty] or ["DIRECT"]
-    return alias, outbounds
-
-
-def sb_inbounds(d, v6, warn=None):
-    lis = "::" if v6 else "0.0.0.0"
-    inbounds = [{"type": "mixed", "tag": "mixed-in", "listen": lis, "listen_port": MIXED},
-                {"type": "direct", "tag": "dns-in", "listen": lis, "listen_port": 1053}]
-    if d.get("proxy_mode") == "tproxy":  # 透明代理（tproxy.sh 把流量转到 7893）
-        inbounds.insert(1, {"type": "tproxy", "tag": "tproxy-in", "listen": lis, "listen_port": 7893})
-    tp = tun_params(d)  # TUN 决策与 mihomo_tun 共用；auto_redirect 另需 nftables 可用
-    if tp["enable"]:
-        tun = {"type": "tun", "tag": "tun-in", "interface_name": tp["device"], "address": ["172.19.0.1/30"] + (["fdfe:dcba:9876::1/126"] if v6 else []), "mtu": tp["mtu"],
-               "auto_route": True, "auto_redirect": tp["auto_redirect"] and nft_ok(), "strict_route": tp["strict_route"],
-               "stack": sb_tun_stack(tp["stack"])}
-        if tun["stack"] == "auto":
-            del tun["stack"]  # 不写 stack：1.15+ 用 sing-tun 自有协议栈（官方推荐，stack 已废弃），旧版本由内核自选
-        if tp["stack"] in ("gvisor", "mixed") and tun.get("stack") != tp["stack"] and warn is not None:
-            warn.append(f"当前 sing-box 内核没有编译 gVisor，TUN 协议栈 {tp['stack']} 已自动改用"
-                        + ("默认（sing-tun 自有协议栈）" if "stack" not in tun else " system"))
-        inbounds.append(tun)
-    return inbounds
-
-
-def sb_geo_rule_sets(d, dc=None):
-    """显式计算 sing-box 需要的 GEO 规则集条目（{tag: {kind:url:path}}）。
-
-    之前这些条目靠完整 build_singbox 的副作用产生：SBRules.use_geo 在翻译 GEOSITE/GEOIP 规则、
-    sb_dns 在生成 DNS 策略时把它们塞进共用的 rule_sets 字典。这里逐条复刻那两个地方的逻辑，
-    供轻量路径（sb_rule_need）使用，避免为取 [2] 而重跑整个构建。
-    """
-    dc = dc or dns_cfg(d)
-    geos = {}
-
-    def add(kind, name):
-        if kind == "geoip" and name.lower() in ("private", "lan"):
-            return  # 翻译成 ip_is_private，不产生规则集条目
-        tag, entry = geo_srs_entry(kind, name)
-        if tag not in geos:
-            geos[tag] = entry
-
-    for kind, name in BUILTIN_GEO:  # mihomo_rules 末尾硬编码分流规则
-        add(kind, name)
-    for line in d.get("rules") or []:  # 用户自定义规则里的 GEOSITE/GEOIP（fix_rule_policy 只换 target，不过滤）
-        line = str(line).strip()
-        if line.startswith("#"):
-            continue
-        # 逻辑规则 AND,((GEOSITE,steam),(NETWORK,TCP)) 里的也要算：以前只看行首，完整构建会引用 geosite-steam，
-        # 但下载 / GEO 更新按这里的需求表从不下载它，这条规则永远被当成「规则集未下载」跳过
-        for m in re.finditer(r"(?:^|\\()\\s*(GEOSITE|GEOIP)\\s*,\\s*([^,()]+)", line, re.I):
-            add(m.group(1).lower(), m.group(2).strip())
-    for pe in dc.get("policies") or []:  # sb_dns.policy_cond：DNS 策略里的 geosite 匹配
-        kind, names = policy_parts(pe["match"])
-        if kind == "geosite":
-            for n in names:
-                add("geosite", n)
-    add("geosite", "cn")  # sb_dns.cn_cond：固定加入
-    add("geosite", "private")
-    for x in dc.get("fake_filter") or []:  # sb_dns：fake-ip 过滤里的 geosite:
-        if x.lower().startswith("geosite:"):
-            add("geosite", x[8:])
-    return geos
-
-
-def sb_rule_need(d):
-    """轻量计算 sing-box 规则集需求表（等价于 build_singbox(d)[2]）：只依赖 d，不跑完整构建。
-    之前多处为取 [2] 而重跑整个 build_singbox（含 build_config、节点/策略组/outbound 全量计算）。
-    由 rule-providers 条目 + 显式计算的 GEO 条目组成，与完整构建的 [2] 逐项一致
-    （含 SBRules.use_geo / sb_dns 副作用加入的 geo 条目；同完整构建一样过滤掉 kind=="inline"，内嵌规则集无需下载）。"""
-    dc = dns_cfg(d)
-    need = sb_rule_sets({"rule-providers": build_rule_providers(d, dc)[0]}, [])
-    need.update(sb_geo_rule_sets(d, dc))
-    for rsd in list(need.values()):  # v9.2.9：classical 规则集里的 GEOSITE 分类（与 SBRules 引用规则集时加入的一致）
-        for g in rsd.get("geo") or ():
-            tag, entry = geo_srs_entry("geosite", g)
-            need.setdefault(tag, entry)
-    return {tag: rsd for tag, rsd in need.items() if rsd["kind"] not in ("inline", "switch")}
-
-
-def sb_cn_sets(tr):
-    """与 sb_dns 里走直连 DNS 的国内名单一致：内置国内 App 名单（有时）、geosite:cn、geosite:private"""
-    return (["cn-apps"] if "cn-apps" in tr.rule_sets else []) + [tr.use_geo("geosite", "cn"), tr.use_geo("geosite", "private")]
-
-
-def sb_rule_sets(cfg, warn):
-    """mihomo rule-providers → sing-box 规则集描述（inline / 广告拦截 / srs / 需要转换）"""
-    rule_sets = {}
-    for name, prov in cfg["rule-providers"].items():
-        if prov.get("type") == "inline":
-            payload = prov.get("payload") or []
-            r = {}
-            for x in payload:
-                if prov.get("behavior") == "ipcidr":
-                    r.setdefault("ip_cidr", []).append(x)
-                else:
-                    k, v = _mh_domain(x)
-                    r.setdefault(k, []).append(v)
-            rule_sets[name] = {"kind": "inline", "rules": [r] if r else []}
-        elif name.startswith("switch-") and prov.get("type") == "file":  # 切换不断连的开关（本地 source 文件，面板直接写）
-            rule_sets[name] = {"kind": "switch", "path": name + ".json"}
-        elif name.startswith("ad-") and prov.get("type") == "file":  # 广告拦截列表是本地文件；用户的 http 规则集叫 ad-xxx 照常下载
-            rule_sets[name] = {"kind": "adblock", "src": os.path.join(AB_DIR, os.path.basename(prov["path"])), "path": name + ".json"}
-        else:
-            url = prov.get("url") or ""
-            if re.search(r"\\.srs(?:\\?|$)", url):
-                rule_sets[name] = {"kind": "srs", "url": url, "path": f"rs-{rs_file(name)}.srs"}
-            elif prov.get("format") == "mrs" and "meta-rules-dat" in url and "/meta/" in url:
-                rule_sets[name] = {"kind": "srs", "url": re.sub(r"\\.mrs(\\?|$)", r".srs\\1", url.replace("/meta/", "/sing/")),
-                                   "path": f"rs-{rs_file(name)}.srs"}
-            elif prov.get("format") == "mrs":
-                warn.append(f"规则集「{name}」是 mihomo 专用的 .mrs 格式，sing-box 无法使用，已跳过（可改用 .srs 地址）")
-            else:
-                rule_sets[name] = {"kind": "convert", "url": url, "behavior": prov.get("behavior", "domain"),
-                                   "format": prov.get("format", "yaml"), "path": f"rs-{rs_file(name)}.json"}
-                geo = _geo_note(os.path.join(SB_RULE_DIR, rule_sets[name]["path"])) if prov.get("behavior") == "classical" else []
-                if geo:  # v9.2.9：规则集里的 GEOSITE 分类，引用它时一并引用 geosite-*.srs
-                    rule_sets[name]["geo"] = geo
-    return rule_sets
-
-
-def _has_ip(rules):
-    """sing-box source 规则集的规则里有没有目标 IP 条件（含逻辑规则的子规则）"""
-    for r in rules or []:
-        if isinstance(r, dict) and ("ip_cidr" in r or _has_ip(r.get("rules"))):
-            return True
-    return False
-
-
-def sb_ip_sets(ip_sets, rule_sets):
-    """引用时需要先解析域名的规则集（mihomo：ipcidr 总是解析，classical 有 IP 条目才解析）。
-    已转换好的 classical 文件里没有 IP 条目的去掉，免得多做一次 DNS 解析；还没下载 / .srs 的按需要解析算"""
-    out = set()
-    for tag in ip_sets:
-        rsd = rule_sets.get(tag)
-        if not rsd:
-            continue
-        if rsd["kind"] == "inline":
-            if _has_ip(rsd["rules"]):
-                out.add(tag)
-            continue
-        if rsd["kind"] == "convert" and rsd.get("behavior") == "classical":
-            try:
-                with open(os.path.join(SB_RULE_DIR, rsd["path"])) as f:
-                    if not _has_ip(json.load(f).get("rules")):
-                        continue
-            except (OSError, ValueError, AttributeError):
-                pass
-        out.add(tag)
-    return out
-
-
-def sb_rule_set_defs(rule_sets, warn):
-    """规则集定义：只保留本地已有文件的（缺失的规则及引用跳过，避免启动失败）"""
-    defs, missing = [], set()
-    for tag, rsd in rule_sets.items():
-        if rsd["kind"] == "inline":
-            defs.append({"type": "inline", "tag": tag, "rules": rsd["rules"] or [{"domain": ["invalid.invalid"]}]})
-            continue
-        path = os.path.join(SB_RULE_DIR, rsd["path"])
-        if os.path.isfile(path) and os.path.getsize(path) > 0:
-            defs.append({"type": "local", "tag": tag, "format": "binary" if path.endswith(".srs") else "source", "path": path})
-            skip = _skip_note(path)
-            if skip:
-                warn.append(f"规则集「{tag}」里有 {skip['n']} 条 sing-box 规则集文件不支持的条目（规则集里不能再引用 GEOSITE / GEOIP / "
-                            f"RULE-SET 等），已跳过：" + "、".join(skip.get("sample") or [])[:120])
-        else:
-            missing.add(tag)
-    if missing:
-        warn.append("以下规则集文件尚未下载，相关规则暂时跳过：" + "、".join(sorted(missing)[:8]) + ("…" if len(missing) > 8 else ""))
-    return defs, missing
-
-
-def sb_prune_rules(lst, missing):
-    """去掉引用了缺失规则集的规则（逻辑规则里有一条缺失就整条去掉）"""
-    out = []
-    for r in lst:
-        r = dict(r)
-        if r.get("type") == "logical":
-            subs = sb_prune_rules(r["rules"], missing)
-            if len(subs) != len(r["rules"]):
-                continue
-            r["rules"] = subs
-        elif "rule_set" in r:
-            keep = [x for x in r["rule_set"] if x not in missing]
-            if not keep and r.get("invert"):  # 反选的名单全缺：等于不限条件（v9.2.25 名单外解析），去掉条件保留动作
-                r.pop("rule_set")
-                r.pop("invert")
-                out.append(r)
-                continue
-            if not keep:
-                continue
-            r["rule_set"] = keep
-        out.append(r)
-    return out
-
-
-# GEOIP,private 在规则集文件里不能写成 ip_is_private（headless 规则没有这个字段），换成对应网段
-_PRIVATE_CIDRS = ["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
-                  "192.168.0.0/16", "224.0.0.0/4", "240.0.0.0/4", "::1/128", "fc00::/7", "fe80::/10", "ff00::/8"]
-# sing-box headless 规则（规则集文件里的规则）支持的字段
-_HEADLESS_KEYS = {"query_type", "network", "domain", "domain_suffix", "domain_keyword", "domain_regex", "source_ip_cidr",
-                  "ip_cidr", "source_port", "source_port_range", "port", "port_range", "process_name", "process_path",
-                  "process_path_regex", "package_name", "network_type", "wifi_ssid", "wifi_bssid", "invert"}
-
-
-def _headless(r):
-    """路由规则条件 → 规则集文件可用的 headless 规则；有规则集引用（GEOSITE / GEOIP / RULE-SET）等不支持的字段返回 None"""
-    if not isinstance(r, dict):
-        return None
-    if r.get("type") == "logical":
-        subs = [_headless(x) for x in r.get("rules") or []]
-        if not subs or any(x is None for x in subs):
-            return None
-        return dict(r, rules=subs)
-    r = dict(r)
-    if r.pop("ip_is_private", None):
-        r["ip_cidr"] = list(_PRIVATE_CIDRS)
-    if r.pop("source_ip_is_private", None):
-        r["source_ip_cidr"] = list(_PRIVATE_CIDRS)
-    if not r or not set(r) <= _HEADLESS_KEYS or set(r) == {"invert"}:
-        return None
-    if not all(_re2_ok(x) for k in ("domain_regex", "process_path_regex") for x in r.get(k) or []):
-        return None
-    return r
-
-
-# Go regexp（RE2）不支持的写法：前后断言、原子组、反向引用、\\Z。mihomo 的 DOMAIN-REGEX 用 regexp2，这些都能用
-_NOT_RE2 = re.compile(r"\\(\\?<?[=!]|\\(\\?>|\\(\\?P=|\\\\[1-9]|\\\\Z")
-
-
-def _re2_ok(rx):
-    """正则能否被 sing-box（Go regexp）编译。以前 classical 规则集里的 DOMAIN-REGEX 原样写进规则集文件，
-    带前后断言 (?!…) 或写错的正则让 sing-box 加载规则集失败、内核起不来（之后每次保存都校验不过被撤销）"""
-    if not isinstance(rx, str) or _NOT_RE2.search(rx):
-        return False
-    try:
-        re.compile(re.sub(r"\\\\[pP]\\{\\w+\\}", "x", rx))  # \\p{Han} 等 Unicode 类 Go 支持、Python re 不支持
-    except re.error:
-        return False
-    return True
-
-
-_CTRL_RX = re.compile(r"[\\x00-\\x1f\\x7f]")
-_GEOSITE_LINE_RX = re.compile(r"^\\s*GEOSITE\\s*,\\s*([\\w!@.\\-]+)\\s*$", re.I)  # classical 里单独一条的 GEOSITE,分类（不带策略 / 参数）
-
-
-def _geo_note(path):
-    """转换 classical 规则集时记下的 GEOSITE 分类（<规则集文件>.geo，JSON 列表）；没有返回 []"""
-    try:
-        with open(path + ".geo") as f:
-            j = json.load(f)
-        return [x for x in j if isinstance(x, str) and _GEOSITE_LINE_RX.match("GEOSITE," + x)] if isinstance(j, list) else []
-    except (OSError, ValueError):
-        return []
-
-
-def _rule_lines_to_source(text, behavior, fmt, skipped=None, geos=None):
-    """mihomo 规则集文本（yaml payload / text）→ sing-box source 规则集。
-    skipped：传入列表时收集转换不了、被跳过的 classical 条目（以前 GEOSITE / GEOIP / 逻辑规则静默丢掉）。
-    geos：传入列表时收集 classical 里单独一条的 GEOSITE,分类（v9.2.9）——sing-box 规则集文件里不能引用别的规则集，
-    改由引用这个规则集的路由 / DNS 规则同时引用 geosite-分类.srs（同一条规则里多个 rule_set 是「或」，命中范围与 mihomo 相同）"""
-    raw = text_lines(text)  # \\r\\n / \\n / 单独 \\r 换行一视同仁，去掉 BOM
-    lines = [trim_line(l) for l in raw]  # 首尾空白和控制字符（YAML 交给 yaml_lite，保留缩进）
-    items = []
-    if fmt == "yaml" or any(re.match(r"payload\\s*:", l) for l in lines):
-        y = yaml_lite("\\n".join(raw))
-        items = [str(x) for x in ((y or {}).get("payload") or [])] if isinstance(y, dict) else []
-    else:
-        items = [l for l in lines if l and not l.startswith(("#", "//"))]
-    r = {}
-    other = {}  # classical 里的端口 / 网络 / 来源地址 / 进程等条件：各自成条（sing-box 同一条规则里这些字段与域名 / IP 是「且」）
-    logic = []  # classical 里的 AND / OR / NOT：转成 headless 逻辑规则（规则集里各条规则之间是「或」）
-    tr = SBRules({}, set(), {}, {})
-    for x in items:
-        # 行内注释（「DOMAIN,a.com # 说明」「a.com ! 说明」）：去掉注释保留规则。以前整条被当成无效值跳过，或注释写进了域名
-        x = trim_line(strip_comment(trim_line(x)).strip("'\\""))
-        if not x or x[0] in "#!":
-            continue
-        if behavior in ("domain", "ipcidr") and _CTRL_RX.search(x):
-            continue  # 行中间夹着控制字符（\\x0b、\\x0c 等）的域名 / IP 永远匹配不到：跳过，不写进规则集
-        if behavior == "ipcidr":
-            try:
-                r.setdefault("ip_cidr", []).append(str(ipaddress.ip_network(x, strict=False)))
-            except ValueError:
-                pass
-        elif behavior == "domain":
-            k, v = _mh_domain(x)
-            r.setdefault(k, []).append(v)
-        else:
-            gm = _GEOSITE_LINE_RX.match(x)
-            if gm and geos is not None:
-                if gm.group(1).lower() not in geos:
-                    geos.append(gm.group(1).lower())
-                continue
-            body = split_rule(x)[0] if LOGICAL_RX.match(x) else x  # 规则集里的逻辑规则没有策略
-            c = _headless(tr.match(body))
-            # 规则集文件里不能再引用规则集（GEOSITE / GEOIP / RULE-SET），sing-box 加载会报错：跳过并记下来提示
-            if c is None:
-                if skipped is not None and x and x.split(",")[0].strip().upper() not in ("MATCH",):
-                    skipped.append(x)
-                continue
-            if c.get("type") == "logical" or "invert" in c:
-                logic.append(c)
-                continue
-            # 以前所有条件合并成一条：DST-PORT,443 与 DOMAIN-SUFFIX,a.com 写在同一份列表里，变成「a.com 且 443 端口」才命中
-            dst = r if set(c) <= _DST_ADDR_KEYS else other.setdefault(tuple(sorted(c)), {})
-            for k, v in c.items():
-                dst.setdefault(k, []).extend(v)
-    rules = ([r] if r else []) + list(other.values()) + logic
-    return {"version": 3, "rules": rules}
-
-
-# sing-box 规则里属于同一组「或」的目标地址字段（同一条规则里可以合并）
-_DST_ADDR_KEYS = {"domain", "domain_suffix", "domain_keyword", "domain_regex", "ip_cidr"}
-
-
-def _skip_note(path):
-    """转换规则集时跳过的条目记录（{"n": 条数, "sample": [...]}，存在 <规则集文件>.skip）"""
-    try:
-        with open(path + ".skip") as f:
-            j = json.load(f)
-        return j if isinstance(j, dict) and j.get("n") else None
-    except (OSError, ValueError):
-        return None
-
-
-def sb_adblock_source(src):
-    """面板广告列表（每行 +.a.com 或 a.com）→ sing-box source 规则集"""
-    suf, exact = [], []
-    with open(src) as f:
-        for line in f:
-            line = line.strip()
-            if line.startswith("+."):
-                suf.append(line[2:])
-            elif line:
-                exact.append(line)
-    r = {}
-    if suf:
-        r["domain_suffix"] = suf
-    if exact:
-        r["domain"] = exact
-    return {"version": 3, "rules": [r] if r else []}
-
-
-def sb_rule_count(path):
-    """sing-box source 规则集里的条目数（广告拦截页显示「已加载」用；sing-box 的 clash_api 不提供规则集信息）"""
-    try:
-        with open(path) as f:
-            j = json.load(f)
-    except (OSError, ValueError):
-        return None
-    return sum(len(v) for r in j.get("rules") or [] if isinstance(r, dict) for v in r.values() if isinstance(v, list))
-
-
-def sb_ab_loaded(d):
-    """{"ad-xxx": 条目数}：只统计配置里实际引用、且已转换好的广告拦截规则集"""
-    out = {}
-    for tag, rsd in sb_rule_need(d).items():
-        if rsd.get("kind") == "adblock":
-            path = os.path.join(SB_RULE_DIR, rsd["path"])
-            if os.path.isfile(path) and os.path.getsize(path) > 0:
-                out[tag] = sb_rule_count(path)
-    return out
-
-
-ASSETS_WAIT = 150  # 并发下载规则集整体最多等这么多秒
-
-
-def sb_sync_assets(d, force=False, need=None, wait=None, geo_force=False):
-    """下载 / 转换 sing-box 需要的规则集文件；返回失败列表。wait：整体最多等多少秒（默认 ASSETS_WAIT）。
-    geo_force：这一轮转换出的规则集里引用的 geosite-*.srs 已有也重新下载（单个规则集「更新」用，v9.2.11）"""
-    migrate_ruleset_cache(d)  # 旧版文件名的规则集文件先改名，免得按新文件名全部重新下载
-    if need is None:
-        need = sb_rule_need(d)
-    gh = (d.get("gh_proxy") or "").rstrip("/")
-    os.makedirs(SB_RULE_DIR, exist_ok=True)
-    bad = []
-    bad_lock = threading.Lock()
-    late = threading.Event()  # 整体超时后置位：仍卡着的线程迟到时不再写文件
-
-    def one(tag, rsd):
-        """单个规则集：下载 / 转换 / 写文件（每个规则集独立文件，线程间无冲突）"""
-        path = os.path.join(SB_RULE_DIR, rsd["path"])
-        try:
-            if rsd["kind"] == "adblock":
-                if os.path.isfile(rsd["src"]) and (force or not os.path.isfile(path) or os.path.getmtime(rsd["src"]) > os.path.getmtime(path)):
-                    write_json(path, sb_adblock_source(rsd["src"]))
-                return
-            if os.path.isfile(path) and os.path.getsize(path) > 0 and not force:
-                return
-            urls = ([gh + "/" + rsd["url"]] if gh and "github" in rsd["url"] else []) + [rsd["url"]]
-            data, err = None, ""
-            for u in urls:
-                for use_proxy in ((True, False) if core_alive() else (False,)):
-                    try:
-                        dl_check(u, via_proxy=use_proxy)  # SSRF 防护：直连时校验 DNS，走代理时由代理解析（字面内网 IP 永远拦截）
-                    except IOError as e:
-                        err = str(e)[:120]
-                        continue
-                    try:
-                        with proxy_opener(use_proxy).open(urllib.request.Request(u, headers={"User-Agent": UA}), timeout=30) as r:
-                            data = read_full(r, 40 << 20)
-                        break
-                    except Exception as e:
-                        err = str(e)[:120]
-                if data is not None:
-                    break
-            if data is None:
-                raise IOError(err or "下载失败")
-            if late.is_set():
-                return
-            if rsd["kind"] in ("geo", "srs"):
-                if not data.startswith(b"SRS"):
-                    raise ValueError("不是有效的 .srs 文件")
-                # 唯一临时文件 + 改名：以前固定用 path + ".tmp"，两个线程同时下载同一个规则集（保存时补下载与定时更新）会互相截断
-                _atomic_write(path, data, 0o644)
-            else:
-                skipped, geos = [], []
-                src = _rule_lines_to_source(data.decode("utf-8", "ignore"), rsd["behavior"], rsd["format"], skipped, geos)
-                if not src["rules"] and not geos:
-                    raise ValueError("没有解析出任何规则")
-                write_json(path, src)
-                if geos:  # 只有 GEOSITE 的规则集（如 GEOSITE,category-ads-all）：规则集文件为空，靠引用它的规则同时引用 geosite-*.srs
-                    write_json(path + ".geo", geos)
-                elif os.path.exists(path + ".geo"):
-                    os.remove(path + ".geo")
-                if skipped:  # 跳过的条目记下来，生成配置时在兼容提示里列出
-                    write_json(path + ".skip", {"n": len(skipped), "sample": [x[:60] for x in skipped[:3]]})
-                elif os.path.exists(path + ".skip"):
-                    os.remove(path + ".skip")
-        except Exception as e:
-            with bad_lock:
-                bad.append(f"{tag}：{e}")
-
-    items = list(need.items())
-    ths = [threading.Thread(target=one, args=(tag, rsd), daemon=True) for tag, rsd in items]
-    for t in ths:
-        t.start()
-    end = time.time() + (wait or ASSETS_WAIT)  # 整体最多等 ASSETS_WAIT 秒（以前逐个 join(150)，几个都卡住时要等 N×150 秒）
-    for t in ths:
-        t.join(max(0.1, end - time.time()))
-    late.set()
-    with bad_lock:  # 返回快照：超时线程之后的结果不影响这里
-        out = list(bad) + [f"{tag}：下载超时" for (tag, _), t in zip(items, ths) if t.is_alive()]
-    # v9.2.9：这一轮刚转换出的规则集里有 GEOSITE 分类的，对应的 geosite-*.srs 还没有就接着下载（否则要等下一次保存 / 更新）
-    extra = {}
-    for tag, rsd in items:
-        if rsd.get("kind") == "convert":
-            for g in _geo_note(os.path.join(SB_RULE_DIR, rsd["path"])):
-                gt, ge = geo_srs_entry("geosite", g)
-                gp = os.path.join(SB_RULE_DIR, ge["path"])
-                if gt not in need and (geo_force or not (os.path.isfile(gp) and os.path.getsize(gp) > 0)):
-                    extra[gt] = ge
-    if extra:
-        out += sb_sync_assets(d, force=geo_force, need=extra, wait=wait)
-    return out
-
-
-def sb_update_ruleset(d, name):
-    """规则集页「更新」（PUT /providers/rules/<名>）→ (HTTP 状态, 失败列表)。v9.2.11：
-    - 同地址被合并的规则集（ruledup.rs_alias）更新实际生效的那个；以前它不在需求表里，什么也没下载却回「已更新」；
-    - 规则集里引用的 GEOSITE 分类（如预设 ads 的 category-ads-all）对应的 geosite-*.srs 一并重新下载：
-      这类规则集的内容几乎全在分类里，只重下 1 行的 yaml 等于没更新；
-    - 不存在的规则集回 404，sing-box 用不了的（.mrs）回 400 并说明原因，不再一律 204"""
-    real = ruledup.rs_alias(d, dns_cfg(d)).get(name, name)
-    need = sb_rule_need(d)
-    if real in need:
-        return 200, sb_sync_assets(d, force=True, need={real: need[real]}, geo_force=True)
-    r = next((x for x in d.get("rulesets") or [] if isinstance(x, dict) and x.get("name") == real), None)
-    if r is None:
-        return 404, [f"规则集「{name}」不存在"]
-    return 400, [f"规则集「{name}」在 sing-box 下没有可下载的文件（.mrs 是 mihomo 专用格式，可改用 .srs 地址）"]
-
-
-def rs_changed(prev, d):
-    """/api/settings 保存规则集：新增的、或地址 / 类型 / 格式变了（同名替换）的规则集名"""
-    def sig(r):
-        return r.get("url"), r.get("behavior", "domain"), r.get("format", "yaml")
-    old = {r.get("name"): sig(r) for r in (prev or {}).get("rulesets") or [] if isinstance(r, dict)}
-    return [r["name"] for r in d.get("rulesets") or [] if isinstance(r, dict) and old.get(r.get("name")) != sig(r)]
-
-
-def sb_refresh_rulesets(d, names):
-    """新增 / 换了地址、类型、格式的规则集立即（强制）下载转换；返回失败列表。
-    以前本地已有同名文件（rs-<名>.json）就一直沿用旧地址、旧类型转换出的内容（sb_fetch_missing 只补缺失的文件），
-    要等定时更新或手动「更新」才换"""
-    want = set(names)
-    need = {k: v for k, v in sb_rule_need(d).items() if k in want and v.get("kind") != "adblock"}
-    return sb_sync_assets(d, force=True, need=need, wait=MISSING_WAIT) if need else []
-
-
-def sb_drop_ruleset_files(d, names):
-    """当前不是 sing-box 时：删掉这些规则集已转换好的 sing-box 文件，切换到 sing-box 时按新地址重新下载（否则沿用旧内容）"""
-    want = set(names)
-    for tag, rsd in sb_rule_need(d).items():
-        if tag in want and rsd.get("kind") != "adblock":
-            for p in (rsd["path"], rsd["path"] + ".skip", rsd["path"] + ".geo"):
-                try:
-                    os.remove(os.path.join(SB_RULE_DIR, p))
-                except OSError:
-                    pass
-    # 旧版文件名（rs-<safe(名)>，不带哈希）的文件一并删掉：否则随后 write_config 里的 migrate_ruleset_cache
-    # 把它改名成新文件名，切换到 sing-box 时照样沿用旧地址的内容
-    for n in want:
-        if isinstance(n, str):
-            for ext in RS_SB_EXTS:
-                try:
-                    os.remove(os.path.join(SB_RULE_DIR, f"rs-{safe(n)}.{ext}"))
-                except OSError:
-                    pass
-
-
-MISSING_WAIT = 45  # 保存设置时补下缺失规则集：整体最多等这么多秒（不阻塞太久，下不来的规则照旧跳过并提示）
-MISSING_COOLDOWN = 600  # 下载失败的规则集 10 分钟内不再在保存时重试（GitHub 不通时每次保存都要白等）
-_MISSING_FAIL = {}
-
-
-def sb_fetch_missing(d):
-    """sing-box：新引用、本地还没有的 GEO / 规则集文件先下载好再生成配置；返回失败列表。
-    以前只有切换内核、定时 GEO 更新、手动「更新」规则集才下载：新加的 GEOSITE / GEOIP 自定义规则、规则集订阅
-    （如「Apple 直连」「微软 直连」）、引用 geosite 的 DNS 策略保存后提示「已生效」，实际因文件不存在被整条跳过，
-    要等下一次 GEO 更新才生效。已有的文件不重下（不受影响），广告列表照旧由 _gen_config 转换"""
-    now = time.time()
-    need = {}
-    for tag, rsd in sb_rule_need(d).items():
-        if rsd["kind"] == "adblock":
-            continue
-        path = os.path.join(SB_RULE_DIR, rsd["path"])
-        if os.path.isfile(path) and os.path.getsize(path) > 0:
-            _MISSING_FAIL.pop(tag, None)
-        elif now - _MISSING_FAIL.get(tag, 0) >= MISSING_COOLDOWN:
-            need[tag] = rsd
-    if not need:
-        return []
-    bad = sb_sync_assets(d, need=need, wait=MISSING_WAIT)
-    for tag, rsd in need.items():
-        path = os.path.join(SB_RULE_DIR, rsd["path"])
-        if not (os.path.isfile(path) and os.path.getsize(path) > 0):
-            _MISSING_FAIL[tag] = time.time()
-    return bad
-
-
-def write_sb_config(d, path=None):
-    os.makedirs(SB_DIR, exist_ok=True)
-    if path is None:
-        migrate_ruleset_cache(d)
-    hotswitch.write_flags(d)  # 切换不断连的开关文件（sb_rule_set_defs 只收本地已有的文件）
-    conf, warn, _ = build_singbox(d)
-    SB_STATE["warn"] = warn
-    path = path or SB_CONF
-    write_atomic(path, conf)
-    return path
-
-
-def check_sb_config(path, binp=None):
-    binp = binp or SB_BIN
-    if not os.path.isfile(binp):
-        return True, ""
-    code, out = sh(f"'{binp}' check -c '{path}' -D '{SB_DIR}'", timeout=90)
-    if code == 0:
-        return True, ""
-    lines = [l for l in out.splitlines() if "FATAL" in l or "ERROR" in l or "error" in l.lower()]
-    return False, "\\n".join(lines[-3:]) or out[-400:]
-
-
-def write_active_config(d=None):
-    d = d or load()
-    if active_core(d) == "singbox":
-        return write_sb_config(d)
-    if active_core(d) == "honk":
-        from .honk import write_honk_config
-        return write_honk_config(d)
-    return write_config(d)
-
-
-def core_pid():
-    try:
-        with open(CORE_PID) as f:
-            pid = int(f.read().strip())
-        os.kill(pid, 0)
-        return pid
-    except Exception:
-        return 0
-
-
-def _proc_start(pid):
-    """进程启动时刻（Unix 时间），取不到返回 None"""
-    try:
-        with open(f"/proc/{pid}/stat") as f:
-            ticks = int(f.read().rsplit(")", 1)[1].split()[19])
-        with open("/proc/stat") as f:
-            btime = next(int(l.split()[1]) for l in f if l.startswith("btime "))
-        return btime + ticks / os.sysconf("SC_CLK_TCK")
-    except Exception:
-        return None
-
-
-def sb_running_current():
-    """正在运行的 sing-box 加载的是不是磁盘上这份配置：进程在跑、控制端口应答，且配置文件在进程启动
-    （或这个进程上次成功热重载）之后没有再被改过。判断不了一律返回 False（照旧重载，宁可断一下也不跑旧配置）"""
-    pid = core_pid()
-    if not pid:
-        return False
-    try:
-        mt = os.path.getmtime(SB_CONF)
-    except OSError:
-        return False
-    start = _proc_start(pid)
-    if start is None:
-        return False
-    ok = SB_STATE.get("reload_ok")
-    loaded = max(start, ok[1] if ok and ok[0] == pid else 0)
-    return mt <= loaded and core_alive()
-
-
-def sb_log_error():
-    """sing-box 日志里最后一条 FATAL / ERROR"""
-    try:
-        with open(MIHOMO_LOG, "rb") as f:
-            f.seek(0, 2)
-            f.seek(max(0, f.tell() - 16 * 1024))
-            lines = f.read().decode("utf-8", "ignore").splitlines()
-    except OSError:
-        return ""
-    for line in reversed(lines):
-        if "FATAL" in line or " ERROR " in line:
-            return re.sub(r"^(\\S+\\s+){0,3}(FATAL|ERROR)(\\[\\d+\\])?\\s*", "", line.strip())[-200:]
-    return ""
-
-
-def _log_size():
-    try:
-        return os.path.getsize(MIHOMO_LOG)
-    except OSError:
-        return 0
-
-
-def _log_since(off):
-    """日志从 off 起新增的内容（文件被截断 / 清理过则从头读），最多读 64KB"""
-    try:
-        with open(MIHOMO_LOG, "rb") as f:
-            f.seek(0, 2)
-            end = f.tell()
-            if end < off:
-                off = 0
-            f.seek(max(off, end - 64 * 1024))
-            return f.read().decode("utf-8", "ignore")
-    except OSError:
-        return ""
-
-
-def _pid_alive(pid):
-    try:
-        os.kill(pid, 0)
-        return True
-    except OSError:
-        return False
-
-
-SB_RELOAD_WAIT = 60.0  # 最多等 60 秒：小路由上 SIGHUP 后先 check 新配置（大订阅 / 规则集要好几秒），再关旧实例、启动新实例
-SB_RELOAD_NOMARK = 40.0  # 日志里一直没有「sing-box started」（日志被清）时，控制端口应答且进程在，等满 40 秒才算成功
-
-
-def sb_hot_reload():
-    """sing-box 收到 SIGHUP 会先 check 新配置，通过则关闭旧实例、按新配置重建（透明代理规则不受影响）；进程不在时重启服务。
-
-    以前 SIGHUP 后 0.5 秒控制端口一应答就算成功，应答的可能还是没来得及关闭的旧实例。现在以日志为准：
-    SIGHUP 之后出现「sing-box started」且控制端口应答 → 成功；出现「reload service」错误（新配置被拒，旧实例继续跑）
-    或进程退出 → 失败，交给 reload_core 回滚。
-    v10.2.6 / v8.3.8：以前没等到标记 6 秒后控制端口一应答就算成功，可 sing-box 收到 SIGHUP 后要先 check 新配置，
-    这几秒里应答的是旧实例；面板随即把看门狗暂停缩短到 5 秒，旧实例关闭、新实例启动期间控制端口不通，
-    看门狗就误判「控制接口无响应（进程仍在）」把核心重启（更新广告规则、订阅后最常见）"""
-    pid = core_pid()
-    if pid:
-        try:
-            wd_hold(SB_RELOAD_WAIT + 30, "sing-box 重载配置")  # 重载期间控制端口短暂不可用，看门狗不要当成故障
-            off = _log_size()
-            os.kill(pid, signal.SIGHUP)
-            t0 = time.time()
-            while time.time() - t0 < SB_RELOAD_WAIT:
-                time.sleep(0.5)
-                if not _pid_alive(pid):
-                    return False, "sing-box 重载后进程已退出，请查看日志"
-                new = _log_since(off)
-                m = re.search(r"(?:ERROR|FATAL)[^\\n]*reload service[^\\n]*", new)
-                if m:
-                    return False, "sing-box 拒绝了新配置：" + m.group(0)[-200:]
-                started = "sing-box started" in new
-                if (started or time.time() - t0 >= SB_RELOAD_NOMARK) and core_alive():
-                    SB_STATE["reload_ok"] = (pid, time.time())
-                    wd_hold(5, "sing-box 重载配置", reset=True)  # 已确认恢复：缩短看门狗暂停期
-                    return True, "配置已重载"
-            return False, "sing-box 重载后未响应，请查看日志"
-        except OSError:
-            pass
-    svc_restart(timeout=90)
-    return True, "已写入配置并重启 sing-box"
-
-
-_VER = {}  # 路径 → ((mtime, 大小), 版本号)；内核切换页 / 更新页每次打开都要查当前版和 .bak，以前每次执行 version（最长 15 秒）
-
-
-def sb_version(path=None):
-    path = path or SB_BIN
-    try:
-        st = os.stat(path)
-    except OSError:
-        return ""
-    if not os.path.isfile(path):
-        return ""
-    key = (st.st_mtime_ns, st.st_size)
-    hit = _VER.get(path)
-    if hit and hit[0] == key:
-        return hit[1]
-    code, out = sh(f"{shlex.quote(path)} version", timeout=15)
-    m = re.search(r"sing-box version (\\S+)", out) if code == 0 else None
-    if m:  # 失败（繁忙超时等）不缓存
-        _VER[path] = (key, m.group(1))
-    return m.group(1) if m else ""
-
-
-_FORK = {"key": None, "v": False}
-_NATIVE = {"key": None, "v": False}
-CAP_RETRY = 60  # 执行 version 失败（繁忙超时、内存不足）时不缓存结果，过这么多秒再试
-
-
-def _cap_cached(cache, path, default, probe):
-    """按程序文件 mtime + 大小缓存 sing-box 能力检测，/api/state 轮询不用每次执行 version。
-    probe() 返回 (成功?, 值)；失败时返回 default 且不缓存，以免一次超时把错误结果一直留到换内核
-    （例：gVisor 误判为有 → 1.15 内核写入 mixed 启动失败，TUN 模式下局域网断网）"""
-    try:
-        st = os.stat(path)
-    except OSError:
-        return default
-    key = (path, st.st_mtime_ns, st.st_size)
-    if cache["key"] == key:
-        return cache["v"]
-    if cache.get("fail") == key and time.time() < cache.get("retry", 0):
-        return default
-    ok, v = probe()
-    if ok:
-        cache.update(key=key, v=v, fail=None)
-        return v
-    cache.update(fail=key, retry=time.time() + CAP_RETRY)
-    return default
-
-
-def _check_probe(path, cfg):
-    """用最小配置跑一次 sing-box check：通过 → (True, True)；明确报 unknown（不认识的字段）才缓存 False，超时等错误下次再试"""
-    import tempfile
-    fd, tmp = tempfile.mkstemp(suffix=".json")
-    try:
-        with os.fdopen(fd, "w") as f:
-            json.dump(cfg, f)
-        code, out = sh(f"{shlex.quote(path)} check -c {shlex.quote(tmp)}", timeout=15)
-    finally:
-        os.unlink(tmp)
-    if code == 0:
-        return True, True
-    return "unknown" in out, False
-
-
-_UNIFIED = {"key": None, "v": False}
-UNIFIED_PROBE = {"log": {"disabled": True}, "outbounds": [{"type": "direct", "tag": "d"}], "experimental": {"urltest_unified_delay": True}}
-
-
-def sb_has_unified(path=None):
-    """内核支持 experimental.urltest_unified_delay 吗（reF1nd / MiChongs 魔改版有，官方版没有）。
-    sing-box 默认测速用新连接、把 TCP + 代理握手 + TLS 全算进延迟，同一节点数值是 mihomo（unified-delay）的 2–4 倍；
-    开了以后与 mihomo 一样只计一次往返，竞技组按真实延迟挑节点"""
-    path = path or SB_BIN
-    return _cap_cached(_UNIFIED, path, False, lambda: _check_probe(path, UNIFIED_PROBE))
-
-
-def sb_tun_native(path=None):
-    """sing-box 1.15+ 有 sing-tun 自有协议栈（不写 stack 时使用，官方已废弃 stack，1.17 移除）"""
-    path = path or SB_BIN
-
-    def probe():
-        v = sb_version(path)
-        m = re.match(r"(\\d+)\\.(\\d+)\\.", v or "")
-        return bool(v), bool(m) and (int(m.group(1)), int(m.group(2))) >= (1, 15)
-    return _cap_cached(_NATIVE, path, False, probe)
-
-
-_DNSRACE = {"key": None, "v": False}
-
-
-def sb_dns_race_ok(path=None):
-    """sing-box 1.14+ 才有 DNS 规则动作 evaluate / respond 与 race（直连 DNS 首选 + 备用并发查询用）；旧内核写了 check 报错"""
-    path = path or SB_BIN
-
-    def probe():
-        v = sb_version(path)
-        m = re.match(r"(\\d+)\\.(\\d+)\\.", v or "")
-        return bool(v), bool(m) and (int(m.group(1)), int(m.group(2))) >= (1, 14)
-    return _cap_cached(_DNSRACE, path, False, probe)
-
-
-def sb_tun_stack(stack, path=None):
-    """sing-box 实际要写的协议栈：没编译 gVisor 时 gvisor / mixed（UDP 走 gVisor）会在启动时报
-    「gVisor is not included in this build」退出（sing-box check 不建协议栈、校验照样通过）。1.15+ 官方构建默认都不带 gVisor
-    （reF1nd、MiChongs 的 1.15 预览版也没有），这时改用 auto（自有协议栈），旧内核改用 system"""
-    if stack in ("gvisor", "mixed") and not sb_has_gvisor(path):
-        return "auto" if sb_tun_native(path) else "system"
-    return stack if stack in ("auto", "system", "gvisor", "mixed") else "auto"
-_GVISOR = {"key": None, "v": True}
-
-
-def sb_has_gvisor(path=None):
-    """sing-box 有没有编译 gVisor（version 输出的 Tags 里有 with_gvisor）。1.14 及以前的官方版、reF1nd 正式版一般有；1.15+ 官方默认不再编译（reF1nd / MiChongs 预览版也没有），
-    TUN 用 gvisor / mixed 协议栈会启动失败。读不到 Tags（没装、旧版本不输出）时按有处理，不改用户的设置"""
-    path = path or SB_BIN
-
-    def probe():
-        code, out = sh(f"{shlex.quote(path)} version", timeout=15)
-        m = re.search(r"^Tags:\\s*(\\S+)", out, re.M) if code == 0 else None
-        return code == 0, not m or "with_gvisor" in m.group(1).split(",")
-    return _cap_cached(_GVISOR, path, True, probe)
-
-
-def tun_stack_tip():
-    """TUN 起不来时的协议栈建议：没编译 gVisor 的内核选 gvisor 会被自动改掉，建议了也没用"""
-    if active_core() == "singbox":
-        if not sb_has_gvisor():
-            return "换用「默认」或 system 协议栈" if sb_tun_native() else "换用 system 协议栈"
-    elif not mh_has_gvisor():
-        return "换用 system 协议栈"
-    return "换用 gvisor 协议栈"
-OFFICIAL_VER = re.compile(r"^\\d+\\.\\d+\\.\\d+(?:-(?:alpha|beta|rc)\\.\\d+)?$")
-
-
-def sb_is_fork(path=None):
-    """当前 sing-box 是不是魔改版（版本号带官方没有的后缀，如 1.15.0-alpha.12-xiaobaf14g.8）。
-    魔改版才有 loadbalance 出站组；按程序文件的 mtime + 大小缓存，避免每次生成配置都执行一次 version"""
-    path = path or SB_BIN
-
-    def probe():
-        v = sb_version(path)
-        return bool(v), bool(v) and not OFFICIAL_VER.match(v)
-    return _cap_cached(_FORK, path, False, probe)
-
-
-def iso_utc(t):
-    g = time.gmtime(t)
-    return "%04d-%02d-%02dT%02d:%02d:%02dZ" % g[:6]
-
-
-def sb_fake_providers(d, px=None):
-    """sing-box 没有 proxy-provider：按 mihomo /providers/proxies 的格式拼出订阅节点及其延迟，前端无需区分内核。
-    px：调用方已经取到的 /proxies 的 proxies 部分（/api/px 传进来，省掉一次向核心要整份 /proxies）"""
-    if px is None:
-        px = (core_json("/proxies", timeout=5) or {}).get("proxies") or {}
-    out = {}
-    pn = sb_provider_nodes(d)  # 只算一次：以前每个订阅都重新算一遍全部订阅的节点名单（N 个订阅读 N² 次订阅缓存）
-    for s in d["subs"]:
-        c = sb_sub_meta(s["name"])
-        names = pn.get(s["name"], [])
-        upd = c.get("updated")
-        out[s["name"]] = {"name": s["name"], "type": "Proxy", "vehicleType": "HTTP",
-                          "updatedAt": iso_utc(upd) if upd else "",
-                          "subscriptionInfo": c.get("info") or {},
-                          "proxies": [dict({"name": n, "type": (px.get(n) or {}).get("type", ""), "history": []}, **(px.get(n) or {}))
-                                      for n in names]}
-    return {"providers": out}
-
-
-def sb_fake_rule_providers(d):
-    """规则集 providers 信息（前端规则集页用；sing-box 的 clash_api 不提供规则集信息）。
-    v9.2.10：ruleCount 以前固定写 0，规则集更新后也显示 0。现在用转换后的 source 文件计数（sb_rule_count）；
-    .srs（二进制）、还没下载、读不出时为 None（前端显示「-」）。同地址合并掉的规则集按保留的那个统计。
-    classical 规则集里的 GEOSITE 分类带 geo 列表（前端提示「含 geosite 分类」：这部分在 geosite-*.srs 里，不计入条目数）"""
-    from .ruledup import rs_alias
-    out = {}
-    need = sb_rule_need(d)
-    alias = rs_alias(d, dns_cfg(d))
-    for r in d.get("rulesets") or []:
-        rsd = need.get(r["name"]) or need.get(alias.get(r["name"], ""))
-        path = os.path.join(SB_RULE_DIR, rsd["path"]) if rsd and rsd.get("path") else ""
-        ok = bool(path) and os.path.isfile(path)
-        mt = os.path.getmtime(path) if ok else 0
-        cnt = sb_rule_count(path) if ok and path.endswith(".json") else None
-        p = {"name": r["name"], "type": "Rule", "vehicleType": "HTTP", "behavior": r.get("behavior", "domain").capitalize(),
-             "ruleCount": cnt, "updatedAt": iso_utc(mt) if mt else ""}
-        if rsd and rsd.get("geo"):
-            p["geo"] = list(rsd["geo"])
-        out[r["name"]] = p
-    return {"providers": out}
-
-'''
-_SRC['shunt.honk'] = '''"""honk-core 后端：把面板数据（手动节点 / 订阅缓存 / 自定义组 / 自定义规则 / 广告拦截）
-生成 honk 的 config.dae，并负责内核下载、GEO 数据、系统体检、配置快照与断网自动回滚。
-
-只做能直接映射到 honk 的功能：没有链式代理、聚合、7890 入站、FakeIP。
-实测（honk-core v0.1.0-beta.7 --mock-ebpf）：
-- 节点 tag 可用中文 / emoji 原名（单引号包裹），group filter: name('原名', ...) 能正确 resolve；
-- 组不能嵌套：filter: name('auto', ...) 只匹配节点，组名 resolve 出 0 个节点，
-  selector 也不能 PUT 选另一个组（400 selection is unsupported）。所以 proxy / manual
-  直接列全部节点，auto / 地区 / 自定义组是独立组，规则直接指向它们。
-"""
-import base64
-import gzip
-import hashlib
-import io
-import json
-import os
-import re
-import shutil
-import socket
-import subprocess
-import tarfile
-import threading
-import time
-import urllib.request
-from urllib.parse import quote, unquote, urlsplit
-
-from .base import CTRL_PORT, DATA_FILE, G_AI, G_AUTO, G_DIRECT, G_FINAL, G_GG, G_MANUAL, G_NF, G_OTHER, G_SEL, G_TG, G_YT, PANEL_DIR, PORT, REGIONS
-from .data import auto_name, lb_dropped_names, lb_names, lb_old_name, region_label
-from .errlog import log_err
-from .groups import clean_custom_group, gcfg, rx, sb_sub_outbounds
-
-HONK_BIN = os.environ.get("HONK_BIN", "/usr/local/bin/honk-core")
-HONK_DIR = os.environ.get("HONK_DIR", "/etc/honk")
-HONK_CONF = os.environ.get("HONK_CONF", os.path.join(HONK_DIR, "config.dae"))
-HONK_GEO_DIR = os.environ.get("HONK_GEO_DIR", os.path.join(HONK_DIR, "geo"))
-HONK_REPO = "daeuniverse/honk"
-HONK_SCENARIOS = [
-    {"key": "private", "label": "私有地址直连", "desc": "局域网 / 私有网段与 geosite:private 直连（DNS 53 除外）"},
-    {"key": "ads", "label": "广告拦截", "desc": "geosite:category-ads-all 拦截（DNS 与流量）"},
-    {"key": "quic", "label": "阻断 QUIC", "desc": "非国内 UDP 443 拦截，迫使浏览器回落 TCP 走代理"},
-    {"key": "ai", "label": "AI 服务分流", "desc": "OpenAI / Claude / Gemini 等走 ai_service 组（美 / 日 / 新节点）"},
-    {"key": "media", "label": "流媒体分流", "desc": "Netflix / Disney / YouTube / Spotify / Bahamut 走 streaming 组"},
-    {"key": "steam", "label": "Steam 国内直连", "desc": "geosite:steam@cn 与 steamcontent.com 直连"},
-    {"key": "china", "label": "国内直连", "desc": "geoip:cn 与 geosite:cn / apple-cn 等直连"},
-]
-_HONK_REGION_CODES = ["hk", "tw", "jp", "sg", "us", "kr", "gb", "de", "fr", "nl", "ca",
-                      "au", "ru", "in", "tr", "my", "th", "vn", "ph", "ar", "br"]
-_HONK_GROUP_TAGS = {"proxy", "auto", "manual", "ai_service", "streaming", "direct", "block", "GLOBAL"}
-# 实测 beta.7 节点协议只有 socks5/socks4/socks4a/ss/trojan/anytls/vmess/vless/hysteria2/hysteria/hy2/tuic/juicity，
-# http/https 代理节点会让整份配置 fatal，只能跳过
-_HONK_LINK_SCHEMES = {"ss", "vmess", "vless", "trojan", "hysteria2", "hy2", "tuic", "anytls",
-                      "socks", "socks5", "socks5h"}
-
-
-def honk_cfg(d):
-    """d["honk"] 合并默认值；check_interval / deadman 单位秒"""
-    raw = d.get("honk") if isinstance(d, dict) else None
-    raw = raw if isinstance(raw, dict) else {}
-    sc = {"private": True, "ads": False, "quic": True, "ai": True, "media": True, "steam": True, "china": True}
-    if isinstance(raw.get("scenarios"), dict):
-        for k in sc:
-            if k in raw["scenarios"]:
-                sc[k] = bool(raw["scenarios"][k])
-
-    def _int(key, default, lo, hi):
-        try:
-            return max(lo, min(hi, int(raw.get(key))))
-        except (TypeError, ValueError):
-            return default
-
-    out = {"preset": bool(raw.get("preset", True)), "scenarios": sc,
-           "check_interval": _int("check_interval", 300, 30, 3600),
-           "deadman": _int("deadman", 60, 0, 3600)}
-    for k in ("lan_interface", "wan_interface"):  # 可选：手填接口名（逗号分隔），不填 honk 自动识别
-        v = str(raw.get(k) or "").strip()
-        if v and re.fullmatch(r"[A-Za-z0-9_.\\-,]+", v):
-            out[k] = v
-    return out
-
-
-def _honk_q(s):
-    """单引号包裹的配置值：去掉引号 / 换行 / 尾部反斜杠（会转义掉收尾引号）"""
-    return "'" + str(s).replace("'", "%27").replace("\\n", "").replace("\\r", "").rstrip("\\\\") + "'"
-
-
-def _honk_node_tag(name, idx, used, warn):
-    """节点 tag 直接用原名（中文 / emoji 可用）；含单引号 / 换行或与组 tag 冲突时才改名"""
-    tag = str(name or "").strip()
-    clean = tag.replace("'", "’").replace("\\n", " ").replace("\\r", " ").rstrip("\\\\").strip()
-    if not clean:
-        clean = f"n_{idx}"
-    if clean != tag:
-        warn.append(f"节点名含单引号 / 换行，honk 里改名为「{clean}」（原名「{tag}」）")
-    tag = clean
-    if tag in _HONK_GROUP_TAGS or tag in _HONK_REGION_CODES:
-        warn.append(f"节点名「{tag}」与 honk 策略组同名，改名为「{tag} (node)」")
-        tag = tag + " (node)"
-    base, k = tag, 2
-    while tag in used:
-        tag, k = f"{base} ({k})", k + 1
-    if tag != base:
-        warn.append(f"节点重名「{base}」，honk 里改名为「{tag}」")
-    used.add(tag)
-    return tag
-
-
-def _honk_group_tag(name, idx, used):
-    """组 tag 必须 ASCII（中文组名在 routing / dns 引用时 honk 报错）：提取 ASCII 部分，没有就 custom_<序号>"""
-    tag = re.sub(r"[^A-Za-z0-9_]+", "_", str(name or "")).strip("_")
-    if not tag:
-        tag = f"custom_{idx}"
-    elif tag[0].isdigit():
-        tag = "g_" + tag
-    base, k = tag, 2
-    while tag.lower() in {u.lower() for u in used}:
-        tag, k = f"{base}_{k}", k + 1
-    used.add(tag)
-    return tag
-
-
-def _honk_hostport(server, port):
-    server = str(server or "").strip()
-    if ":" in server and not server.startswith("["):
-        server = f"[{server}]"
-    return f"{server}:{int(port)}"
-
-
-def _honk_tls_params(p, sni_key="servername"):
-    """proxy 字典的 TLS 字段 → URI 查询参数 dict"""
-    q = {}
-    sni = p.get(sni_key) or p.get("sni") or p.get("servername")
-    if sni:
-        q["sni"] = str(sni)
-    if p.get("skip-cert-verify"):
-        q["allowInsecure"] = "1"
-    alpn = p.get("alpn")
-    if alpn:
-        q["alpn"] = ",".join(str(a) for a in alpn) if isinstance(alpn, list) else str(alpn)
-    fp = p.get("client-fingerprint")
-    if fp and fp != "none":
-        q["fp"] = "chrome" if fp == "random" else str(fp)
-    return q
-
-
-def _honk_transport_params(p):
-    """proxy 字典的传输层 → (type, 查询参数)"""
-    net = str(p.get("network") or "tcp").lower()
-    q = {}
-    if net == "ws":
-        o = p.get("ws-opts") or {}
-        q["path"] = str(o.get("path") or "/")
-        host = (o.get("headers") or {}).get("Host")
-        if host:
-            q["host"] = str(host[0] if isinstance(host, list) else host)
-        return ("httpupgrade" if o.get("v2ray-http-upgrade") else "ws"), q
-    if net == "grpc":
-        q["serviceName"] = str((p.get("grpc-opts") or {}).get("grpc-service-name") or "")
-        return "grpc", q
-    if net in ("h2", "http"):
-        o = p.get("h2-opts") or p.get("http-opts") or {}
-        path = o.get("path") or "/"
-        q["path"] = str(path[0] if isinstance(path, list) else path)
-        host = o.get("host") or (o.get("headers") or {}).get("Host")
-        if host:
-            q["host"] = str(host[0] if isinstance(host, list) else host)
-        return net, q
-    return "tcp", q
-
-
-def _honk_qs(q):
-    items = [(k, v) for k, v in q.items() if v not in (None, "")]
-    return ("?" + "&".join(f"{k}={quote(str(v), safe='')}" for k, v in items)) if items else ""
-
-
-def _honk_uri_from_proxy(p, name):
-    """订阅节点 proxy 字典（mihomo 字段，见 links.py / sb_nodes.py）→ 分享 URI；不支持抛 ValueError"""
-    if p.get("dialer-proxy") and p["dialer-proxy"] != "DIRECT":
-        raise ValueError("链式代理（dialer-proxy）honk 不支持")
-    t = str(p.get("type") or "").lower()
-    server, port = p.get("server"), p.get("port")
-    if not server or not port:
-        raise ValueError("缺少服务器或端口")
-    hp = _honk_hostport(server, port)
-    frag = "#" + quote(str(name), safe="")
-    if t == "ss":
-        userinfo = base64.urlsafe_b64encode(
-            f"{p.get('cipher') or ''}:{p.get('password') or ''}".encode()).decode().rstrip("=")
-        q = {}
-        pl, po = p.get("plugin"), p.get("plugin-opts") or {}
-        if pl == "obfs":
-            q["plugin"] = f"obfs-local;obfs={po.get('mode', 'http')};obfs-host={po.get('host', 'bing.com')}"
-        elif pl == "v2ray-plugin":
-            parts = [f"mode={po.get('mode', 'websocket')}"]
-            if po.get("host"):
-                parts.append(f"host={po['host']}")
-            if po.get("path"):
-                parts.append(f"path={po['path']}")
-            if po.get("tls"):
-                parts.append("tls")
-            q["plugin"] = "v2ray-plugin;" + ";".join(parts)
-        elif pl:
-            raise ValueError(f"ss 插件 {pl} 不支持")
-        return f"ss://{userinfo}@{hp}{_honk_qs(q)}{frag}"
-    if t == "vmess":
-        net, tq = _honk_transport_params(p)
-        j = {"v": "2", "ps": str(name), "add": str(server), "port": str(int(port)),
-             "id": str(p.get("uuid") or ""), "aid": str(int(p.get("alterId") or 0)),
-             "scy": str(p.get("cipher") or "auto"), "net": "h2" if net == "http" else net,
-             "type": "http" if net == "http" and not p.get("tls") else "none",
-             "host": tq.get("host", ""), "path": tq.get("path") or tq.get("serviceName", ""),
-             "tls": "tls" if p.get("tls") else "", "sni": str(p.get("servername") or p.get("sni") or "")}
-        if p.get("alpn"):
-            j["alpn"] = ",".join(str(a) for a in p["alpn"]) if isinstance(p["alpn"], list) else str(p["alpn"])
-        if p.get("client-fingerprint"):
-            j["fp"] = str(p["client-fingerprint"])
-        return "vmess://" + base64.b64encode(json.dumps(j, ensure_ascii=False).encode()).decode()
-    if t in ("vless", "trojan"):
-        q = _honk_tls_params(p, "sni" if t == "trojan" else "servername")
-        ro = p.get("reality-opts") or {}
-        if ro:
-            q.update(security="reality", pbk=str(ro.get("public-key") or ""), sid=str(ro.get("short-id") or ""))
-            q.setdefault("fp", "chrome")
-        elif p.get("tls") or t == "trojan":
-            q["security"] = "tls"
-        net, tq = _honk_transport_params(p)
-        q.update(tq)
-        q["type"] = net
-        if t == "vless":
-            q["encryption"] = str(p.get("encryption") or "none")
-            if p.get("flow"):
-                q["flow"] = str(p["flow"])
-            user = quote(str(p.get("uuid") or ""), safe="")
-        else:
-            user = quote(str(p.get("password") or ""), safe="")
-        return f"{t}://{user}@{hp}{_honk_qs(q)}{frag}"
-    if t == "hysteria2":
-        q = _honk_tls_params(p, "sni")
-        if "allowInsecure" in q:
-            q["insecure"] = q.pop("allowInsecure")
-        q.pop("fp", None)
-        if p.get("obfs") and p["obfs"] != "none":
-            q["obfs"] = str(p["obfs"])
-            q["obfs-password"] = str(p.get("obfs-password") or "")
-        if p.get("ports"):
-            q["mport"] = str(p["ports"]).replace(":", "-")
-        hop = p.get("hop-interval") or p.get("hop_interval")
-        if hop:
-            q["hop_interval"] = str(hop)
-        return f"hysteria2://{quote(str(p.get('password') or ''), safe='')}@{hp}{_honk_qs(q)}{frag}"
-    if t == "tuic":
-        q = _honk_tls_params(p, "sni")
-        q.pop("fp", None)
-        q.setdefault("alpn", "h3")
-        q["congestion_control"] = str(p.get("congestion-controller") or "bbr")
-        q["udp_relay_mode"] = str(p.get("udp-relay-mode") or "native")
-        if p.get("disable-sni"):
-            q["disable_sni"] = "1"
-        user = quote(str(p.get("uuid") or ""), safe="")
-        pw = quote(str(p.get("password") or ""), safe="")
-        return f"tuic://{user}:{pw}@{hp}{_honk_qs(q)}{frag}"
-    if t == "anytls":
-        q = _honk_tls_params(p, "sni")
-        return f"anytls://{quote(str(p.get('password') or ''), safe='')}@{hp}{_honk_qs(q)}{frag}"
-    if t == "http":
-        raise ValueError("http 代理协议 honk 不支持")
-    if t == "socks5":
-        user = ""
-        if p.get("username"):
-            user = quote(str(p["username"]), safe="") + ":" + quote(str(p.get("password") or ""), safe="") + "@"
-        return f"socks5://{user}{hp}{frag}"
-    if t in ("ssr", "snell"):
-        raise ValueError(f"{t} 协议 honk 不支持")
-    raise ValueError(f"{t or '未知'} 协议 honk 不支持")
-
-
-def _honk_sb_to_proxy(o):
-    """sing-box 格式订阅的原始 outbound（_sb）→ mihomo 字段字典，再走 _honk_uri_from_proxy"""
-    if o.get("detour"):
-        raise ValueError("链式代理（detour）honk 不支持")
-    t = str(o.get("type") or "").lower()
-    t = {"shadowsocks": "ss", "socks": "socks5"}.get(t, t)
-    p = {"type": t, "server": o.get("server"), "port": o.get("server_port")}
-    for k in ("uuid", "password", "username", "flow", "alter_id", "security", "method",
-              "congestion_control", "udp_relay_mode", "obfs"):
-        if o.get(k) is not None:
-            p[k] = o[k]
-    if t == "ss":
-        p["cipher"] = o.get("method")
-        if o.get("plugin"):
-            opts = dict((x.split("=", 1) + [""])[:2] for x in str(o.get("plugin_opts") or "").split(";") if x)
-            if o["plugin"] in ("obfs-local", "simple-obfs", "obfs"):
-                p["plugin"] = "obfs"
-                p["plugin-opts"] = {"mode": opts.get("obfs", "http"), "host": opts.get("obfs-host", "bing.com")}
-            elif o["plugin"] == "v2ray-plugin":
-                p["plugin"] = "v2ray-plugin"
-                p["plugin-opts"] = {"mode": opts.get("mode", "websocket"), "host": opts.get("host", ""),
-                                    "path": opts.get("path", "/"), "tls": "tls" in opts}
-            else:
-                raise ValueError(f"ss 插件 {o['plugin']} 不支持")
-    if t == "vmess":
-        p["cipher"], p["alterId"] = o.get("security") or "auto", o.get("alter_id") or 0
-    if t == "tuic":
-        p["congestion-controller"] = o.get("congestion_control") or "bbr"
-        p["udp-relay-mode"] = o.get("udp_relay_mode") or "native"
-    if t == "hysteria2":
-        if isinstance(o.get("obfs"), dict):
-            p["obfs"] = o["obfs"].get("type")
-            p["obfs-password"] = o["obfs"].get("password")
-        ports = o.get("server_ports")
-        if ports:
-            p["ports"] = ",".join(str(x).replace(":", "-") for x in (ports if isinstance(ports, list) else [ports]))
-    tls = o.get("tls") or {}
-    if tls.get("enabled"):
-        p["tls"] = True
-        if tls.get("server_name"):
-            p["servername"] = p["sni"] = tls["server_name"]
-        if tls.get("insecure"):
-            p["skip-cert-verify"] = True
-        if tls.get("alpn"):
-            p["alpn"] = tls["alpn"]
-        if tls.get("disable_sni"):
-            p["disable-sni"] = True
-        utls = tls.get("utls") or {}
-        if utls.get("fingerprint"):
-            p["client-fingerprint"] = utls["fingerprint"]
-        reality = tls.get("reality") or {}
-        if reality.get("enabled"):
-            p["reality-opts"] = {"public-key": reality.get("public_key") or "", "short-id": reality.get("short_id") or ""}
-    tr = o.get("transport") or {}
-    tt = str(tr.get("type") or "").lower()
-    if tt in ("ws", "httpupgrade"):
-        p["network"] = "ws"
-        p["ws-opts"] = {"path": tr.get("path") or "/",
-                        "headers": {"Host": tr["host"]} if tr.get("host") else {},
-                        "v2ray-http-upgrade": tt == "httpupgrade"}
-    elif tt == "grpc":
-        p["network"] = "grpc"
-        p["grpc-opts"] = {"grpc-service-name": tr.get("service_name") or ""}
-    elif tt == "http":
-        p["network"] = "h2"
-        p["h2-opts"] = {"path": tr.get("path") or "/", "host": tr.get("host") or []}
-    elif tt:
-        raise ValueError(f"传输方式 {tt} 不支持")
-    return p
-
-
-def _honk_collect_nodes(d, warn):
-    """手动节点（原 link）+ 订阅节点（sb_sub_outbounds 字典转 URI）。
-    返回 [{name 显示名, tag, uri, sub 订阅名或 None, orig 订阅原名}]"""
-    nodes, used, skipped = [], set(), []
-    for n in d.get("nodes") or []:
-        if not isinstance(n, dict):
-            continue
-        proxy = n.get("proxy") or {}
-        name = str(proxy.get("name") or "").strip()
-        link = str(n.get("link") or "").strip()
-        scheme = link.split("://", 1)[0].lower() if "://" in link else ""
-        if scheme in ("ssr", "snell"):
-            skipped.append(f"{name or scheme}（{scheme} 协议 honk 不支持）")
-            continue
-        if link and scheme in _HONK_LINK_SCHEMES:
-            uri = link.replace("\\n", "").replace("\\r", "")
-        elif proxy:
-            try:
-                uri = _honk_uri_from_proxy(proxy, name)
-            except ValueError as e:
-                skipped.append(f"{name or '手动节点'}（{e}）")
-                continue
-        else:
-            skipped.append(f"{name or '手动节点'}（没有可用链接）")
-            continue
-        if not name:
-            name = unquote(urlsplit(link).fragment) if link else ""
-        tag = _honk_node_tag(name, len(nodes) + 1, used, warn)
-        nodes.append({"name": name or tag, "tag": tag, "uri": uri, "sub": None, "orig": name or tag})
-    try:
-        sub_out = sb_sub_outbounds(d)
-    except Exception as e:
-        sub_out = {}
-        warn.append(f"读取订阅节点缓存失败，honk 配置里没有订阅节点：{e}")
-    for sub_name, lst in sub_out.items():
-        for disp_name, p in lst:
-            try:
-                proxy = _honk_sb_to_proxy(p["_sb"]) if isinstance(p, dict) and p.get("_sb") else p
-                uri = _honk_uri_from_proxy(proxy, disp_name)
-            except ValueError as e:
-                skipped.append(f"{disp_name}（{e}）")
-                continue
-            tag = _honk_node_tag(disp_name, len(nodes) + 1, used, warn)
-            nodes.append({"name": disp_name, "tag": tag, "uri": uri, "sub": sub_name,
-                          "orig": str(p.get("name") or disp_name)})
-    if skipped:
-        warn.append(f"honk 跳过 {len(skipped)} 个节点：" + "、".join(skipped[:8]) + ("…" if len(skipped) > 8 else ""))
-    return nodes
-
-
-def _honk_dns_upstream(d, key, default):
-    """dns.direct / dns.proxy 第一个可用上游：direct 取第一个 https DoH，proxy 取第一个（去掉 #策略组后缀）"""
-    lst = ((d.get("dns") or {}).get(key) or []) if isinstance(d.get("dns"), dict) else []
-    cands = [str(x).split("#", 1)[0].strip() for x in lst if str(x).strip()]
-    if key == "direct":
-        cands = [x for x in cands if x.startswith("https://")]
-    for x in cands:
-        if "://" in x:
-            return x
-        return f"udp://{x}:53" if ":" not in x.rsplit("]", 1)[-1] else f"udp://{x}"
-    return default
-
-
-def _honk_domain_arg(x):
-    """自定义黑白名单域名清洗：去 +. / *. 前缀与 scheme / 路径，只留合法域名"""
-    s = str(x or "").strip().lower()
-    s = re.sub(r"^https?://", "", s).split("/")[0].split(":")[0]
-    for pfx in ("+.", "*.", "."):
-        if s.startswith(pfx):
-            s = s[len(pfx):]
-    if not s or not re.fullmatch(r"[a-z0-9_\\-]+(\\.[a-z0-9_\\-]+)+", s):
-        return ""
-    return s
-
-
-def _honk_custom_tags(d, warn=None):
-    """自定义组 tag 分配（build_honk 与 honk_group_aliases 共用，保证映射与实际生成一致）：
-    按 d["custom_groups"] 顺序、同一 _honk_group_tag 逻辑；无效组跳过且不占 tag"""
-    customs, used = [], set(_HONK_GROUP_TAGS) | set(_HONK_REGION_CODES) | {"other"}
-    for i, cg in enumerate(d.get("custom_groups") or [], 1):
-        if not isinstance(cg, dict):
-            continue
-        try:
-            cg = clean_custom_group(cg)
-        except ValueError as e:
-            if warn is not None:
-                warn.append(f"自定义组「{cg.get('name') or i}」无效，honk 里跳过：{e}")
-            continue
-        customs.append({"cg": cg, "tag": _honk_group_tag(cg["name"], i, used)})
-    return customs
-
-
-def honk_group_aliases(d):
-    """honk Clash API 组 tag → 面板组名：{proxy: 🚀 节点选择, jp: 🇯🇵 日本竞技, custom_1: 自定义组原名, ...}
-    主线在 /api/px 与 /api/core 代理层用它把 honk 返回的 ASCII tag 翻译回面板中文组名。
-    含全部可能生成的组（无节点 / 预设关时部分组实际不生成，翻译层只对 API 里出现的 tag 用即可）"""
-    out = {"proxy": G_SEL, "manual": G_MANUAL, "auto": G_AUTO, "ai_service": G_AI,
-           "streaming": G_YT, "direct": "DIRECT", "block": "REJECT", "GLOBAL": "GLOBAL"}
-    for code, (rname, _) in zip(_HONK_REGION_CODES, REGIONS):
-        out[code] = auto_name(rname)
-    out["other"] = auto_name(G_OTHER)
-    for entry in _honk_custom_tags(d):
-        out[entry["tag"]] = entry["cg"]["name"]
-    return out
-
-
-def honk_group_tags(d):
-    """面板组名 → honk 组 tag（honk_group_aliases 的反向，另含同义组名：
-    🎬 Netflix / 📹 YouTube 都 → streaming，🔍 Google / 📲 Telegram / 🐟 漏网之鱼 → proxy，
-    地区竞技 / 哈希 / 轮询 / 负载均衡等变体 → 地区 tag，DIRECT → direct，REJECT → block）"""
-    out = {v: k for k, v in honk_group_aliases(d).items()}
-    out.update({G_NF: "streaming", G_GG: "proxy", G_TG: "proxy", G_FINAL: "proxy", G_DIRECT: "direct",
-                "DIRECT": "direct", "REJECT": "block", "REJECT-DROP": "block"})
-    for code, (rname, _) in zip(_HONK_REGION_CODES, REGIONS):
-        label = region_label(rname)[1]
-        for nm in (rname, auto_name(rname, "自动优选"), rname + "自动", lb_old_name(rname), label,
-                   *lb_names(rname), *lb_dropped_names(rname)):
-            out.setdefault(nm, code)
-    for nm in (G_OTHER, auto_name(G_OTHER, "自动优选"), lb_old_name(G_OTHER), "其他", *lb_names(G_OTHER)):
-        out.setdefault(nm, "other")
-    return out
-
-
-def build_honk(d):
-    """面板数据 → (config.dae 文本, warnings)"""
-    warn = []
-    hc = honk_cfg(d)
-    gc = gcfg(d)
-    sc = hc["scenarios"]
-    preset = hc["preset"]
-    nodes = _honk_collect_nodes(d, warn)
-    all_tags = [n["tag"] for n in nodes]
-    name_to_tag = {}
-    for n in nodes:
-        name_to_tag.setdefault(n["name"], n["tag"])
-        name_to_tag.setdefault(n["tag"], n["tag"])
-    # 地区归属：按 REGIONS 顺序第一个命中的正则
-    region_tags = {code: [] for code in _HONK_REGION_CODES}
-    other_tags = []
-    region_rx = [(code, rx(flt)) for code, (_, flt) in zip(_HONK_REGION_CODES, REGIONS)]
-    for n in nodes:
-        for code, r in region_rx:
-            if r and r.search(n["name"]):
-                region_tags[code].append(n["tag"])
-                break
-        else:
-            other_tags.append(n["tag"])
-    tol = int(gc.get("tolerance") or 0)
-    auto_tol = tol if tol > 0 else 50  # 全局容差 0 在 mihomo / sing-box 也按 50 处理（见 groups.group_opts）
-    ai_tags = [t for c in ("us", "jp", "sg") for t in region_tags[c]] or list(all_tags)
-    media_tags = [t for c in ("hk", "tw", "jp", "sg", "us") for t in region_tags[c]] or list(all_tags)
-    emit_regions = []
-    if nodes and d.get("region_groups", True):
-        codes = _HONK_REGION_CODES if gc.get("extra", True) else _HONK_REGION_CODES[:5]
-        emit_regions = [c for c in codes if region_tags[c]]
-        if gc.get("other", True) and other_tags:
-            emit_regions.append("other")
-    has_ai = bool(nodes and preset and sc["ai"])
-    has_media = bool(nodes and preset and sc["media"])
-
-    # 内置组名 → 节点 tag 列表（自定义组成员展开用；honk 组不能嵌套，只能展开到节点）
-    builtin_tags = {
-        G_SEL: all_tags, G_MANUAL: all_tags, G_AUTO: all_tags, G_GG: all_tags, G_TG: all_tags, G_FINAL: all_tags,
-        G_YT: media_tags, G_NF: media_tags, G_AI: ai_tags, "GLOBAL": all_tags,
-    }
-    region_name_tags = {}
-    for code, (rname, _) in zip(_HONK_REGION_CODES, REGIONS):
-        label = region_label(rname)[1]
-        for nm in (rname, auto_name(rname), auto_name(rname, "自动优选"), rname + "自动",
-                   lb_old_name(rname), label, *lb_names(rname), *lb_dropped_names(rname)):
-            region_name_tags.setdefault(nm, region_tags[code])
-    for nm in (G_OTHER, auto_name(G_OTHER), lb_old_name(G_OTHER), "其他", *lb_names(G_OTHER)):
-        region_name_tags.setdefault(nm, other_tags)
-
-    # 自定义组：先分配 tag，再递归展开成员（节点 / 内置组 / 地区组 / 其他自定义组都展开成节点）
-    customs = _honk_custom_tags(d, warn)
-    sub_nodes_by_key = {}
-    for n in nodes:
-        if n["sub"] is not None:
-            sub_nodes_by_key.setdefault((n["sub"], n["orig"]), []).append(n["tag"])
-    unknown_members = set()
-    resolved = {}
-
-    def _resolve_custom(name, stack):
-        if name in resolved:
-            return resolved[name]
-        entry = next((c for c in customs if c["cg"]["name"] == name), None)
-        if entry is None or name in stack:
-            return [], None
-        cg = entry["cg"]
-        tags, marker = [], None
-
-        def _add(ts):
-            for t in ts:
-                if t not in tags:
-                    tags.append(t)
-
-        for m in cg["proxies"]:
-            if m in ("DIRECT", "COMPATIBLE"):
-                marker = marker or "direct"
-            elif m in ("REJECT", "REJECT-DROP"):
-                marker = marker or "block"
-            elif m == G_DIRECT:
-                marker = marker or "direct"
-            elif m in name_to_tag:
-                _add([name_to_tag[m]])
-            elif m in builtin_tags:
-                _add(builtin_tags[m])
-            elif m in region_name_tags:
-                _add(region_name_tags[m])
-            elif any(c["cg"]["name"] == m for c in customs):
-                sub_tags, sub_marker = _resolve_custom(m, stack + (name,))
-                _add(sub_tags)
-                marker = marker or sub_marker
-            else:
-                unknown_members.add(m)
-        if cg["subs"]:
-            pool = [n for n in nodes if n["sub"] is not None]
-            if cg["filter"]:
-                r = rx(cg["filter"])
-                pool = [n for n in pool if r and r.search(n["orig"])]
-            _add([n["tag"] for n in pool])
-        for pick in cg["sub_nodes"]:
-            _add(sub_nodes_by_key.get((pick["sub"], pick["name"]), []))
-        resolved[name] = (tags, marker)
-        return tags, marker
-
-    emitted_customs = []
-    for entry in customs:
-        tags, marker = _resolve_custom(entry["cg"]["name"], ())
-        entry["tags"], entry["marker"] = tags, marker
-        if tags or marker:
-            emitted_customs.append(entry)
-            if marker and tags:
-                warn.append(f"自定义组「{entry['cg']['name']}」含 {'DIRECT' if marker == 'direct' else 'REJECT'} 成员："
-                            f"honk 组里不能放 direct/block，已改为 final: {marker}（节点全不可用时才走它）")
-        else:
-            warn.append(f"自定义组「{entry['cg']['name']}」在 honk 里没有可用成员，已跳过，引用它的规则回退 proxy")
-    if unknown_members:
-        warn.append("自定义组里有 honk 认不出的成员，已忽略：" + "、".join(sorted(unknown_members)[:8]))
-    custom_tag_by_name = {c["cg"]["name"]: c["tag"] for c in emitted_customs}
-    if nodes:
-        warn.append("honk 不支持组嵌套：proxy 直接列全部节点需手动选节点，自动测速请用 auto / 地区组"
-                    "（规则可直接指向它们，自定义组与流媒体 / AI 规则已自动指向对应组）")
-    else:
-        warn.append("没有可用节点：honk 只生成直连配置，全部流量直连")
-
-    def _policy_target(policy):
-        """规则策略名 → honk 出站（组 tag / direct / block）；认不出返回 None"""
-        p = str(policy or "").strip()
-        if p in ("DIRECT", "COMPATIBLE") or p == G_DIRECT:
-            return "direct"
-        if p in ("REJECT", "REJECT-DROP"):
-            return "block"
-        if p in (G_SEL, G_GG, G_TG, G_FINAL, "GLOBAL"):
-            return "proxy"
-        if p == G_MANUAL:
-            return "manual" if nodes else "proxy"
-        if p == G_AUTO:
-            return "auto" if nodes else "proxy"
-        if p in (G_YT, G_NF):
-            return "streaming" if has_media else "proxy"
-        if p == G_AI:
-            return "ai_service" if has_ai else "proxy"
-        if p in custom_tag_by_name:
-            return custom_tag_by_name[p]
-        for code, (rname, _) in zip(_HONK_REGION_CODES, REGIONS):
-            label = region_label(rname)[1]
-            if p in (rname, auto_name(rname), auto_name(rname, "自动优选"), rname + "自动",
-                     lb_old_name(rname), label, *lb_names(rname), *lb_dropped_names(rname)):
-                return code if code in emit_regions else "proxy"
-        if p in (G_OTHER, auto_name(G_OTHER), lb_old_name(G_OTHER), "其他", *lb_names(G_OTHER)):
-            return "other" if "other" in emit_regions else "proxy"
-        return None
-
-    ab = d.get("adblock") if isinstance(d.get("adblock"), dict) else {}
-    ads_on = bool(ab.get("enabled")) or (preset and sc["ads"])
-    mode = {"rule": "Rule", "global": "Global", "direct": "Direct"}.get(str(d.get("mode") or "rule").lower(), "Rule")
-    secret = str(d.get("secret") or "")
-    if secret and ("'" in secret or "\\n" in secret):
-        warn.append("面板 secret 含单引号 / 换行，honk Clash API 未设置 secret")
-        secret = ""
-
-    out = ["# Generated by Shunt panel for honk-core. Do not edit by hand.",
-           "# honk groups cannot nest: proxy/manual list nodes directly; auto/region/custom groups are standalone.", ""]
-    out.append("global {")
-    out.append(f"    wan_interface: {hc.get('wan_interface') or 'auto'}")
-    if hc.get("lan_interface"):
-        out.append(f"    lan_interface: {_honk_q(hc['lan_interface'])}")
-    out += ["    log_level: info",
-            "    dial_mode: domain",
-            "    auto_config_kernel_parameter: true",
-            f"    data_dir: {_honk_q(HONK_DIR)}",
-            f"    tcp_check_url: {_honk_q(gc.get('url') or 'https://www.gstatic.com/generate_204')}",
-            "    tcp_check_http_method: HEAD",
-            f"    check_interval: {hc['check_interval']}s",
-            "    bootstrap_resolver: '1.1.1.1:53'",
-            "    nfqueue_enable: true",
-            "}", ""]
-    out.append("experimental {")
-    out.append("    clash_api {")
-    out.append(f"        external_controller: '127.0.0.1:{CTRL_PORT}'")
-    if secret:
-        out.append(f"        secret: {_honk_q(secret)}")
-    out.append(f"        default_mode: {mode}")
-    out.append("    }")
-    out.append("    cache_file {")
-    out.append("        enabled: true")
-    out.append("    }")
-    out.append("}")
-    out.append("")
-    if nodes:
-        out.append("node {")
-        for n in nodes:
-            if n["tag"] != n["name"]:
-                out.append(f"    # {n['name']}")
-            out.append(f"    {_honk_q(n['tag'])}: {_honk_q(n['uri'])}")
-        out.append("}")
-        out.append("")
-
-    def _group(tag, policy, tags, tolerance=None, final="direct", comment=""):
-        if comment:
-            out.append(f"    # {comment}")
-        out.append(f"    {tag} {{")
-        if tags:
-            out.append("        filter: name(" + ", ".join(_honk_q(t) for t in tags) + ")")
-        else:
-            out.append("        filter: name('__honk_empty__')")
-        if policy == "selector" and tags:
-            out.append(f"        default: {_honk_q(tags[0])}")
-        out.append(f"        policy: {policy}")
-        if policy == "urltest" and tolerance:
-            out.append(f"        tolerance: {int(tolerance)}")
-        if final:
-            out.append(f"        final: {final}")
-        out.append("    }")
-
-    out.append("group {")
-    _group("proxy", "selector", all_tags, comment=G_SEL + "（honk 组不能嵌套，直接列全部节点）")
-    if nodes:
-        _group("auto", "urltest", all_tags, tolerance=auto_tol, comment=G_AUTO)
-        _group("manual", "selector", all_tags, comment=G_MANUAL)
-        for code in emit_regions:
-            rname = dict(zip(_HONK_REGION_CODES, [r[0] for r in REGIONS])).get(code, G_OTHER)
-            _group(code, "urltest", region_tags[code] if code != "other" else other_tags,
-                   tolerance=50, comment=rname)
-        if has_ai:
-            _group("ai_service", "urltest", ai_tags, tolerance=50, comment=G_AI)
-        if has_media:
-            _group("streaming", "urltest", media_tags, tolerance=50, comment=G_YT + " / " + G_NF)
-        for entry in emitted_customs:
-            cg = entry["cg"]
-            policy = {"select": "selector", "url-test": "urltest", "fallback": "fallback",
-                      "load-balance": "loadbalance"}[cg["type"]]
-            ctol = cg.get("tolerance")
-            ctol = auto_tol if ctol is None else int(ctol)
-            _group(entry["tag"], policy, entry["tags"], tolerance=ctol,
-                   final=entry["marker"] or "direct", comment=cg["name"])
-    out.append("}")
-    out.append("")
-
-    # dns {}
-    cn_dns = _honk_dns_upstream(d, "direct", "https://223.5.5.5/dns-query")
-    os_dns = _honk_dns_upstream(d, "proxy", "https://8.8.8.8/dns-query")
-    out += ["dns {",
-            "    client_subnet: auto",
-            "    upstream {",
-            f"        default: {_honk_q(cn_dns)} -> direct",
-            f"        remote: {_honk_q(os_dns)} -> {'proxy' if nodes else 'direct'}",
-            "        local: 'udp://127.0.0.1:53' -> direct",
-            "    }",
-            "    routing {",
-            "        request {"]
-    if ads_on:
-        out.append("            qname(geosite: category-ads-all) -> reject")
-    out += ["            qname(geosite: private) -> local",
-            "            qname(geosite: cn) -> default",
-            "            fallback: remote",
-            "        }",
-            "        response {",
-            "            upstream(remote) -> accept",
-            "            qname(geosite: private) -> accept",
-            "            ip(geoip: cn) -> accept",
-            "            fallback: remote",
-            "        }",
-            "    }",
-            "}", ""]
-
-    # routing {}
-    out.append("routing {")
-    out.append("    dip(224.0.0.0/3, 'ff00::/8') -> direct")
-    out.append("    pname(mihomo, sing-box, clash, honk-core) -> direct(must)")
-    out.append("    pname(dnsmasq) && l4proto(udp) && dport(53) -> direct(must)")
-    out.append(f"    sport({PORT}, 22) -> direct(must)")
-    out.append("    l4proto(udp) && dport(123) -> direct")
-    out.append("    domain(connectivitycheck.gstatic.com, msftconnecttest.com) -> direct")
-
-    def _domain_rules(domains, target):
-        clean = [x for x in dict.fromkeys(_honk_domain_arg(v) for v in domains or []) if x]
-        for i in range(0, len(clean), 50):
-            chunk = clean[i:i + 50]
-            out.append("    domain(" + ", ".join("suffix: " + x for x in chunk) + f") -> {target}")
-        return len(clean)
-
-    ads_emitted = False
-    if ab.get("enabled"):
-        _domain_rules(ab.get("white"), "direct")
-        _domain_rules(list(ab.get("black") or []) + list(ab.get("black_cn") or []) + list(ab.get("black_proxy") or []), "block")
-        if ab.get("lists"):
-            warn.append("honk 不支持订阅广告拦截清单，已跳过清单，只用 geosite:category-ads-all + 自定义黑白名单")
-    if ads_on:
-        out.append("    domain(geosite: category-ads-all) -> block")
-        ads_emitted = True
-
-    # 用户自定义规则
-    match_target = None
-    unknown_policies, unsupported_types, ruleset_names = set(), set(), []
-    for raw in d.get("rules") or []:
-        line = str(raw or "").strip()
-        if not line or line.startswith("#"):
-            continue
-        parts = [x.strip() for x in line.split(",")]
-        rtype = parts[0].upper()
-        if rtype == "MATCH" and len(parts) >= 2:
-            match_target = _policy_target(parts[1]) or "proxy"
-            continue
-        if len(parts) < 3:
-            unsupported_types.add(rtype or line[:20])
-            continue
-        value, policy = parts[1], parts[2]
-        if policy.lower() in ("no-resolve", "src") and len(parts) >= 4:
-            value, policy = ",".join(parts[1:-2]), parts[-2]
-        target = _policy_target(policy)
-        if target is None:
-            unknown_policies.add(policy)
-            target = "proxy"
-        v = value.replace("'", "").replace("(", "").replace(")", "").replace("{", "").replace("}", "").strip()
-        if not v:
-            continue
-        if rtype == "DOMAIN":
-            out.append(f"    domain(full: {_honk_domain_arg(v) or v.lower()}) -> {target}")
-        elif rtype == "DOMAIN-SUFFIX":
-            out.append(f"    domain(suffix: {_honk_domain_arg(v) or v.lower().lstrip('.')}) -> {target}")
-        elif rtype == "DOMAIN-KEYWORD":
-            out.append(f"    domain(keyword: {v}) -> {target}")
-        elif rtype == "GEOSITE":
-            out.append(f"    domain(geosite: {v.lower()}) -> {target}")
-        elif rtype == "GEOIP":
-            out.append(f"    dip(geoip: {v.lower()}) -> {target}")
-        elif rtype in ("IP-CIDR", "IP-CIDR6"):
-            out.append(f"    dip({_honk_q(v) if ':' in v else v}) -> {target}")
-        elif rtype == "SRC-IP-CIDR":
-            out.append(f"    sip({_honk_q(v) if ':' in v else v}) -> {target}")
-        elif rtype == "DST-PORT" and re.fullmatch(r"\\d+(?:-\\d+)?", v):
-            out.append(f"    dport({v}) -> {target}")
-        elif rtype == "PROCESS-NAME" and re.fullmatch(r"[A-Za-z0-9_.\\-]+", v):
-            out.append(f"    pname({v}) -> {target}")
-        elif rtype == "RULE-SET":
-            ruleset_names.append(v)
-        else:
-            unsupported_types.add(rtype)
-    if ruleset_names:
-        warn.append("honk 不支持规则集（RULE-SET），已跳过：" + "、".join(ruleset_names[:6])
-                    + ("…" if len(ruleset_names) > 6 else ""))
-    if unsupported_types:
-        warn.append("honk 不支持的自定义规则类型已跳过：" + "、".join(sorted(unsupported_types)[:8]))
-    if unknown_policies:
-        warn.append("自定义规则里有 honk 认不出的策略，已回退 proxy：" + "、".join(sorted(unknown_policies)[:8]))
-
-    # 场景预设（仿 HonkLoom render.go 场景规则，顺序 private/ads/quic/ai/media/steam/china）
-    if preset:
-        if sc["private"]:
-            out.append("    dip(geoip: private) && !dport(53) -> direct(must)")
-            out.append("    domain(geosite: private) -> direct")
-        if sc["ads"] and not ads_emitted:
-            out.append("    domain(geosite: category-ads-all) -> block")
-        if sc["quic"]:
-            out.append("    l4proto(udp) && dport(443) && !dip(geoip: cn) -> block")
-        if sc["ai"]:
-            out.append("    domain(geosite: openai, suffix: chatgpt.com, geosite: anthropic, suffix: claude.ai, "
-                       "suffix: claude.com, geosite: google-gemini, suffix: gemini.google.com, suffix: cursor.sh, "
-                       f"suffix: cursor.com, geosite: category-ai-!cn) -> {'ai_service' if has_ai else 'proxy'}")
-        if sc["media"]:
-            out.append("    domain(geosite: netflix, geosite: disney, geosite: youtube, geosite: spotify, "
-                       f"geosite: bahamut) -> {'streaming' if has_media else 'proxy'}")
-        if sc["steam"]:
-            out.append("    domain(geosite: steam@cn, suffix: steamcontent.com) -> direct")
-        if sc["china"]:
-            out.append("    dip(geoip: cn) && !dport(53) -> direct(must)")
-            out.append("    domain(geosite: cn, geosite: apple-cn, geosite: category-games@cn, "
-                       "geosite: category-ai-cn, geosite: onedrive) -> direct")
-    out.append(f"    fallback: {match_target or ('proxy' if nodes else 'direct')}")
-    out.append("}")
-    return "\\n".join(out) + "\\n", warn
-
-
-def write_honk_config(d, path=None):
-    """生成并写入 config.dae（0600，目录不存在先建），返回路径"""
-    path = path or HONK_CONF
-    text, _ = build_honk(d)
-    folder = os.path.dirname(os.path.abspath(path))
-    os.makedirs(folder, exist_ok=True)
-    tmp = path + f".tmp{os.getpid()}"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        raise
-    return path
-
-
-def honk_version(binp=None):
-    """跑 honk-core -v 解析版本号（如 v0.1.0-beta.7），失败返回空串"""
-    binp = binp or HONK_BIN
-    if not os.path.isfile(binp):
-        return ""
-    try:
-        r = subprocess.run([binp, "-v"], capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    m = re.search(r"v\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.\\-]+)?", (r.stdout or "") + (r.stderr or ""))
-    return m.group(0) if m and r.returncode == 0 else ""
-
-
-def _honk_free_port():
-    s = socket.socket()
-    try:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-    finally:
-        s.close()
-
-
-def check_honk_config(path, binp=None):
-    """用 honk-core --mock-ebpf 启动校验配置（beta.7 没有 validate 子命令）。
-    临时副本里把 Clash API 端口、tproxy_port 换成随机高端口、data_dir 换临时目录，
-    避免和运行中的核心抢端口 / 抢状态库。返回 (ok, err)"""
-    binp = binp or HONK_BIN
-    if not os.path.isfile(binp):
-        return False, f"honk-core 未安装（{binp} 不存在），请先在「内核更新」里下载"
-    try:
-        with open(path, encoding="utf-8") as f:
-            text = f.read()
-    except OSError as e:
-        return False, f"读不到 honk 配置 {path}：{e}"
-    import tempfile
-    tmpdir = tempfile.mkdtemp(prefix="honk-check-")
-    try:
-        text = re.sub(r"(external_controller:\\s*')[^']*(')",
-                      lambda m: f"{m.group(1)}127.0.0.1:{_honk_free_port()}{m.group(2)}", text)
-        if re.search(r"^\\s*tproxy_port:", text, re.M):
-            text = re.sub(r"^(\\s*tproxy_port:)\\s*\\d+", lambda m: f"{m.group(1)} {_honk_free_port()}", text, flags=re.M)
-        elif re.search(r"^global\\s*\\{", text, re.M):
-            text = re.sub(r"^global\\s*\\{", "global {\\n    tproxy_port: %d" % _honk_free_port(), text, count=1, flags=re.M)
-        else:
-            text = "global {\\n    tproxy_port: %d\\n}\\n" % _honk_free_port() + text
-        if re.search(r"^\\s*data_dir:", text, re.M):
-            text = re.sub(r"^(\\s*data_dir:)\\s*'[^']*'", lambda m: f"{m.group(1)} '{tmpdir}'", text, flags=re.M)
-        cfg = os.path.join(tmpdir, "config.dae")
-        with open(cfg, "w", encoding="utf-8") as f:
-            f.write(text)
-        env = dict(os.environ)
-        if os.path.isdir(HONK_GEO_DIR):
-            env["DAE_LOCATION_ASSET"] = HONK_GEO_DIR
-        log_path = os.path.join(tmpdir, "check.log")
-        with open(log_path, "wb") as logf:
-            proc = subprocess.Popen([binp, "--mock-ebpf", "-c", cfg], stdout=logf, stderr=subprocess.STDOUT, env=env)
-            deadline, running_since = time.time() + 20, None
-            try:
-                while time.time() < deadline:
-                    if proc.poll() is not None:
-                        break
-                    try:
-                        with open(log_path, encoding="utf-8", errors="ignore") as f:
-                            seen = f.read()
-                    except OSError:
-                        seen = ""
-                    if "fatal error" in seen or "\\nError:" in seen:
-                        break
-                    if "honk-core is running" in seen:
-                        # 地址占用类 fatal 紧跟在 running 之后出现（实测约 2ms），多等 1 秒确认还活着
-                        running_since = running_since or time.time()
-                        if time.time() - running_since >= 1:
-                            return True, ""
-                    time.sleep(0.2)
-                else:
-                    if proc.poll() is None:
-                        return True, ""  # 20 秒还没退出也没有 fatal：大 GEO 数据加载慢，按通过处理
-            finally:
-                if proc.poll() is None:
-                    proc.terminate()
-                    try:
-                        proc.wait(timeout=5)
-                    except subprocess.SubprocessError:
-                        proc.kill()
-        with open(log_path, encoding="utf-8", errors="ignore") as f:
-            out = f.read()
-        if "honk-core is running" in out and "fatal error" not in out and "\\nError:" not in out and proc.returncode in (0, -15, None):
-            return True, ""
-        errs = [ln.strip() for ln in out.splitlines() if "fatal error" in ln or ln.startswith("Error:")]
-        if not errs:
-            errs = [ln.strip() for ln in out.splitlines() if ln.strip()][-5:]
-        return False, ("；".join(errs) or f"honk-core 校验启动失败（退出码 {proc.returncode}）")[:500]
-    finally:
-        shutil.rmtree(tmpdir, ignore_errors=True)
-
-
-def _honk_open_url(url, gh, timeout=60):
-    """复用 core_update.open_url（加速地址 → 代理 → 直连）；honk 排在 core_update 之前，只能延迟 import"""
-    try:
-        from .core_update import open_url
-        return open_url(url, gh, timeout=timeout)
-    except ImportError:
-        u = (gh.rstrip("/") + "/" + url) if gh else url
-        return urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "Shunt"}), timeout=timeout)
-
-
-def honk_remote_version(gh=""):
-    """daeuniverse/honk 最新 v* 版（跳过 debug* / 草稿），如 v0.1.0-beta.7；失败抛 IOError"""
-    errs = []
-    try:
-        from .core_update import gh_get
-        rel = gh_get(f"https://api.github.com/repos/{HONK_REPO}/releases?per_page=20",
-                     opener=lambda u, g, timeout=15, headers=None: _honk_open_url(u, gh, timeout=timeout))
-        for x in rel if isinstance(rel, list) else []:
-            tag = str((x or {}).get("tag_name") or "")
-            if tag.startswith("v") and not x.get("draft"):
-                return tag
-        errs.append("GitHub API 里没有 v* 版本")
-    except Exception as e:
-        errs.append(str(e)[:160])
-    try:
-        from .core_update import gh_atom_tags
-        tags = gh_atom_tags(f"https://github.com/{HONK_REPO}/releases",
-                            opener=lambda u, g, timeout=15, headers=None: _honk_open_url(u, gh, timeout=timeout))
-        for tag in tags:
-            if tag.startswith("v"):
-                return tag
-        errs.append("发布页里没有 v* 版本")
-    except Exception as e:
-        errs.append(str(e)[:160])
-    raise IOError("获取 honk-core 最新版本失败：" + "；".join(errs))
-
-
-def _honk_download(url, gh, limit, progress=None, lo=0, hi=100):
-    with _honk_open_url(url, gh, timeout=120) as r:
-        total = int(r.headers.get("Content-Length") or 0)
-        buf, n = io.BytesIO(), 0
-        while True:
-            chunk = r.read(1 << 16)
-            if not chunk:
-                break
-            n += len(chunk)
-            if n > limit:
-                raise ValueError("下载文件异常过大，已中止")
-            buf.write(chunk)
-            if progress and total:
-                try:
-                    progress(int(lo + (hi - lo) * n / total))
-                except Exception:
-                    pass
-    if total and n < total:
-        raise ValueError(f"下载不完整 {n}/{total}")
-    return buf.getvalue()
-
-
-def honk_install(gh="", force=False, progress=None):
-    """下载 musl full 版 tar.gz，校验 SHA256SUMS 后只装 honk-core 二进制到 HONK_BIN（旧版备份 .bak）。
-    返回 (version, changed)；已是最新且不 force 时 changed=False。失败抛异常且不破坏现有二进制"""
-    arch = {"x86_64": "x86_64", "amd64": "x86_64", "aarch64": "aarch64", "arm64": "aarch64"}.get(os.uname().machine)
-    if not arch:
-        raise ValueError(f"honk-core 只支持 x86_64 / aarch64 架构，当前是 {os.uname().machine}")
-    ver = honk_remote_version(gh)
-    cur = honk_version()
-    if cur == ver and not force:
-        return ver, False
-    asset = f"honk-core-{ver}-{arch}-unknown-linux-musl-full.tar.gz"
-    base = f"https://github.com/{HONK_REPO}/releases/download/{ver}"
-    # SHA256SUMS 不走第三方加速镜像（校验值必须来自 GitHub 本身），tarball 才走加速
-    sums = _honk_download(base + "/SHA256SUMS", "", 1 << 20).decode("utf-8", "ignore")
-    digest = ""
-    for ln in sums.splitlines():
-        parts = ln.split()
-        if len(parts) >= 2 and parts[-1].lstrip("*") == asset and re.fullmatch(r"[0-9a-fA-F]{64}", parts[0]):
-            digest = parts[0].lower()
-            break
-    if not digest:
-        raise ValueError(f"SHA256SUMS 里没有 {asset} 的校验值，已中止安装")
-    data = _honk_download(f"{base}/{asset}", gh, 200 << 20, progress=progress, lo=10, hi=80)
-    if hashlib.sha256(data).hexdigest() != digest:
-        raise ValueError("honk-core SHA256 与 SHA256SUMS 不一致（可能被加速镜像篡改），未做任何替换")
-    binary = None
-    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tf:
-        for m in tf.getmembers():
-            if m.isfile() and os.path.basename(m.name) == "honk-core":
-                binary = tf.extractfile(m).read()
-                break
-    if not binary:
-        raise ValueError(f"{asset} 里没有 honk-core 二进制")
-    folder = os.path.dirname(os.path.abspath(HONK_BIN))
-    os.makedirs(folder, exist_ok=True)
-    tmp = HONK_BIN + f".new{os.getpid()}"
-    try:
-        with open(tmp, "wb") as f:
-            f.write(binary)
-        os.chmod(tmp, 0o755)
-        if honk_version(tmp) != ver:
-            raise ValueError(f"下载的 honk-core 不能运行或版本不对（期望 {ver}，实测 {honk_version(tmp) or '无输出'}）")
-        if os.path.isfile(HONK_BIN):
-            shutil.copy2(HONK_BIN, HONK_BIN + ".bak")
-        os.replace(tmp, HONK_BIN)
-        tmp = None
-        if honk_version() != ver:  # 装完再验一次，失败回滚 .bak
-            if os.path.isfile(HONK_BIN + ".bak"):
-                shutil.copy2(HONK_BIN + ".bak", HONK_BIN)
-            raise ValueError("honk-core 安装后验证失败，已恢复旧版本")
-    finally:
-        if tmp and os.path.exists(tmp):
-            os.remove(tmp)
-    if progress:
-        try:
-            progress(100)
-        except Exception:
-            pass
-    return ver, True
-
-
-def honk_geo_sync(gh=""):
-    """下载 geosite.dat / geoip.dat（Loyalsoldier/v2ray-rules-dat）到 HONK_GEO_DIR；已有非空跳过。
-    返回错误列表（空 = 全部就绪）"""
-    errs = []
-    try:
-        os.makedirs(HONK_GEO_DIR, exist_ok=True)
-    except OSError as e:
-        return [f"建不了 GEO 目录 {HONK_GEO_DIR}：{e}"]
-    for name in ("geosite.dat", "geoip.dat"):
-        path = os.path.join(HONK_GEO_DIR, name)
-        if os.path.isfile(path) and os.path.getsize(path) > 0:
-            continue
-        url = f"https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/{name}"
-        try:
-            data = _honk_download(url, gh, 100 << 20)
-            if not data:
-                raise ValueError("下载到空文件")
-            tmp = path + f".tmp{os.getpid()}"
-            with open(tmp, "wb") as f:
-                f.write(data)
-            os.replace(tmp, path)
-        except Exception as e:
-            errs.append(f"{name} 下载失败：{str(e)[:200]}")
-    return errs
-
-
-_HONK_LXC_FIX = ("PVE LXC 容器配置（宿主机 /etc/pve/lxc/<CTID>.conf 追加后重启容器）：\\n"
-                 "lxc.apparmor.profile: unconfined\\n"
-                 "lxc.cap.drop:\\n"
-                 "lxc.mount.entry: bpffs sys/fs/bpf bpf defaults 0 0")
-
-
-def _honk_read(path):
-    try:
-        with open(path, encoding="utf-8", errors="ignore") as f:
-            return f.read()
-    except OSError:
-        return ""
-
-
-def honk_health():
-    """系统体检：[{name, ok, detail, fix}]，fix 是可粘贴执行的命令 / 配置"""
-    items = []
-    kernel = _honk_read("/proc/sys/kernel/osrelease").strip() or os.uname().release
-    m = re.match(r"(\\d+)\\.(\\d+)", kernel)
-    kver = (int(m.group(1)), int(m.group(2))) if m else (0, 0)
-    items.append({"name": "内核版本", "ok": kver >= (6, 12),
-                  "detail": f"Linux {kernel}" + ("" if kver >= (6, 12) else "（honk-core 官方版要求 6.12+）"),
-                  "fix": "" if kver >= (6, 12) else "升级宿主机内核到 6.12+（PVE 升级 pve-kernel 后重启宿主机；"
-                         "OpenWrt 升到 25.12）。LXC 容器用的是宿主机内核，容器里改不了"})
-    btf = os.path.exists("/sys/kernel/btf/vmlinux")
-    items.append({"name": "BTF", "ok": btf,
-                  "detail": "/sys/kernel/btf/vmlinux 存在" if btf else "缺失（内核未开 CONFIG_DEBUG_INFO_BTF）",
-                  "fix": "" if btf else "换开 BTF 的宿主机内核（Debian / PVE 官方内核默认开）；"
-                         "先在宿主机确认：ls -lh /sys/kernel/btf/vmlinux"})
-    bpffs = " /sys/fs/bpf " in _honk_read("/proc/mounts")
-    items.append({"name": "bpffs", "ok": bpffs,
-                  "detail": "/sys/fs/bpf 已挂载" if bpffs else "/sys/fs/bpf 未挂载",
-                  "fix": "" if bpffs else "mount -t bpf bpffs /sys/fs/bpf\\n" + _HONK_LXC_FIX})
-    mods = {x: os.path.isdir(f"/sys/module/{x}") for x in
-            ("nft_queue", "nfnetlink_queue", "xt_NFQUEUE", "sch_ingress", "cls_bpf")}
-    config = ""
-    try:
-        with gzip.open("/proc/config.gz", "rt", errors="ignore") as f:
-            config = f.read()
-    except OSError:
-        pass
-    cfg_on = {k: bool(re.search(rf"^CONFIG_{k}=[ym]", config, re.M)) for k in
-              ("NFT_QUEUE", "NETFILTER_NETLINK_QUEUE", "NETFILTER_XT_TARGET_NFQUEUE", "NET_SCH_INGRESS", "NET_CLS_BPF")}
-    nfq_ok = mods["nft_queue"] or mods["nfnetlink_queue"] or cfg_on["NFT_QUEUE"] or cfg_on["NETFILTER_NETLINK_QUEUE"]
-    if not nfq_ok:
-        try:
-            lsmod = subprocess.run(["lsmod"], capture_output=True, text=True, timeout=5).stdout
-            nfq_ok = "nft_queue" in lsmod or "nfnetlink_queue" in lsmod
-        except (OSError, subprocess.SubprocessError):
-            pass
-    loaded = [k for k, v in mods.items() if v]
-    items.append({"name": "NFQUEUE", "ok": bool(nfq_ok),
-                  "detail": ("已加载模块：" + "、".join(loaded)) if loaded else
-                            ("内核已编译 NFQUEUE 支持" if nfq_ok else "未检测到 nft_queue / nfnetlink_queue"),
-                  "fix": "" if nfq_ok else "在宿主机执行：for m in nft_queue nfnetlink_queue xt_NFQUEUE sch_ingress cls_bpf; "
-                         "do modprobe $m 2>/dev/null; done\\n" + _HONK_LXC_FIX})
-    fwd = _honk_read("/proc/sys/net/ipv4/ip_forward").strip() == "1"
-    items.append({"name": "IPv4 转发", "ok": fwd,
-                  "detail": "net.ipv4.ip_forward=1" if fwd else "未启用（旁路由透明代理需要）",
-                  "fix": "" if fwd else "sysctl -w net.ipv4.ip_forward=1 && echo 'net.ipv4.ip_forward=1' >> /etc/sysctl.conf"})
-    ver = honk_version()
-    items.append({"name": "honk-core", "ok": bool(ver),
-                  "detail": f"{HONK_BIN} {ver}" if ver else f"{HONK_BIN} 不存在或不能运行",
-                  "fix": "" if ver else "在面板「内核更新」里下载安装 honk-core（musl 静态版）"})
-    conflicts = []
-    try:
-        for pid in os.listdir("/proc"):
-            if not pid.isdigit() or int(pid) == os.getpid():
-                continue
-            comm = _honk_read(f"/proc/{pid}/comm").strip()
-            if comm in ("sing-box", "mihomo", "clash", "clash-meta"):
-                conflicts.append(f"{comm}（pid {pid}）")
-    except OSError:
-        pass
-    items.append({"name": "冲突代理进程", "ok": not conflicts,
-                  "detail": "无" if not conflicts else "正在运行：" + "、".join(conflicts)
-                            + "（与 honk 同时做透明代理会冲突；切换核心后旧核心应已停）",
-                  "fix": "" if not conflicts else "确认已切换到 honk 后停掉旧核心进程（面板切换核心会自动停；"
-                         "手动装的用 kill 或其服务命令停）"})
-    geo_detail, geo_ok = [], True
-    for name in ("geosite.dat", "geoip.dat"):
-        path = os.path.join(HONK_GEO_DIR, name)
-        size = os.path.getsize(path) if os.path.isfile(path) else 0
-        geo_ok = geo_ok and size > 0
-        geo_detail.append(f"{name} {size // 1024} KB" if size else f"{name} 缺失")
-    items.append({"name": "GEO 数据", "ok": geo_ok, "detail": "、".join(geo_detail) + f"（{HONK_GEO_DIR}）",
-                  "fix": "" if geo_ok else "在面板触发 GEO 更新，或检查网络 / GitHub 加速地址后重试切换"})
-    return items
-
-
-def _honk_snap_dir():
-    return os.path.join(PANEL_DIR, "honk_snapshots")
-
-
-def honk_snapshot(label=""):
-    """把当前 HONK_CONF + data.json 存一份快照（保留最近 15 份），返回快照 id"""
-    base = _honk_snap_dir()
-    os.makedirs(base, exist_ok=True)
-    now = int(time.time())
-    sid = time.strftime("%Y%m%d-%H%M%S", time.localtime(now)) + f"-{now % 1000:03d}"
-    folder = os.path.join(base, sid)
-    k = 2
-    while os.path.exists(folder):
-        folder = os.path.join(base, f"{sid}-{k}")
-        k += 1
-    sid = os.path.basename(folder)
-    os.makedirs(folder)
-    for src, name in ((HONK_CONF, "config.dae"), (DATA_FILE, "data.json")):
-        dst = os.path.join(folder, name)
-        if os.path.isfile(src):
-            shutil.copy2(src, dst)
-        else:
-            open(dst, "w").close()
-        os.chmod(dst, 0o600)
-    with open(os.path.join(folder, "meta.json"), "w", encoding="utf-8") as f:
-        json.dump({"id": sid, "time": now, "label": str(label or "")}, f, ensure_ascii=False)
-    snaps = honk_snapshots()
-    for old in snaps[15:]:
-        shutil.rmtree(os.path.join(base, old["id"]), ignore_errors=True)
-    return sid
-
-
-def honk_snapshots():
-    """[{id, time, label}]，新到旧"""
-    base = _honk_snap_dir()
-    out = []
-    try:
-        names = os.listdir(base)
-    except OSError:
-        return out
-    for name in names:
-        folder = os.path.join(base, name)
-        if not os.path.isdir(folder):
-            continue
-        try:
-            with open(os.path.join(folder, "meta.json"), encoding="utf-8") as f:
-                meta = json.load(f)
-        except (OSError, ValueError):
-            meta = {}
-        out.append({"id": name, "time": int(meta.get("time") or os.path.getmtime(folder)),
-                    "label": str(meta.get("label") or "")})
-    out.sort(key=lambda x: (x["time"], x["id"]), reverse=True)
-    return out
-
-
-def honk_snapshot_restore(sid):
-    """把快照的 config.dae 写回 HONK_CONF（data.json 不自动恢复，路径放在 msg 里）。返回 (ok, msg)"""
-    sid = str(sid or "")
-    if not re.fullmatch(r"[A-Za-z0-9_.\\-]+", sid) or sid in (".", ".."):
-        return False, "快照 id 无效"
-    folder = os.path.join(_honk_snap_dir(), sid)
-    src = os.path.join(folder, "config.dae")
-    if not os.path.isfile(src):
-        return False, f"快照 {sid} 不存在"
-    try:
-        os.makedirs(os.path.dirname(os.path.abspath(HONK_CONF)), exist_ok=True)
-        tmp = HONK_CONF + f".tmp{os.getpid()}"
-        shutil.copy2(src, tmp)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, HONK_CONF)
-    except OSError as e:
-        return False, f"恢复快照失败：{e}"
-    return True, (f"已恢复 honk 配置快照 {sid} 到 {HONK_CONF}；"
-                  f"快照里的面板数据在 {os.path.join(folder, 'data.json')}（未自动恢复，需要时手动导入）")
-
-
-_HONK_DEADMAN = {"gen": 0}
-_HONK_DEADMAN_LOCK = threading.Lock()
-
-
-def _honk_core_alive(secret=""):
-    try:
-        req = urllib.request.Request(f"http://127.0.0.1:{CTRL_PORT}/version")
-        if secret:
-            req.add_header("Authorization", "Bearer " + secret)
-        with urllib.request.urlopen(req, timeout=3) as r:
-            return r.status == 200
-    except Exception:
-        return False
-
-
-def honk_deadman(d=None):
-    """应用新配置成功后调用：后台等 deadman 秒，期间周期检查核心 Clash API 与面板端口；
-    到期核心仍不通就恢复最近一份快照并重启核心。重复调用只保留最新一次（代次计数）"""
-    if d is None:
-        try:
-            from .data import load
-            d = load()
-        except Exception:
-            d = {}
-    hc = honk_cfg(d)
-    wait = hc["deadman"]
-    secret = str(d.get("secret") or "")
-    with _HONK_DEADMAN_LOCK:
-        _HONK_DEADMAN["gen"] += 1
-        gen = _HONK_DEADMAN["gen"]
-    if wait <= 0:
-        return
-
-    def _run():
-        deadline = time.time() + wait
-        while time.time() < deadline:
-            with _HONK_DEADMAN_LOCK:
-                if _HONK_DEADMAN["gen"] != gen:
-                    return  # 已有更新的一次应用，这次作废
-            _honk_core_alive(secret)
-            try:  # 面板自身可达性（只监测：面板挂了线程也活不了，重启核心救不了面板）
-                s = socket.create_connection(("127.0.0.1", PORT), timeout=2)
-                s.close()
-            except OSError:
-                pass
-            time.sleep(min(5, max(0.1, deadline - time.time())))
-        with _HONK_DEADMAN_LOCK:
-            if _HONK_DEADMAN["gen"] != gen:
-                return
-        if _honk_core_alive(secret):
-            return
-        snaps = honk_snapshots()
-        if not snaps:
-            log_err("honk 断网回滚", f"新配置应用 {wait} 秒后核心仍不通，且没有快照可恢复")
-            return
-        ok, msg = honk_snapshot_restore(snaps[0]["id"])
-        log_err("honk 断网回滚", f"新配置应用 {wait} 秒后核心仍不通，自动恢复最近快照：{msg}")
-        if ok:
-            try:
-                from .sysopt import svc_restart
-                svc_restart(timeout=90, why="honk 断网自动回滚")
-            except Exception as e:
-                log_err("honk 断网回滚重启", e)
-
-    threading.Thread(target=_run, daemon=True, name="honk-deadman").start()
-'''
-_SRC['shunt.sb_switch'] = '''"""内核切换"""
-import hashlib, io, os, re, shutil, shlex, threading, time
-
-from .base import CONF_DIR, CORE_UPD, SMART_BIN, TPROXY_SH
-from .data import load, update
-from .errlog import log_err
-from .groups import PROV, gcfg
-from .mihomo import check_config, dns_cfg, mh_bin, write_config
-from .sb_common import CORES, FORK2_API, FORK2_REPO, FORK_API, FORK_ARCHES, FORK_NAME, FORK_REPO, SB_API, SB_BIN, SB_CONF, SB_REPO, SB_STATE, active_core, write_core_file
-from .sb_subs import sb_update_subs
-from .sb_config import check_sb_config, sb_is_fork, sb_sync_assets, sb_version, write_sb_config
-from .core_update import QUIET, CORE_FAIL_LOG, LGBM_FILE, MANUAL_NOTE, _cu, bin_version, copy_replace, core_fail_log, gh_atom_tags, gh_get, lgbm_fetch, mh_fetch, open_url, pick_tag, release_digest
-from .sysopt import kill_core_procs, sh, svc_restart
-from .notify import WD, core_alive, notify, set_manual_stop
-from .migrate import restore_selections, snapshot_selections
-def sb_arch():
-    m = os.uname().machine
-    return {"x86_64": "amd64", "aarch64": "arm64", "arm64": "arm64", "armv7l": "armv7", "armv8l": "armv7", "armv6l": "armv6",
-            "i686": "386", "i386": "386", "riscv64": "riscv64", "loongarch64": "loong64", "s390x": "s390x"}.get(m, "")
-
-
-# 魔改版的架构名和官方不一样（arm-v7、mipsle-softfloat），压缩包里的程序名也带版本号
-FORK_ARCH = {"armv7": "arm-v7", "armv6": "arm-v7"}
-CHANNELS = ("stable", "alpha", "fork", "fork_alpha", "fork_mc")
-FORK_NONE_MSG = "魔改版 sing-box 目前没有可用的 Release（发布者可能已撤下或正在重新发布），请稍后再试或换其他版本"
-FORK_CHANNELS = ("fork", "fork_alpha", "fork_mc")  # 魔改版 reF1nd 正式版 / reF1nd 预览版 / MiChongs
-
-
-def fork_src(arch=None, channel="fork"):
-    """魔改版的下载源：(仓库, API, 要哪种版本 stable/alpha/any)。amd64 / arm64 用 reF1nd（fork 正式版、fork_alpha 预览版），
-    其他架构退回 MiChongs（只有预发布版，取最新发布的那个）；fork_mc 一律用 MiChongs"""
-    arch = sb_arch() if arch is None else arch
-    if arch in FORK_ARCHES and channel != "fork_mc":
-        return FORK_REPO, FORK_API, "alpha" if channel == "fork_alpha" else "stable"
-    return FORK2_REPO, FORK2_API, "any"
-
-
-def fork_name(v):
-    """按版本号后缀认出是哪家魔改版：-reF1nd 是 reF1nd，-xiaobaf14g 是 MiChongs"""
-    v = v or ""
-    return "魔改版（MiChongs）" if "xiaobaf" in v else FORK_NAME if "reF1nd" in v else "魔改版"
-
-
-def _short(e):
-    return str(e)[:160]
-
-
-def _api_pick(rel, want):
-    """从 API 的 releases 列表里挑版本：跳过草稿；stable 只要正式版、alpha 只要预发布、any 不挑；
-    first_pre：官方预览版——列表里第一个预发布，没有就取最新一个"""
-    rel = [x for x in rel if isinstance(x, dict) and not x.get("draft")]
-    if want == "first_pre":
-        x = next((x for x in rel if x.get("prerelease")), rel[0] if rel else {})
-    else:
-        x = next((x for x in rel if want == "any" or bool(x.get("prerelease")) == (want == "alpha")), {})
-    return str(x.get("tag_name") or "").lstrip("v")
-
-
-def _remote_tag(api, repo, want, n, none_msg):
-    """先查 GitHub API（缓存 5 分钟、限流退避）；API 限流或连不上时改读 github.com 的发布订阅源（releases.atom），不受每小时 60 次限制"""
-    try:
-        rel = gh_get(f"{api}?per_page={n}", opener=open_url)
-        if not isinstance(rel, list):
-            raise IOError("GitHub API 返回格式不对")
-    except Exception as e:
-        api_err = e
-    else:
-        v = _api_pick(rel, want)
-        if not v:
-            raise IOError(none_msg)
-        return v
-    try:
-        tags = gh_atom_tags(repo, opener=open_url)
-    except Exception as e2:
-        raise IOError(f"{_short(api_err)}；发布页：{_short(e2)}") from e2
-    v = pick_tag(tags, "alpha" if want == "first_pre" else want) or (tags[0] if want == "first_pre" else "")
-    if not v:
-        raise IOError(none_msg)
-    return v.lstrip("v")
-
-
-def sb_remote_version(channel, gh):
-    """最新正式版 / 预发布版 / 魔改版的版本号（不带 v）。魔改版：reF1nd 取最新正式版；MiChongs 只发预发布，取最新发布的那一个"""
-    if channel in FORK_CHANNELS:
-        repo, api, want = fork_src(channel=channel)
-        return _remote_tag(api, repo, want, 15, FORK_NONE_MSG)
-    if channel != "stable":
-        return _remote_tag(SB_API, SB_REPO, "first_pre", 10, "获取 sing-box 版本号失败")
-    errs = []
-    try:
-        j = gh_get(SB_API + "/latest", opener=open_url)
-        v = str((j if isinstance(j, dict) else {}).get("tag_name") or "").lstrip("v")
-        if v:
-            return v
-    except Exception as e:
-        errs.append(_short(e))
-    try:
-        with open_url(SB_REPO + "/latest", gh, timeout=15) as r:  # API 受限时从跳转地址里取版本号
-            m = re.search(r"/tag/v?([\\w.\\-]+)", r.geturl())
-        if m:
-            return m.group(1)
-    except Exception as e:
-        errs.append(_short(e))
-    try:
-        v = pick_tag(gh_atom_tags(SB_REPO, opener=open_url), "stable")
-        if v:
-            return v.lstrip("v")
-    except Exception as e:
-        errs.append("发布页：" + _short(e))
-    raise IOError("获取 sing-box 版本号失败" + ("：" + "；".join(errs) if errs else ""))
-
-
-def is_musl():
-    import glob
-    return bool(glob.glob("/lib/ld-musl-*")) or os.path.isfile("/etc/alpine-release")
-
-
-def sb_fetch(url, gh, digest=""):
-    if not digest:
-        gh = ""  # 没有校验值时不走第三方镜像
-    with open_url(url, gh, timeout=60) as r:
-        total = int(r.headers.get("Content-Length") or 0)
-        buf, n = io.BytesIO(), 0
-        while True:
-            chunk = r.read(1 << 16)
-            if not chunk:
-                break
-            n += len(chunk)
-            if n > 120 * 2**20:
-                raise ValueError("下载文件异常过大，已中止")
-            buf.write(chunk)
-            if total and not getattr(QUIET, "on", False):
-                CORE_UPD["pct"] = 10 + int(50 * n / total)
-    if total and n < total:
-        raise ValueError(f"下载不完整 {n}/{total}")
-    if digest and hashlib.sha256(buf.getbuffer()).hexdigest() != digest:
-        raise ValueError("SHA256 与 GitHub 不一致（可能被加速镜像篡改）")
-    buf.seek(0)
-    return buf
-
-
-def is_404(e):
-    """每种下载方式都是 404（加速地址、代理、直连都说没有这个文件）"""
-    parts = [x for x in str(e).split("；") if x.strip()]
-    return bool(parts) and all("HTTP Error 404" in x for x in parts)
-
-
-def sb_install_fail_msg(ver, errs, ran):
-    """sing-box 安装失败的提示：下载到了但跑不起来 / 上游没有这个文件 / 根本没下载下来，三种原因分开说"""
-    detail = "；".join(errs)
-    if ran:
-        return "下载的 sing-box 无法运行（架构不匹配或文件损坏），未做任何替换：" + detail
-    if errs and all("HTTP 404" in x for x in errs):
-        return f"GitHub 上找不到 sing-box {ver} 的下载文件（HTTP 404），发布者可能已撤下这个版本或还在上传，未做任何替换。请稍后再试或换其他版本"
-    return "下载 sing-box 失败（没能从 GitHub 下载到文件），未做任何替换。请检查网络和当前代理节点后重试：" + detail
-
-
-def is_sb_member(name):
-    """压缩包里的 sing-box 程序：官方叫 sing-box，魔改版叫 sing-box-<版本>-linux-<架构>"""
-    b = os.path.basename(name)
-    return b == "sing-box" or (b.startswith("sing-box-") and "-linux-" in b and not b.endswith((".txt", ".md", ".json")))
-
-
-def sb_install(channel, gh, force=False, dest=None):
-    """下载 sing-box 到 dest（默认 SB_BIN，旧版本备份为 .bak；内核缓存目录里的不备份）；返回 (版本号, 是否换了新程序)"""
-    dest = dest or SB_BIN
-    import tarfile
-    arch = sb_arch()
-    if not arch:
-        raise ValueError(f"sing-box 不支持当前 CPU 架构：{os.uname().machine}")
-    ver = sb_remote_version(channel, gh)
-    cur = sb_version(dest)
-    if cur == ver and not force:
-        return ver, False
-    fork = channel in FORK_CHANNELS
-    repo = fork_src(arch, channel)[0] if fork else SB_REPO
-    ref1nd = fork and fork_src(arch, channel)[2] != "any"
-    if fork and not ref1nd:
-        arch = FORK_ARCH.get(arch, arch)
-        if arch in ("mipsle", "mips64le"):
-            arch += "-softfloat"
-    # 1.14 起普通 linux 包依赖 glibc，Alpine(musl) 上跑不起来，优先下 -musl 版
-    # reF1nd 只有 -glibc / -musl / -purego（纯 Go，不依赖 libc）三种包；MiChongs 的普通包是静态编译，只有 arm64 另有 -musl
-    if ref1nd:
-        variants = ["-musl", "-purego", "-glibc"] if is_musl() else ["-glibc", "-purego", "-musl"]
-    elif fork:
-        variants = ["-musl", ""] if is_musl() and arch == "arm64" else [""]
-    else:
-        variants = ["-musl", "", "-glibc"] if is_musl() else ["", "-glibc", "-musl"]
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
-    free = shutil.disk_usage(os.path.dirname(dest)).free
-    if free < 80 * 2**20:
-        raise ValueError(f"{os.path.dirname(dest)} 剩余空间不足（{free // 2**20} MB，至少需要 80 MB）")
-    tmp, errs, nv, ran = dest + ".new", [], "", False
-    for v in variants:
-        name = f"sing-box-{ver}-linux-{arch}{v}.tar.gz"
-        _cu("下载", 10, f"下载 {name}")
-        try:
-            buf = sb_fetch(f"{repo}/download/v{ver}/{name}", gh, release_digest(repo, "v" + ver, name))
-            with tarfile.open(fileobj=buf, mode="r:gz") as tf:
-                mem = next((m for m in tf.getmembers() if m.isfile() and is_sb_member(m.name)), None)
-                if not mem:
-                    raise ValueError("压缩包里没有 sing-box 程序")
-                with tf.extractfile(mem) as src, open(tmp, "wb") as f:
-                    shutil.copyfileobj(src, f)
-        except Exception as e:
-            errs.append(f"{name}: " + ("文件不存在（HTTP 404）" if is_404(e) else str(e)[:300]))
-            continue
-        os.chmod(tmp, 0o755)
-        nv = sb_version(tmp)
-        if nv:
-            break
-        _, out = sh(f"{shlex.quote(tmp)} version", timeout=15)
-        ran = True
-        errs.append(f"{name}: 无法运行 {out.strip()[:100]}")
-        os.remove(tmp)
-    if not nv:
-        raise ValueError(sb_install_fail_msg(ver, errs, ran))
-    if dest == SB_BIN and os.path.isfile(SB_BIN):
-        shutil.copy2(SB_BIN, SB_BIN + ".bak")
-    os.replace(tmp, dest)
-    return nv, True
-
-
-_UNSET = object()
-
-
-def core_label(kind, var=""):
-    from .core_cache import SB_VARIANTS
-    return SB_VARIANTS[var][0] if kind == "singbox" and var in SB_VARIANTS else CORES[kind]
-
-
-def core_bin(kind):
-    """内核种类 → 程序路径"""
-    if kind == "honk":
-        from .honk import HONK_BIN
-        return HONK_BIN
-    return SB_BIN if kind == "singbox" else mh_bin(kind)
-
-
-def kill_old_cores(kind):
-    """切换内核后还在跑的其他内核进程（不是 kind 的程序）全部结束，返回个数。
-    rc-service restart 停旧核心时按 pid 文件 + 程序路径匹配，而 /etc/mihomo-panel/core 已改成新内核、init.d 的 command
-    已指向新程序（OpenRC 记下的启动命令被 zap 清掉时就会用它）：匹配不上，旧核心没停、继续占着端口，新核心起不来；
-    旧核心照样应答控制接口，面板还以为切换成功了"""
-    new = os.path.realpath(core_bin(kind))
-    from .honk import HONK_BIN
-    old = tuple(b for b in {SB_BIN, HONK_BIN, mh_bin("mihomo"), mh_bin("smart")} if b and os.path.realpath(b) != new)
-    return kill_core_procs(bins=old) if old else 0
-
-
-def core_switch_job(kind, gh, variant=None):
-    """切换内核：准备程序与数据 → 生成并校验配置 → 写入启动选择 → 重启；失败自动换回原内核。
-    sing-box 的几个版本（官方 / reF1nd / MiChongs）各有缓存：缓存里有就直接用，没有才下载"""
-    from .core_cache import activate_variant, cache_path, ensure_variant, variant_of
-
-    def current_variant():
-        return variant_of(sb_version())
-    prev = active_core()
-    prev_label = core_label(prev, current_variant())
-    dns_auto_fix = False  # 切到 sing-box 时是否自动开启了「阻止客户端绕过 DNS」
-    bb_prev = _UNSET
-    swapped = False  # 是否换了 sing-box 程序（失败时换回 .bak）
-
-    def _unswap():
-        nonlocal swapped
-        if swapped:
-            copy_replace(SB_BIN + ".bak", SB_BIN)
-            swapped = False
-            if prev == "singbox":
-                try:
-                    write_sb_config(load())  # 官方版 ↔ 魔改版：负载均衡组按换回的程序重新生成
-                except Exception as e:
-                    _cu("回滚", None, "✗ 重新生成 sing-box 配置失败：" + str(e)[:120])
-    try:
-        label = CORES[kind]
-        if kind == "singbox":
-            var = variant or current_variant() or "official"
-            label = core_label(kind, var)
-            if current_variant() != var:
-                cv = sb_version(cache_path(var))
-                if cv:
-                    _cu("准备程序", 5, f"使用已下载的 {label} {cv}，不用重新下载")
-                else:
-                    _cu("下载 " + label, 5, f"设备上还没有 {label}，正在下载")
-                    cv, _ = ensure_variant(var, gh)
-                    _cu("下载 " + label, 62, f"已下载 {label} {cv}")
-                swapped = activate_variant(var)
-            d = load()
-            bb_prev = (d.get("dns") or {}).get("block_bypass", _UNSET)  # 回滚时恢复原值（原来没有这一项就删掉）
-            if not dns_cfg(d)["block_bypass"]:
-                # sing-box 1.13+ 移除了 sniff_override_destination，设备 DNS 绕过面板时拿到污染 IP 必死；
-                # mihomo 的 sniffer 默认改写目标地址所以不受影响。切到 sing-box 时自动开启防绕过。
-                d.setdefault("dns", {})["block_bypass"] = True
-                dns_auto_fix = True
-            if d["subs"]:
-                _cu("下载订阅", 65, "sing-box 不能自己拉取订阅，由面板下载并解析节点")
-                ok, bad = sb_update_subs(d=d)
-                for x in ok + bad:
-                    _cu("下载订阅", None, x)
-                if not ok:
-                    raise ValueError("订阅全部下载失败，未切换：" + "；".join(bad)[:300])
-            _cu("规则集", 75, "下载 sing-box 格式的 GEO / 规则集文件")
-            bad = sb_sync_assets(d)
-            for x in bad[:5]:
-                _cu("规则集", None, "✗ " + x)
-            crit = [x for x in bad if x.split("：", 1)[0] in ("geosite-cn", "geoip-cn", "geosite-private")]
-            if crit:  # 缺了国内 / 私有地址规则集，相关规则会被裁掉，国内流量全部走「漏网之鱼」代理，宁可不切
-                raise ValueError("国内分流规则集下载失败，未切换（可在 设置 里填 GitHub 加速地址后重试）：" + "；".join(crit)[:300])
-            tmp = write_sb_config(d, SB_CONF + ".new")
-            ok, err = check_sb_config(tmp)
-            if not ok:
-                os.remove(tmp)
-                raise ValueError("sing-box 配置校验失败，未切换：" + err)
-            os.replace(tmp, SB_CONF)
-        elif kind == "honk":
-            from .honk import HONK_CONF, check_honk_config, honk_geo_sync, honk_health, honk_install, honk_snapshot, honk_version, write_honk_config
-            if not honk_version():
-                _cu("下载 honk", 5, "设备上还没有 honk-core，正在下载 musl 静态版（Alpine / Debian 通用）")
-                hv, _ = honk_install(gh)
-                _cu("下载 honk", 62, f"已下载 honk-core {hv}")
-            bad_health = [x for x in honk_health() if not x.get("ok") and x.get("name") in ("内核版本", "BTF", "bpffs")]
-            if bad_health:
-                raise ValueError("honk 运行条件不满足，未切换：" + "；".join(
-                    f"{x['name']}：{x.get('detail', '')}（{x.get('fix', '')}）" for x in bad_health)[:500])
-            d = load()
-            if d["subs"]:
-                _cu("下载订阅", 65, "honk 不能自己拉取订阅，由面板下载并解析节点")
-                ok, bad = sb_update_subs(d=d)
-                for x in ok + bad:
-                    _cu("下载订阅", None, x)
-                if not ok:
-                    raise ValueError("订阅全部下载失败，未切换：" + "；".join(bad)[:300])
-            _cu("GEO 数据", 75, "下载 honk 格式的 geosite / geoip 数据")
-            bad = honk_geo_sync(gh)
-            for x in bad[:5]:
-                _cu("GEO 数据", None, "✗ " + x)
-            tmp = write_honk_config(d, HONK_CONF + ".new")
-            ok, err = check_honk_config(tmp)
-            if not ok:
-                os.remove(tmp)
-                raise ValueError("honk 配置校验失败，未切换：" + err)
-            try:
-                honk_snapshot("切换到 honk 前")
-            except Exception:
-                pass
-            os.replace(tmp, HONK_CONF)
-        else:
-            if kind == "smart" and not bin_version(SMART_BIN):
-                _cu("安装 Smart 内核", 5, "设备上还没有 mihomo Smart，正在从 vernesong/mihomo 下载")
-                tmp = mh_fetch("smart", "alpha", gh, lambda pc: CORE_UPD.update(pct=5 + int(55 * pc)))[0]
-                os.replace(tmp, SMART_BIN)
-                _cu("安装 Smart 内核", 62, f"已安装 {bin_version(SMART_BIN)}")
-            if not bin_version(mh_bin(kind)):
-                raise ValueError(f"设备上没有可用的 {label} 程序，请先在「内核更新」里安装")
-            d = dict(load(), core=kind)  # 按目标内核生成（Smart：竞技组改为 smart 类型）
-            if kind == "smart" and gcfg(d)["lgbm"] and not os.path.isfile(LGBM_FILE):
-                _cu("LightGBM 模型", 64, "下载 LightGBM 模型 Model.bin")
-                try:
-                    lgbm_fetch(gh)
-                except Exception as e:
-                    _cu("LightGBM 模型", None, "✗ 模型下载失败，Smart 组先用内置算法：" + str(e)[:120])
-            tmp = write_config(d, os.path.join(CONF_DIR, "config.yaml.new"))
-            ok, err = check_config(tmp, kind)
-            if not ok:
-                os.remove(tmp)
-                raise ValueError(f"{label} 配置校验失败，未切换：" + err)
-            os.replace(tmp, os.path.join(CONF_DIR, "config.yaml"))
-        snapshot_selections(force=True)
-
-        def _apply_switch(x):
-            x["core"] = kind
-            if dns_auto_fix:
-                x.setdefault("dns", {})["block_bypass"] = True
-
-        update(_apply_switch)
-        write_core_file(kind)
-        PROV.update(t=0, data=None)
-        _cu("重启核心", 88, f"正在以 {label} 重启核心（局域网会断网几秒）")
-        set_manual_stop(False)
-        svc_restart(timeout=90)
-        if kill_old_cores(kind):  # 旧内核没被停掉：结束它后再启动一次（新核心多半因端口被占已退出）
-            log_err("切换内核", Exception(f"切换到 {label} 时旧内核进程仍在运行，已结束并重新启动核心"))
-            svc_restart(timeout=90)
-        for _ in range(30):
-            time.sleep(1)
-            if core_alive():
-                break
-        else:
-            log = core_fail_log()  # 切回原内核会重启并清空核心日志，先把报错存下来
-            def _undo(x):
-                x["core"] = prev
-                if dns_auto_fix:  # 切换时自动打开的「阻止客户端绕过 DNS」一并关回去
-                    if bb_prev is _UNSET:
-                        (x.get("dns") or {}).pop("block_bypass", None)
-                    else:
-                        x.setdefault("dns", {})["block_bypass"] = bb_prev
-
-            update(_undo)
-            write_core_file(prev)
-            _unswap()
-            svc_restart(timeout=90)
-            if kill_old_cores(prev):
-                svc_restart(timeout=90)
-            raise ValueError(f"{label} 30 秒内未响应，已切回 {prev_label}。" + ("报错：" + log if log else "完整日志见 " + CORE_FAIL_LOG))
-        threading.Thread(target=restore_selections, daemon=True).start()
-        if dns_auto_fix and d.get("proxy_mode") != "off":
-            sh(TPROXY_SH + " apply", timeout=15)  # block_bypass 变化：重载 nftables 劫持任意目标的 53 端口
-        msg = f"已切换到 {label}"
-        if kind == "singbox" and SB_STATE["warn"]:
-            msg += f"（{len(SB_STATE['warn'])} 条兼容提示见设置 → 核心）"
-        if dns_auto_fix:
-            msg += "；已自动开启「阻止客户端绕过 DNS」（sing-box 要求设备 DNS 经过面板，如不需要可在 设置→DNS 关闭）"
-        CORE_UPD.update(ok=True, message=msg)
-        notify(f"🔀 内核已切换：{prev_label} → {label}")
-    except Exception as e:
-        try:
-            _unswap()
-        except Exception as e2:
-            log_err("换回原 sing-box", e2)
-        CORE_UPD.update(ok=False, message=str(e))
-    finally:
-        CORE_UPD["pct"] = 100
-        _cu("完成" if CORE_UPD["ok"] else "失败", 100, CORE_UPD["message"])
-        CORE_UPD["busy"] = False
-
-
-def sb_update_job(channel, gh, force=False):
-    try:
-        cur = sb_version()
-        _cu("获取版本", 3, "正在获取 sing-box 最新版本号")
-        nv, changed = sb_install(channel, gh, force)
-        if not changed:
-            CORE_UPD.update(ok=True, message=f"已是最新版本 {nv}，无需更新")
-            return
-        _cu("校验", 70, f"用 sing-box {nv} 检查当前配置")
-        if active_core() == "singbox":
-            write_sb_config(load())  # 官方版 ↔ 魔改版：负载均衡组（loadbalance / urltest）按新内核重新生成
-            ok, err = check_sb_config(SB_CONF)
-            if not ok:
-                copy_replace(SB_BIN + ".bak", SB_BIN)
-                write_sb_config(load())
-                raise ValueError("新版 sing-box 不兼容当前配置，已恢复原版本：" + err)
-        note = ""
-        if active_core() == "singbox" and WD["manual_stop"]:  # 手动停止了核心：只替换程序，不替用户拉起来
-            note = f"（{MANUAL_NOTE}）"
-        elif active_core() == "singbox":
-            _cu("重启核心", 85, "正在重启核心")
-            svc_restart(timeout=90)
-            for _ in range(30):
-                time.sleep(1)
-                if core_alive():
-                    break
-            else:
-                log = core_fail_log()  # 恢复原版本会重启并清空核心日志，先把新版的报错存下来
-                copy_replace(SB_BIN + ".bak", SB_BIN)
-                write_sb_config(load())
-                svc_restart(timeout=90)
-                raise ValueError(f"新版 sing-box {nv} 30 秒内未响应，已恢复原版本。" + ("报错：" + log if log else "完整日志见 " + CORE_FAIL_LOG))
-        try:
-            from .core_cache import remember_current
-            remember_current()  # 新程序也存进对应版本的缓存，切走再切回来不用重新下载
-        except Exception as e:
-            log_err("缓存 sing-box", e)
-        kind = fork_name(sb_version()) + "，已开启多节点聚合" if sb_is_fork() else "官方版"
-        CORE_UPD.update(ok=True, message=f"sing-box 已从 {cur or '未安装'} 更新到 {nv}（{kind}）" + ("，旧版本已备份" if cur else "") + note)
-    except Exception as e:
-        CORE_UPD.update(ok=False, message=str(e))
-    finally:
-        CORE_UPD["pct"] = 100
-        _cu("完成" if CORE_UPD["ok"] else "失败", 100, CORE_UPD["message"])
-        CORE_UPD["busy"] = False
-
-
-
-
-def honk_update_job(gh, force=False):
-    """honk-core 更新：下载 musl 静态版 → 校验当前配置 → 重启；失败恢复 .bak"""
-    from .honk import HONK_BIN, HONK_CONF, check_honk_config, honk_install, honk_version
-    try:
-        cur = honk_version()
-        _cu("获取版本", 3, "正在获取 honk-core 最新版本号")
-        nv, changed = honk_install(gh, force)
-        if not changed:
-            CORE_UPD.update(ok=True, message=f"已是最新版本 {nv}，无需更新")
-            return
-        if active_core() == "honk":
-            _cu("校验", 70, f"用 honk-core {nv} 检查当前配置")
-            ok, err = check_honk_config(HONK_CONF)
-            if not ok:
-                copy_replace(HONK_BIN + ".bak", HONK_BIN)
-                raise ValueError("新版 honk-core 不兼容当前配置，已恢复原版本：" + err)
-            if WD["manual_stop"]:
-                CORE_UPD.update(ok=True, message=f"honk-core 已从 {cur or '未安装'} 更新到 {nv}（{MANUAL_NOTE}）")
-                return
-            _cu("重启核心", 85, "正在重启核心")
-            svc_restart(timeout=90)
-            for _ in range(30):
-                time.sleep(1)
-                if core_alive():
-                    break
-            else:
-                log = core_fail_log()
-                copy_replace(HONK_BIN + ".bak", HONK_BIN)
-                svc_restart(timeout=90)
-                raise ValueError(f"新版 honk-core {nv} 30 秒内未响应，已恢复原版本。" + ("报错：" + log if log else ""))
-        CORE_UPD.update(ok=True, message=f"honk-core 已从 {cur or '未安装'} 更新到 {nv}")
-    except Exception as e:
-        CORE_UPD.update(ok=False, message=str(e))
-    finally:
-        CORE_UPD["pct"] = 100
-        _cu("完成" if CORE_UPD["ok"] else "失败", 100, CORE_UPD["message"])
-        CORE_UPD["busy"] = False
-'''
-_SRC['shunt.panel_update'] = '''"""面板在线更新"""
-import hashlib, os, re, shlex, shutil, time, urllib.request, urllib.error
-
-from .errlog import log_err
-from .base import BASE, PANEL_VERSION, UA, UPD_STATE, dl_check, local_file, read_full, upd_begin, upd_busy_msg
-from .core_update import gh_api, GhRateLimit, open_url
-from .sysopt import proxy_opener, sh
-from .https import restart_self
-from .update_guard import start_update_guard
-PANEL_RAW = os.environ.get("PANEL_RAW", "https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt")
-CHANNELS = ("stable", "preview", "honk")  # 更新通道：正式版 / 预览版（<分支>-preview）/ honk 实验版（<分支>-honk）
-CHANNEL = {"v": "stable"}  # panel_raw() 不带参数时的默认通道（兼容旧调用）；self_update 按参数传通道，不再改这个全局值（以前出错后会一直停在预览）
-SUMS_FILE = "SHA256SUMS"  # v9.2.2：tools/publish.sh 在发布分支里生成的 SHA-256 清单，GitHub API 限流 / 不通时用它校验
-RAW_HOST = "https://raw.githubusercontent.com/"
-PU_MAX = 4 << 20  # 单个面板文件的上限（server.py 约 1 MB）
-
-
-def pu_read(r, limit):
-    """读完整个响应：连接中途断开（没收满 Content-Length）或超过上限时抛 IOError。
-    v9.2.4：以前 r.read(limit) 遇到这两种情况都静默返回前半截，「未校验」更新时半截的 tproxy.sh / 图标照样被装上"""
-    data = read_full(r, limit + 1)
-    if len(data) > limit:
-        raise IOError(f"文件超过 {limit >> 20} MB 上限")
-    return data
-
-
-def panel_raw(channel=None):
-    """某个通道的面板文件地址（分支目录）：预览版是正式版分支名加 -preview（已经以 -preview 结尾时不再重复加）"""
-    ch = CHANNEL["v"] if channel is None else channel
-    base = PANEL_RAW.strip().rstrip("/")
-    if ch == "preview" and not base.endswith("-preview"):
-        base += "-preview"
-    elif ch == "honk" and not base.endswith("-honk"):
-        base += "-honk"
-    return base
-
-
-def raw_parts(raw):
-    """拆出 (加速前缀, 仓库, 分支)：PANEL_RAW 可以是 https://ghfast.top/https://raw.githubusercontent.com/o/r/br 这种带加速前缀的写法；
-    不是 raw.githubusercontent.com 地址（自建镜像等）时返回 ("", "", "")"""
-    m = re.match(r"^(.*?)https://raw\\.githubusercontent\\.com/([\\w.\\-]+/[\\w.\\-]+)/(.+?)/*$", raw or "")
-    if not m:
-        return "", "", ""
-    return m.group(1), m.group(2), m.group(3)
-
-
-UPD_FILES = ["server.py", "index.html", "tproxy.sh", "selftest.sh", "init.d/shunt", "init.d/shunt-core"]
-UPD_LIST = "update-files.txt"  # 仓库里的部署文件清单：以后增减文件只改清单，不用再改更新程序
-
-
-def remote_file_list(gh, commit, shas, algo="git", raw=None):
-    """读取仓库里的部署文件清单（必须通过校验：GitHub 的 blob SHA1 或 SHA256SUMS）；没有或拿不到校验值时用内置列表"""
-    if not shas or UPD_LIST not in shas:
-        return list(UPD_FILES)
-    raw = fetch_raw(UPD_LIST, gh, commit, shas[UPD_LIST], algo=algo, raw=raw).decode("utf-8", "replace")
-    out = []
-    for ln in raw.splitlines():
-        f = ln.split("#", 1)[0].strip()
-        if not f:
-            continue
-        if not re.fullmatch(r"[\\w.\\-]+(/[\\w.\\-]+)*", f) or ".." in f.split("/") or f.startswith("."):
-            raise ValueError(f"部署清单里有不安全的路径：{f}")
-        if f not in shas:
-            raise ValueError(f"部署清单里的 {f} 在仓库中不存在" + ("（SHA256SUMS 里没有它）" if algo == "sha256" else ""))
-        out.append(f)
-    for need in ("server.py", "index.html"):
-        if need not in out:
-            raise ValueError(f"部署清单缺少 {need}")
-    return out
-
-
-def unverified_list(gh, raw):
-    """拿不到任何校验值时的文件清单：照样读分支里的 update-files.txt（只从 GitHub 直接下载），路径安全检查不变；读不到再用内置列表"""
-    try:
-        txt = fetch_raw(UPD_LIST, gh, None, None, raw=raw).decode("utf-8", "replace")
-    except Exception:
-        return list(UPD_FILES)
-    out = []
-    for ln in txt.splitlines():
-        f = ln.split("#", 1)[0].strip()
-        if f and re.fullmatch(r"[\\w.\\-]+(/[\\w.\\-]+)*", f) and ".." not in f.split("/") and not f.startswith(".") and f not in out:
-            out.append(f)
-    return out if "server.py" in out and "index.html" in out else list(UPD_FILES)
-
-
-def pu_is_404(e):
-    """每条线路都是 404（不是网络不通）才算「不存在」"""
-    parts = [x for x in re.split(r"[；;]", str(e)) if x.strip()]
-    return bool(parts) and all("404" in x for x in parts)
-
-
-def pu_net_reason(what, e):
-    """把 open_url 的「线路: 错误；线路: 错误」整理成一句话，代理 / 直连分别说明"""
-    if isinstance(e, GhRateLimit):
-        return str(e)
-    t = str(e).strip()
-    return f"{what}失败（{t[:300]}）" if t else f"{what}失败"
-
-
-def panel_manifest(channel=None, errs=None):
-    """经 GitHub API 取分支最新提交和文件校验值：返回 (commit, {路径: git blob sha1})；失败返回 (None, {})，原因追加到 errs"""
-    raw = panel_raw(channel)
-    _, repo, br = raw_parts(raw)
-    if not repo:
-        if errs is not None:
-            errs.append(f"更新地址 PANEL_RAW（{raw}）不是 raw.githubusercontent.com 地址，无法向 GitHub 取校验值")
-        return None, {}
-    try:
-        c = gh_api(f"/repos/{repo}/commits/{br}")
-        t = gh_api(f"/repos/{repo}/git/trees/{c['commit']['tree']['sha']}?recursive=1", cache=True)  # 树按哈希寻址、内容不变，可以缓存
-        return c["sha"], {x["path"]: x["sha"] for x in t.get("tree", []) if x.get("type") == "blob"}
-    except Exception as e:
-        if errs is not None:
-            if pu_is_404(e):
-                errs.append(f"GitHub 上没有分支 {repo}@{br}（API 返回 404）")
-            else:
-                errs.append(pu_net_reason("GitHub API 访问", e))
-        if not isinstance(e, (GhRateLimit, IOError)):  # 限流、网络不通不是面板故障，不记入内部错误
-            log_err("获取面板校验值", e)
-        return None, {}
-
-
-def pu_get(url, timeout=20):
-    """直接从 GitHub 取（经 mihomo 代理，再直连；绝不走第三方加速镜像：提交号和校验清单必须来自 GitHub 本身）"""
-    with open_url(url + ("&" if "?" in url else "?") + "t=" + str(int(time.time())), "", timeout=timeout) as r:
-        return pu_read(r, 1 << 20)
-
-
-def atom_head(repo, br):
-    """不用 API 取分支最新提交：github.com/<仓库>/commits/<分支>.atom（不占 API 额度）"""
-    feed = pu_get(f"https://github.com/{repo}/commits/{br}.atom", timeout=15).decode("utf-8", "replace")
-    m = re.search(r"Grit::Commit/([0-9a-f]{40})\\b", feed) or re.search(r"/commit/([0-9a-f]{40})\\b", feed)
-    if not m:
-        raise ValueError("提交记录里没有提交号")
-    return m.group(1)
-
-
-def parse_sums(text):
-    """解析 sha256sum 格式（「哈希  路径」，路径前可带 * 或 ./）"""
-    out = {}
-    for ln in text.splitlines():
-        m = re.match(r"^([0-9a-fA-F]{64})\\s+\\*?(?:\\./)?(\\S+)\\s*$", ln)
-        if m:
-            out[m.group(2)] = m.group(1).lower()
-    return out
-
-
-def sums_manifest(channel=None, errs=None):
-    """GitHub API 限流 / 不通时的校验来源：从 commits.atom 取最新提交，再取同一提交里的 SHA256SUMS；
-    atom 也取不到时退一步取分支当前的 SHA256SUMS（文件按分支下载，发布中途被换掉会校验失败而不是装上混合版本）。
-    返回 (commit 或 "", {路径: sha256})；拿不到返回 (None, {})"""
-    raw = panel_raw(channel)
-    _, repo, br = raw_parts(raw)
-    if not repo:
-        return None, {}
-    commit = ""
-    try:
-        commit = atom_head(repo, br)
-    except Exception as e:
-        if errs is not None:
-            errs.append(f"GitHub 上没有分支 {repo}@{br}（提交记录 404）" if pu_is_404(e) else pu_net_reason("读取提交记录（commits.atom）", e))
-    try:
-        sums = parse_sums(pu_get(f"{RAW_HOST}{repo}/{commit or br}/{SUMS_FILE}").decode("utf-8", "replace"))
-    except Exception as e:
-        if errs is not None:
-            errs.append(f"分支里还没有 {SUMS_FILE}（9.2.2 之前的发布没有）" if pu_is_404(e) else pu_net_reason(f"下载 {SUMS_FILE}", e))
-        return None, {}
-    if not sums or UPD_LIST not in sums or "server.py" not in sums:
-        if errs is not None:
-            errs.append(f"{SUMS_FILE} 内容不完整")
-        return None, {}
-    return commit, sums
-
-
-def panel_source(channel, errs):
-    """决定这次更新从哪里取、怎么校验：GitHub API（blob SHA1）→ commits.atom + SHA256SUMS → 不校验（只从 GitHub 直接下载、不走加速镜像）"""
-    commit, shas = panel_manifest(channel, errs)
-    if commit:
-        return commit, shas, "git"
-    commit, sums = sums_manifest(channel, errs)
-    if sums:
-        return commit, sums, "sha256"
-    return "", {}, ""
-
-
-def git_blob_sha(data):
-    return hashlib.sha1(b"blob %d\\0" % len(data) + data).hexdigest()
-
-
-def fetch_raw(f, gh, commit=None, sha=None, algo="git", raw=None):
-    """下载面板文件。有校验值（GitHub 的 blob SHA1 或 SHA256SUMS 里的 SHA-256）时可以走加速镜像，下载后逐个比对；没有校验值时不走镜像"""
-    raw = raw or panel_raw()
-    pre, repo, br = raw_parts(raw)
-    if repo:
-        base = RAW_HOST + repo + "/" + (commit or br)
-        if pre and sha and not gh:
-            gh = pre  # PANEL_RAW 自带加速前缀：有校验值时照样用它加速
-        if pre and not sha:
-            base = raw if not commit else base  # 不校验时按用户给的地址原样下载（以前的行为）
-    else:
-        base = raw
-    url = base + "/" + f
-    if not sha:
-        gh = ""
-    tries = [(gh.rstrip("/") + "/" + url, False)] if gh else []
-    tries += [(url, True), (url, False)]  # 先经 mihomo 代理，再直连
-    errs = []
-    for u, use_proxy in tries:
-        try:
-            dl_check(u, via_proxy=use_proxy)  # SSRF 防护：直连时校验 DNS，走代理时由代理解析（字面内网 IP 永远拦截）
-            req = urllib.request.Request(u + ("&" if "?" in u else "?") + "t=" + str(int(time.time())), headers={"User-Agent": UA})
-            with proxy_opener(use_proxy).open(req, timeout=20) as r:
-                data = pu_read(r, PU_MAX)
-            if sha:
-                got = hashlib.sha256(data).hexdigest() if algo == "sha256" else git_blob_sha(data)
-                if got != sha.lower():
-                    src = "SHA256SUMS" if algo == "sha256" else "GitHub 上的"
-                    raise ValueError(f"文件校验失败（与 {src} 不一致，可能被加速镜像篡改或发布中途更换）")
-            return data
-        except Exception as e:
-            errs.append(f"{u.split('/')[2]}{'(代理)' if use_proxy else '(直连)'}: {str(e)[:120]}")
-    raise IOError(f"下载 {f} 失败：" + "；".join(errs))  # 每条线路的失败原因都列出，便于判断是代理还是直连的问题
-
-
-def self_rollback():
-    """把 .backup 里的文件（上次更新前的版本）全部放回去"""
-    bak = os.path.join(BASE, ".backup")
-    if not os.path.isfile(os.path.join(bak, "server.py")):
-        return False, "没有可回滚的备份"
-    if not upd_begin("panel"):
-        return False, upd_busy_msg()
-    try:
-        for root, _, names in os.walk(bak):
-            for n in names:
-                src = os.path.join(root, n)
-                shutil.copy2(src, local_file(os.path.relpath(src, bak)))
-        restart_self()
-    finally:
-        UPD_STATE["busy"] = False
-    return True, "已回滚到更新前的版本，面板正在重启"
-
-
-def _undo_replace(done, bak):
-    """面板更新替换到一半失败：已替换的文件从 .backup 放回，更新前没有的（新增的）删掉"""
-    for f in done:
-        dst, src = local_file(f), os.path.join(bak, f)
-        try:
-            if os.path.isfile(src):
-                shutil.copy2(src, dst + ".new")
-                os.replace(dst + ".new", dst)
-            else:  # 新增的文件：删掉
-                os.remove(dst)
-        except OSError as e:
-            log_err("面板更新失败后恢复 " + f, e)
-
-
-def remote_version(src):
-    m = re.search(rb'^PANEL_VERSION = "([^"]+)"', src, re.M)
-    return m.group(1).decode() if m else "?"
-
-
-def self_update(apply=False, gh="", channel="stable"):
-    """检查 / 应用 GitHub 上的新版面板：下载全部文件 → 校验 → 备份 → 替换 → 重启面板"""
-    # 只检查不替换时不占用忙标志；真正更新时与内核更新 / 切换 / 回滚互斥（内核替换到一半时重启面板会留下半截二进制）
-    if apply and not upd_begin("panel"):
-        return False, {"message": upd_busy_msg()}
-    ch = channel if channel in CHANNELS else "stable"
-    name = {"preview": "预览版", "honk": "honk 实验版"}.get(ch, "正式版")
-    raw = panel_raw(ch)
-    errs = []  # 校验来源拿不到的原因（限流 / 线路不通 / 分支不存在 / 地址不是 GitHub），出错或不校验时如实告诉用户
-    try:
-        files, changed = {}, []
-        commit, shas, algo = panel_source(ch, errs)
-        try:
-            flist = remote_file_list(gh, commit, shas, algo or "git", raw) if shas else unverified_list(gh, raw)
-            for f in flist:
-                data = fetch_raw(f, gh, commit, shas.get(f), algo or "git", raw)
-                files[f] = data
-                try:
-                    with open(local_file(f), "rb") as fh:
-                        same = fh.read() == data
-                except OSError:
-                    same = False
-                if not same:
-                    changed.append(f)
-        except Exception as e:
-            why = "；".join(errs)
-            if pu_is_404(e) and (not shas or any("没有分支" in x for x in errs)):
-                msg = f"{name}通道没有可用版本：{raw} 不存在（GitHub 返回 404）"
-            else:
-                msg = f"{name}更新失败：{str(e)[:400]}"
-            if why:
-                msg += "。校验来源：" + why
-            if ch == "preview":
-                msg += "。可稍后重试、切回正式版，或用一键安装命令（PANEL_BRANCH=<分支>-preview）直接装预览版"
-            elif ch == "honk":
-                msg += "。可稍后重试，或用 README-HONK.md 的一键安装命令重装 honk 实验版"
-            raise ValueError(msg) from e
-        verify = {"git": "github", "sha256": "sha256sums"}.get(algo, "none")
-        info = {"current": PANEL_VERSION, "remote": remote_version(files["server.py"]), "changed": changed,
-                "source": raw, "channel": ch, "verified": bool(shas), "verify": verify, "commit": (commit or "")[:10]}
-        if not shas:
-            info["warning"] = "未校验：" + ("；".join(errs) or "拿不到校验值") + "（文件只从 GitHub 直接下载，未走加速镜像）"
-        elif algo == "sha256":
-            info["note"] = "GitHub API 不可用（" + "；".join(errs) + "），已改用发布分支里的 SHA256SUMS 校验"
-        if not apply:
-            info["message"] = ("已是最新" if not changed else f"有 {len(changed)} 个文件可更新") + ("（未校验）" if not shas else "")
-            return True, info
-        if not changed:
-            info["message"] = "已是最新，无需更新"
-            return True, info
-        try:  # 校验：Python 语法、HTML 完整、shell 语法
-            compile(files["server.py"], "server.py", "exec")
-        except SyntaxError as e:
-            raise ValueError(f"新版 server.py 语法错误：{e}")
-        if b"</html>" not in files["index.html"] or b"<script>" not in files["index.html"]:
-            raise ValueError("新版 index.html 不完整")
-        tmpd = os.path.join(BASE, ".update")
-        shutil.rmtree(tmpd, ignore_errors=True)
-        for f, data in files.items():
-            os.makedirs(os.path.dirname(os.path.join(tmpd, f)), exist_ok=True)
-            with open(os.path.join(tmpd, f), "wb") as fh:
-                fh.write(data)
-            if f.endswith(".sh") or f.startswith("init.d/"):
-                code, out = sh("sh -n " + shlex.quote(os.path.join(tmpd, f)))  # f 来自远端清单：引用防注入
-                if code != 0:
-                    raise ValueError(f"新版 {f} 语法错误：{out[-200:]}")
-        bak = os.path.join(BASE, ".backup")
-        shutil.rmtree(bak, ignore_errors=True)
-        os.makedirs(bak)
-        for f in flist:
-            if os.path.isfile(local_file(f)):
-                os.makedirs(os.path.dirname(os.path.join(bak, f)), exist_ok=True)
-                shutil.copy2(local_file(f), os.path.join(bak, f))
-        # 版本备份：更新前自动打一个带版本号的 tar.gz（失败不阻断更新）
-        try:
-            from . import backup as backup_mod
-            ok, name = backup_mod.create()
-            if not ok:
-                log_err("面板在线更新", "更新前自动备份失败：%s" % name)
-        except Exception as e:
-            log_err("面板在线更新：更新前自动备份异常", e)
-        done = []
-        try:
-            for f in changed:
-                dst = local_file(f)
-                os.makedirs(os.path.dirname(dst), exist_ok=True)
-                shutil.copyfile(os.path.join(tmpd, f), dst + ".new")
-                os.chmod(dst + ".new", 0o755 if (f.endswith(".sh") or f.startswith("init.d/")) else 0o644)
-                os.replace(dst + ".new", dst)
-                done.append(f)
-        except Exception as e:
-            # 替换到一半失败（磁盘满、只读等）：已替换的文件放回旧版，不留下「新 server.py + 旧 index.html」这样的混合版本
-            try:
-                os.remove(local_file(f) + ".new")
-            except OSError:
-                pass
-            _undo_replace(done, bak)
-            raise ValueError(f"替换文件失败，已恢复原文件：{e}")
-        shutil.rmtree(tmpd, ignore_errors=True)
-        start_update_guard(flist)
-        restart_self()
-        info["message"] = (f"已更新 {len(changed)} 个文件（{'、'.join(changed)}）"
-                           + ({"git": "，已通过 GitHub 校验", "sha256": "，已通过 SHA256SUMS 校验"}.get(algo, "，「未校验」：" + "；".join(errs)))
-                           + "，面板正在重启；新版启动失败会在 90 秒内自动回滚")
-        return True, info
-    except Exception as e:
-        return False, {"message": str(e)}
-    finally:
-        if apply:
-            UPD_STATE["busy"] = False
-
-'''
-_SRC['shunt.backup'] = '''# SPDX-License-Identifier: GPL-3.0-or-later
-"""版本备份/恢复：把面板文件打包成带版本号的 tar.gz，支持一键回滚。"""
-import json
-import os
-import re
-import shutil
-import tempfile
-import time
-
-from .base import BASE, DATA_FILE, PANEL_VERSION
-
-# 备份目录：跟 data.json 同级
-BACKUP_DIR = os.path.join(os.path.dirname(os.path.abspath(DATA_FILE)), "backups")
-# 保留最近多少个备份
-KEEP_N = 10
-
-# 打包进备份的文件（相对于 BASE / DATA_FILE 所在目录）
-_FILES = [
-    ("base", "server.py"),
-    ("base", "index.html"),
-    ("base", "CHANGELOG.md"),
-]
-
-
-def _ensure_dir():
-    os.makedirs(BACKUP_DIR, mode=0o700, exist_ok=True)
-
-
-def _fix_perms():
-    """备份里有 data.json（订阅 URL、节点密码、TG token）：旧版按默认 umask 建成 644 的收紧为 600"""
-    try:
-        os.chmod(BACKUP_DIR, 0o700)
-        for fn in os.listdir(BACKUP_DIR):
-            fp = os.path.join(BACKUP_DIR, fn)
-            if fn.endswith(".tar.gz") and os.path.isfile(fp) and os.stat(fp).st_mode & 0o077:
-                os.chmod(fp, 0o600)
-    except OSError:
-        pass
-
-
-def _backup_name(version, ts=None):
-    ts = ts or time.strftime("%Y%m%d-%H%M%S")
-    # 版本号里的非法字符替换掉，保证文件名安全
-    safe_ver = re.sub(r"[^0-9A-Za-z.\\-]", "_", version or "unknown")
-    return "shunt-backup-v%s-%s.tar.gz" % (safe_ver, ts)
-
-
-def _parse_name(name):
-    """从文件名解析出 version。返回 version 或 None。"""
-    m = re.match(r"^shunt-backup-v(.+?)-(\\d{8}-\\d{6})(-\\d+)?\\.tar\\.gz$", name)
-    return m.group(1) if m else None
-
-
-def create(version=None, auto=False, keep=None):
-    """创建备份。返回 (ok, name_or_message)。
-
-    version: 打上的版本号，默认当前 PANEL_VERSION。
-    auto: 是否自动备份（更新前调用），失败不抛异常。
-    keep: 清理旧备份时必须保留的文件名（恢复时保住正要恢复的那个）。
-    """
-    version = version or PANEL_VERSION
-    try:
-        _ensure_dir()
-        name = _backup_name(version)
-        path = os.path.join(BACKUP_DIR, name)
-        # 同名极小概率冲突（同一秒两次），加后缀
-        i = 1
-        while os.path.exists(path):
-            name = _backup_name(version)[:-7] + "-%d.tar.gz" % i
-            path = os.path.join(BACKUP_DIR, name)
-            i += 1
-        # 一开始就以 600 创建（不经过默认 umask 的 644 窗口）；O_EXCL 防止同名覆盖
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        try:
-            import tarfile  # 按需导入：只有备份 / 恢复用到
-            with os.fdopen(fd, "wb") as fo, tarfile.open(fileobj=fo, mode="w:gz") as tf:
-                for kind, rel in _FILES:
-                    src = os.path.join(BASE, rel) if kind == "base" else rel
-                    if os.path.isfile(src):
-                        tf.add(src, arcname=rel)
-                if os.path.isfile(DATA_FILE):
-                    tf.add(DATA_FILE, arcname="data.json")
-        except BaseException:
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
-            raise
-        cleanup(protect=keep)
-        return True, name
-    except Exception as e:
-        # 自动备份失败不阻断调用方
-        return False, str(e)
-
-
-def list():
-    """返回备份列表 [{name, version, size, mtime}]，按时间倒序。"""
-    _ensure_dir()
-    _fix_perms()
-    out = []
-    try:
-        for fn in os.listdir(BACKUP_DIR):
-            if not fn.endswith(".tar.gz"):
-                continue
-            ver = _parse_name(fn)
-            if not ver:
-                continue
-            fp = os.path.join(BACKUP_DIR, fn)
-            try:
-                st = os.stat(fp)
-            except OSError:
-                continue
-            out.append({"name": fn, "version": ver, "size": st.st_size,
-                        "mtime": int(st.st_mtime)})
-    except OSError:
-        pass
-    out.sort(key=lambda x: x["mtime"], reverse=True)
-    return out
-
-
-def delete(name):
-    """删除指定备份。返回 (ok, message)。"""
-    if not name or "/" in name or "\\\\" in name or ".." in name:
-        return False, "非法文件名"
-    if not _parse_name(name):
-        return False, "不是有效的备份文件"
-    fp = os.path.join(BACKUP_DIR, name)
-    if not os.path.isfile(fp):
-        return False, "备份不存在"
-    try:
-        os.unlink(fp)
-        return True, "已删除"
-    except OSError as e:
-        return False, str(e)
-
-
-def cleanup(keep=KEEP_N, protect=None):
-    """只保留最近 keep 个，删除最旧的（protect 指定的文件不删）。"""
-    allb = list()
-    items = [it for it in allb if it["name"] != protect]
-    for it in items[keep - (len(allb) - len(items)):]:
-        try:
-            os.unlink(os.path.join(BACKUP_DIR, it["name"]))
-        except OSError:
-            pass
-
-
-def restore(name, check_data=None, apply_data=None):
-    """恢复指定备份。返回 (ok, message)。
-
-    流程：解压到临时目录 → check_data 校验备份里的 data.json（不通过则什么都不改）→ 自动备份当前版本（防呆）
-    → 覆盖 server.py/index.html，data.json 交给 apply_data 写入（没给时原样覆盖）。恢复 server.py 后需重启面板进程才生效。
-    check_data(dict) 返回要写入的 dict，数据无效时抛 ValueError（提示直接给用户看）。
-    """
-    if not name or "/" in name or "\\\\" in name or ".." in name:
-        return False, "非法文件名"
-    if not _parse_name(name):
-        return False, "不是有效的备份文件"
-    fp = os.path.join(BACKUP_DIR, name)
-    if not os.path.isfile(fp):
-        return False, "备份不存在"
-    try:
-        import tarfile
-        with tarfile.open(fp, "r:gz") as tf:
-            members = tf.getmembers()
-            # 安全检查：不允许绝对路径、..、symlink/hardlink
-            for m in members:
-                if m.name.startswith("/") or ".." in m.name:
-                    return False, "备份文件内容非法"
-                if m.issym() or m.islnk():
-                    return False, "备份文件含非法链接"
-            # 解压到唯一临时目录再搬，避免半截覆盖和并发冲突
-            tmpd = tempfile.mkdtemp(prefix="restore_", dir=BACKUP_DIR)
-            try:
-                try:
-                    tf.extractall(tmpd, filter="data")
-                except TypeError:  # Python 3.12 / 3.11.4 之前没有 filter 参数；成员上面已逐个检查过
-                    tf.extractall(tmpd)
-                src_data = os.path.join(tmpd, "data.json")
-                new_data = None
-                if os.path.isfile(src_data) and check_data is not None:
-                    # 与「恢复设置」相同的校验：形状不对 / 生成不了配置的数据不写进 data.json，当前数据保持不变
-                    try:
-                        with open(src_data, encoding="utf-8") as f:
-                            raw = json.load(f)
-                        new_data = check_data(raw)
-                    except ValueError as e:
-                        return False, "备份里的设置无效，未恢复（当前设置未改动）：%s" % e
-                # 防呆：先备份当前。已有 10 个备份时新备份会挤掉最旧的一个——恰好是要恢复的这个时以前会把它删掉
-                ok, cur = create(keep=name)
-                if not ok:
-                    return False, "备份当前版本失败，中止恢复：%s" % cur
-                # 搬文件
-                for rel in ("server.py", "index.html", "CHANGELOG.md"):
-                    src = os.path.join(tmpd, rel)
-                    if os.path.isfile(src):
-                        dst = os.path.join(BASE, rel)
-                        shutil.copyfile(src, dst + ".new")
-                        os.chmod(dst + ".new", 0o644)
-                        os.replace(dst + ".new", dst)
-                if new_data is not None and apply_data is not None:
-                    apply_data(new_data)
-                elif os.path.isfile(src_data):
-                    shutil.copyfile(src_data, DATA_FILE + ".new")
-                    os.chmod(DATA_FILE + ".new", 0o600)
-                    os.replace(DATA_FILE + ".new", DATA_FILE)
-            finally:
-                shutil.rmtree(tmpd, ignore_errors=True)
-        return True, "已恢复到 %s（已自动备份当前版本 %s）。" % (name, cur)
-    except Exception as e:
-        return False, "恢复失败：%s" % e
-'''
-_SRC['shunt.health'] = '''"""节点健康检查：定时测速，连续失败的节点标红/自动隐藏。"""
-import json
-import threading
-import time
-from urllib.parse import quote
-
-from .base import BUILTIN_POLICIES, G_MANUAL, HC
-from .corehttp import core, core_json
-from .data import load, update
-from .nodeprobe import fill_absent, manual_nodes
-from .sb_common import active_core
-
-HEALTH_STATE = {"running": False, "last_run": 0, "total": 0, "checked": 0}
-
-DEFAULT_CFG = {"enabled": False, "time": "03:00", "warn_days": 3, "hide_days": 7}
-
-
-def health_cfg(d=None):
-    """读取健康检查配置（data.json 的 health_cfg 字段）"""
-    d = d or load()
-    cfg = dict(DEFAULT_CFG)
-    cfg.update(d.get("health_cfg") or {})
-    return cfg
-
-
-def save_health_cfg(cfg):
-    """与其他写入共用 data.update()（全局锁内读-改-写、原子落盘），不会和同时保存的设置互相覆盖"""
-    update(lambda d: d.update(health_cfg=dict(cfg)))
-
-
-def _today():
-    return time.strftime("%Y-%m-%d")
-
-
-def record_one(rec, ok, latency=0):
-    """更新单个节点的健康记录。成功：清零并取消隐藏；失败：按天去重计数。"""
-    today = _today()
-    if ok:
-        rec["fail_days"] = 0
-        rec["fail_dates"] = []
-        rec["hidden"] = False
-        rec["last_ok"] = int(time.time())
-        if latency:
-            rec["latency"] = latency
-    else:
-        dates = rec.get("fail_dates") or []
-        if today not in dates:
-            dates.append(today)
-            # 只保留最近 30 天的记录
-            dates = sorted(dates)[-30:]
-        rec["fail_dates"] = dates
-        rec["fail_days"] = len(dates)
-        rec["last_fail"] = int(time.time())
-    return rec
-
-
-def node_level(rec, cfg=None):
-    """节点健康等级：ok / warn / bad / hidden"""
-    cfg = cfg or DEFAULT_CFG
-    if rec.get("hidden"):
-        return "hidden"
-    fail_days = rec.get("fail_days", 0)
-    if fail_days >= cfg.get("hide_days", 7):
-        return "hidden"
-    if fail_days >= cfg.get("warn_days", 3):
-        return "bad"
-    if fail_days > 0:
-        return "warn"
-    return "ok"
-
-
-def apply_results(results, d=None, universe=None):
-    """合并一次全量测速结果：{node_name: latency_ms(0=失败)}。
-    universe：当前全部节点名；给出时只删除不在其中的节点记录（失败节点保留并计数），
-    不给时按 results 的键清理（兼容旧调用）。
-    d 给出时只在这份数据上合并（不落盘）；否则在 data.update() 的锁内读-改-写 data.json"""
-    out = {}
-
-    def merge(dd):
-        cfg = health_cfg(dd)
-        health = dd.get("health") or {}
-        for name, latency in results.items():
-            rec = health.get(name) or {"fail_days": 0, "fail_dates": [], "hidden": False}
-            record_one(rec, latency > 0, latency)
-            # 自动隐藏达到阈值的节点
-            if rec["fail_days"] >= cfg.get("hide_days", 7):
-                rec["hidden"] = True
-            health[name] = rec
-        # 清理已删除节点的记录
-        all_nodes = set(results.keys()) if universe is None else set(universe) | set(results.keys())
-        for name in list(health.keys()):
-            if name not in all_nodes:
-                del health[name]
-        dd["health"] = health
-        out["health"] = health
-
-    if d is not None:
-        merge(d)
-    else:
-        update(merge)
-    return out["health"]
-
-
-def merge_delay(members, code, data):
-    """把 /group/…/delay 的应答整理成 {节点: 延迟(0=失败或缺席)}。
-    mihomo 与 sing-box 的 clash API 都只返回测速成功的节点，失败的直接缺席；
-    mihomo 全部失败时返回 504，sing-box 返回空对象。全集取自组的 all 成员。
-    mihomo 测完整组，缺席即失败；sing-box 同时只测 10 个、共用超时，缺席可能只是没轮到测，调用方要用 nodeprobe.fill_absent 补测"""
-    ok = data if code == 200 and isinstance(data, dict) else {}
-    nodes = [n for n in (members or list(ok)) if isinstance(n, str) and n not in BUILTIN_POLICIES]
-    results = {}
-    for n in nodes:
-        v = ok.get(n)
-        results[n] = v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0
-    return results
-
-
-def unhide(name):
-    """手动取消隐藏节点，清零计数重新评估"""
-    found = []
-
-    def fn(d):
-        health = d.get("health") or {}
-        rec = health.get(name)
-        if rec:
-            rec["hidden"] = False
-            rec["fail_days"] = 0
-            rec["fail_dates"] = []
-            d["health"] = health
-            found.append(True)
-    if name not in (load().get("health") or {}):
-        return False
-    update(fn)
-    return bool(found)
-
-
-def get_records(d=None):
-    """返回所有节点的健康记录"""
-    d = d or load()
-    return d.get("health") or {}
-
-
-HEALTH_PROBE_BUDGET = 240  # sing-box 逐个补测的时间上限（每天一次的后台检查，比告警复核宽松；需小于 base.MASS_MAX_AGE）
-
-
-def run_check():
-    """执行一次全量健康检查：经核心 delay 接口批量测速"""
-    HEALTH_STATE["running"] = True
-    HEALTH_STATE["checked"] = 0
-    try:
-        # 用「🖐️ 手动选择」组测速（含全部节点），不影响 url-test 组的固定选择
-        pg = core_json("/proxies/" + quote(G_MANUAL))
-        if not pg:
-            return False, "手动选择组不存在"
-        members = manual_nodes(pg)
-        code, raw = core("GET", f"/group/{quote(G_MANUAL)}/delay?url={quote(HC)}&timeout=5000", timeout=180)
-        if code not in (200, 504):  # 504：mihomo 全部节点超时，按全部失败记录
-            return False, f"测速接口返回 {code}"
-        data = {}
-        if code == 200:
-            try:
-                data = json.loads(raw)
-            except Exception:
-                return False, "测速结果解析失败"
-        results = merge_delay(members, code, data)
-        if not results:
-            return False, "手动选择组里没有节点"
-        universe = list(results)
-        HEALTH_STATE["total"] = len(results)
-        undecided = 0
-        if code == 200 and active_core() in ("singbox", "honk"):
-            # sing-box 整组测速同时只测 10 个、共用超时，没轮到测的节点也不在结果里：缺席不等于失败，逐个补测；
-            # 补测也没有结论的节点（核心重载中、预算内没测完）本轮不记录，免得把可用节点记一天失败
-            fails = sum(1 for v in results.values() if not v)
-            HEALTH_STATE["checked"] = len(results) - fails
-            base_n = HEALTH_STATE["checked"]
-            results = fill_absent(results, HEALTH_PROBE_BUDGET, progress=lambda k: HEALTH_STATE.update(checked=base_n + k))
-            undecided = len(universe) - len(results)
-            if not results:
-                return False, "核心没有返回测速结果，本次未记录"
-        HEALTH_STATE["checked"] = len(universe)
-        apply_results(results, universe=universe)
-        HEALTH_STATE["last_run"] = int(time.time())
-        ok_count = sum(1 for v in results.values() if v > 0)
-        if undecided:
-            return True, f"检查完成：{ok_count}/{len(universe)} 个节点正常，{undecided} 个未测出结果（本次不记录）"
-        return True, f"检查完成：{ok_count}/{len(results)} 个节点正常"
-    finally:
-        HEALTH_STATE["running"] = False
-
-
-_BG_LOCK = threading.Lock()
-
-
-def run_check_bg():
-    """后台线程执行检查，API 立即返回。
-    「查看 running → 起线程 → 线程里才置 running」之间有空档：连点两下会同时跑两次全量测速（路由器上并发翻倍、
-    health 记录被两次合并）。现在在锁内先置位"""
-    with _BG_LOCK:
-        if HEALTH_STATE["running"]:
-            return False
-        HEALTH_STATE["running"] = True
-
-    def job():
-        try:
-            run_check()
-        except Exception as e:
-            from .errlog import log_err
-            log_err("节点健康检查", e, tb=True)
-        finally:
-            HEALTH_STATE["running"] = False
-    try:
-        threading.Thread(target=job, daemon=True).start()
-    except Exception:
-        HEALTH_STATE["running"] = False
-        raise
-    return True
-'''
-_SRC['shunt.core_update'] = '''"""内核（mihomo）更新"""
-import hashlib, json, os, re, shutil, shlex, sys, threading, time, urllib.request, urllib.error
-from collections import deque
-from urllib.parse import quote, unquote
-
-from .errlog import log_err
-from .base import CONF_DIR, CORE_UPD, LGBM_URL, MIHOMO_LOG, UA, dl_check, upd_begin, upd_busy_msg
-from .data import load
-from .mihomo import mh_bin, write_config
-from .core import reload_core
-from .sb_common import CORES, active_core
-from .sysopt import proxy_opener, sh, svc_restart
-from .notify import WD, core_alive, notify
-CORE_REPO = os.environ.get("CORE_REPO", "https://github.com/MetaCubeX/mihomo/releases")
-CORE_CHANNELS = {"stable": "latest/download", "alpha": "download/Prerelease-Alpha"}
-SMART_REPO = os.environ.get("SMART_REPO", "https://github.com/vernesong/mihomo/releases")  # 只发布 Alpha 预览版
-LGBM_FILE = os.path.join(CONF_DIR, "Model.bin")
-
-
-def core_arch():
-    m = os.uname().machine
-    if m == "x86_64":
-        try:  # 支持 AVX2 等 x86-64-v3 指令集的 CPU 用 v3 版本更快，否则用兼容版
-            with open("/proc/cpuinfo") as f:
-                flags = f.read()
-            if all(f in flags for f in (" avx2", " bmi2", " fma", " movbe")):
-                return "amd64-v3"
-        except OSError:
-            pass
-        return "amd64-compatible"
-    return {"aarch64": "arm64", "arm64": "arm64", "armv7l": "armv7", "armv8l": "armv7", "armv6l": "armv6",
-            "i686": "386", "i386": "386", "riscv64": "riscv64", "loongarch64": "loong64-abi2"}.get(m, "")
-
-
-def bin_version(path):
-    """执行 mihomo -v，返回版本号（如 v1.19.32 / alpha-9f053c4）；不能运行时返回空串"""
-    if not os.path.isfile(path):
-        return ""
-    code, out = sh(f"{shlex.quote(path)} -v", timeout=15)
-    m = re.search(r"Mihomo\\s+Meta\\s+(\\S+)", out) if code == 0 else None
-    return m.group(1) if m else ""
-
-
-def open_url(url, gh, timeout=20, headers=None):
-    """GitHub 下载：先走加速地址，再经 mihomo 代理，最后直连。headers 只加在 GitHub 自己的地址上（Token 绝不发给加速镜像）"""
-    tries = [(gh.rstrip("/") + "/" + url, False)] if gh else []
-    tries += [(url, True), (url, False)]
-    errs = []
-    for u, use_proxy in tries:
-        eff_proxy = False
-        try:
-            eff_proxy = use_proxy and core_alive()
-            dl_check(u, via_proxy=eff_proxy)  # SSRF 防护：直连时校验 DNS，走代理时由代理解析（字面内网 IP 永远拦截）
-            hd = {"User-Agent": UA}
-            if headers and u == url:
-                hd.update(headers)
-            req = urllib.request.Request(u, headers=hd)
-            return proxy_opener(eff_proxy).open(req, timeout=timeout)
-        except Exception as e:
-            route = "(代理)" if eff_proxy else ("(核心未运行，直连)" if use_proxy else "(直连)")  # 每条线路标清楚，便于判断是代理还是直连不通
-            errs.append(f"{u.split('/')[2]}{route}: {gh_err_text(e)[:160]}")
-    raise IOError("；".join(errs))  # 每种方式的错误都保留：只看最后一次直连的错误容易误判原因
-
-
-def gh_err_text(e):
-    """HTTP 错误的文字：GitHub API 限流时 403 的原因短语不一定写 rate limit（HTTP/2 没有原因短语、新版返回 429），
-    按 x-ratelimit-remaining: 0 / 429 认出来，并带上恢复时间（x-ratelimit-reset），gh_get 据此算准限流时长"""
-    if isinstance(e, urllib.error.HTTPError) and e.code in (403, 429):
-        h = e.headers or {}
-        if e.code == 429 or str(h.get("x-ratelimit-remaining", "")).strip() == "0":
-            reset = str(h.get("x-ratelimit-reset", "")).strip()
-            return f"HTTP Error {e.code}: rate limit exceeded" + (f" (reset={reset})" if reset.isdigit() else "")
-    return str(e)
-
-
-class GhRateLimit(IOError):
-    """GitHub API 限流：未登录每个出口 IP 每小时 60 次，家宽 CGNAT / 机场共享出口很容易被别人用完。
-    这不是面板故障，校验值拿不到时更新照样进行（只是不走加速镜像），所以不记入「面板内部错误」"""
-
-
-GH_RL = {"until": 0}
-GH_RL_WAIT = 900  # 限流后 15 分钟内不再请求 GitHub API（再请求只会继续 403）
-GH_CACHE = {}  # url -> (时间, 结果)：版本列表 5 分钟内重复查询直接用上次的结果（「全部检查」一次要查 6 个内核）
-GH_CACHE_TTL = 300
-GH_CACHE_MAX = 64
-_GH_LOCK = threading.Lock()
-GH_TOKEN_HINT = "；可在「设置 → 备份与更新 → 面板更新」填 GitHub Token（每小时 5000 次）"
-
-
-def gh_token():
-    """可选的 GitHub Token（设置里填写，或环境变量 SHUNT_GH_TOKEN）：只发给 api.github.com，额度从每 IP 60 次 / 小时变成 5000 次"""
-    t = os.environ.get("SHUNT_GH_TOKEN", "")
-    if not t:
-        try:
-            t = load().get("gh_token") or ""
-        except Exception:
-            t = ""
-    return t.strip() if isinstance(t, str) else ""
-
-
-def _rl_msg(mins, tok):
-    return f"GitHub API 暂时限流（{'Token 额度已用完' if tok else '未登录每个 IP 每小时 60 次'}），约 {mins} 分钟后恢复" + ("" if tok else GH_TOKEN_HINT)
-
-
-def _cache_get(key, ttl=GH_CACHE_TTL):
-    with _GH_LOCK:
-        hit = GH_CACHE.get(key)
-    return hit[1] if hit and time.time() - hit[0] < ttl else None
-
-
-def _cache_put(key, val):
-    with _GH_LOCK:
-        if len(GH_CACHE) >= GH_CACHE_MAX:
-            for k in sorted(GH_CACHE, key=lambda k: GH_CACHE[k][0])[:GH_CACHE_MAX // 2]:
-                GH_CACHE.pop(k, None)
-        GH_CACHE[key] = (time.time(), val)
-
-
-def gh_get(url, timeout=15, cache=True, opener=None):
-    """GET 一个 GitHub API 地址（完整 URL）并解析 JSON：可选缓存 5 分钟、限流后 15 分钟内不再请求、有 Token 时带上。
-    opener 默认 open_url（测试 / 调用方可以换成自己模块里的 open_url）"""
-    if cache:
-        hit = _cache_get(url)
-        if hit is not None:
-            return hit
-    tok = gh_token()
-    if time.time() < GH_RL["until"]:
-        raise GhRateLimit(_rl_msg(max(1, int(GH_RL["until"] - time.time()) // 60 + 1), tok))
-    kw = {"headers": {"Authorization": "Bearer " + tok, "Accept": "application/vnd.github+json"}} if tok else {}
-    try:
-        with (opener or open_url)(url, "", timeout=timeout, **kw) as r:
-            j = json.loads(r.read(8 << 20))
-    except IOError as e:
-        low = str(e).lower()
-        if "rate limit" in low or "http error 429" in low:
-            wait = GH_RL_WAIT
-            resets = [int(x) for x in re.findall(r"reset=(\\d+)", low)]
-            if resets:  # GitHub 给了恢复时间：按它算（至少 1 分钟、最多 1 小时），提示的分钟数也准
-                wait = min(3600, max(60, min(resets) - int(time.time())))
-            GH_RL["until"] = time.time() + wait
-            raise GhRateLimit(_rl_msg(max(1, (wait + 59) // 60), tok)) from e
-        if tok and "http error 401" in low:
-            raise IOError("GitHub Token 无效或已过期（HTTP 401），请在「面板更新」里重新填写或清空") from e
-        raise
-    if cache:
-        _cache_put(url, j)
-    return j
-
-
-def gh_api(path, timeout=15, cache=False):
-    """直连或经 mihomo 代理访问 GitHub API（绝不走第三方加速镜像：校验值必须来自 GitHub 本身）"""
-    return gh_get("https://api.github.com" + path, timeout=timeout, cache=cache)
-
-
-PRE_TAG = re.compile(r"-(alpha|beta|rc|pre)", re.I)
-
-
-def gh_atom_tags(repo_url, timeout=15, opener=None):
-    """不走 API 的版本列表：github.com/<仓库>/releases.atom（新 → 旧的版本标签，不受 API 每小时 60 次的限制）。
-    订阅源里看不出哪个是预发布，调用方按标签名里的 -alpha / -beta / -rc 判断"""
-    url = repo_url.rstrip("/") + ".atom"
-    hit = _cache_get(url)
-    if hit is not None:
-        return hit
-    with (opener or open_url)(url, "", timeout=timeout) as r:
-        txt = r.read(4 << 20).decode("utf-8", "ignore")
-    tags = []
-    for m in re.finditer(r"/releases/tag/([^\\"'<>\\s]+)", txt):
-        t = unquote(m.group(1))
-        if t not in tags:
-            tags.append(t)
-    if not tags:
-        raise IOError("GitHub 发布页里没有版本信息")
-    _cache_put(url, tags)
-    return tags
-
-
-def pick_tag(tags, want):
-    """want：stable 只要正式版、alpha 只要预发布、any 取最新一个；没有符合的返回空串"""
-    for t in tags:
-        pre = bool(PRE_TAG.search(t))
-        if want == "any" or pre == (want == "alpha"):
-            return t
-    return ""
-
-
-def _cached_digest(repo, tag, name):
-    """查版本列表时 API 已经带回了每个文件的 digest：直接从缓存里找，省一次 API 请求"""
-    pre = f"https://api.github.com/repos/{repo}/releases"
-    with _GH_LOCK:
-        vals = [v for k, (_, v) in GH_CACHE.items() if k.startswith(pre)]
-    for v in vals:
-        for rel in (v if isinstance(v, list) else [v]):
-            if isinstance(rel, dict) and rel.get("tag_name") == tag:
-                for a in rel.get("assets") or []:
-                    if isinstance(a, dict) and a.get("name") == name and str(a.get("digest") or "").startswith("sha256:"):
-                        return a["digest"][7:]
-    return ""
-
-
-def release_digest(repo_url, tag, name):
-    """GitHub Release 资产的 SHA256（GitHub 自动计算，API 的 digest 字段）；拿不到返回空串"""
-    m = re.match(r"https://github\\.com/([^/]+/[^/]+)/releases", repo_url)
-    if not m:
-        return ""
-    hit = _cached_digest(m.group(1), tag, name)
-    if hit:
-        return hit
-    try:
-        j = gh_api(f"/repos/{m.group(1)}/releases/tags/{quote(tag)}", cache=True)
-        for a in j.get("assets") or []:
-            if a.get("name") == name and str(a.get("digest") or "").startswith("sha256:"):
-                return a["digest"][7:]
-    except Exception as e:
-        if not isinstance(e, GhRateLimit):
-            log_err("获取内核校验值", e)
-    return ""
-
-
-class HashReader:
-    """边读边算 SHA256 的包装（流式解压时用）"""
-    def __init__(self, r, prog=None, total=0):
-        self.r, self.h, self.n, self.prog, self.total = r, hashlib.sha256(), 0, prog, total
-
-    def read(self, k=-1):
-        b = self.r.read(k)
-        self.h.update(b)
-        self.n += len(b)
-        if self.total and self.prog:
-            self.prog(min(1.0, self.n / self.total))
-        return b
-
-
-def core_remote_version(channel, gh, kind="mihomo"):
-    url = f"{SMART_REPO}/download/Prerelease-Alpha/version.txt" if kind == "smart" else f"{CORE_REPO}/{CORE_CHANNELS[channel]}/version.txt"
-    with open_url(url, gh) as r:
-        v = r.read(200).decode(errors="ignore").strip()
-    if not re.match(r"^[\\w.\\-]+$", v):
-        raise IOError("获取到的版本号无效：" + v[:40])
-    return v
-
-
-def core_check(channel, gh, kind="mihomo"):
-    arch, b = core_arch(), mh_bin(kind)
-    if kind == "smart":
-        channel = "alpha"
-    info = {"current": bin_version(b) or "未安装", "arch": arch or os.uname().machine, "channel": channel,
-            "backup": bin_version(b + ".bak"), "remote": "", "core": kind}
-    try:
-        info["remote"] = core_remote_version(channel, gh, kind)
-    except Exception as e:
-        info["message"] = "获取最新版本失败：" + str(e)
-        return False, info
-    info["latest"] = info["remote"] == info["current"]
-    info["message"] = "已是最新" if info["latest"] else f"可更新到 {info['remote']}"
-    return True, info
-
-
-QUIET = threading.local()  # 后台预下载内核时置 QUIET.on：不往「内核更新 / 切换」的进度和日志里写
-
-
-def _cu(stage, pct=None, msg=None):
-    if getattr(QUIET, "on", False):
-        return
-    CORE_UPD["stage"] = stage
-    if pct is not None:
-        CORE_UPD["pct"] = pct
-    CORE_UPD["log"].appendleft(f"{time.strftime('%H:%M:%S')} {msg or stage}")
-
-
-MANUAL_NOTE = "核心已手动停止，没有替你启动；下次启动核心时使用新程序"
-
-
-def _core_swap_and_restart(src, label, kind="mihomo"):
-    """把 src 换成正式核心并重启；30 秒内控制接口没起来就自动换回原来的核心。
-    返回 (成功, 提示)：成功时提示非空表示核心被手动停止、只替换了程序"""
-    B = mh_bin(kind)
-    bak = B + ".bak"
-    had_old = os.path.isfile(B)
-    if had_old and src != bak:
-        shutil.copy2(B, bak)
-    if src == bak:  # 回滚：当前核心与备份互换，方便再“回滚”回来
-        tmp = B + ".swap"
-        shutil.copy2(B, tmp)
-        os.replace(bak, B)
-        os.replace(tmp, bak)
-    else:
-        os.replace(src, B)
-    if active_core() != kind:  # 这个内核没在运行：只替换程序，切换过去时生效
-        _cu("完成", 95, f"已替换为 {label}（当前内核是 {CORES[active_core()]}，切到 {CORES[kind]} 时生效）")
-        return True, ""
-    if WD["manual_stop"]:  # 用户手动停止了核心：只替换程序，不替用户把核心拉起来（与定时重启、保存设置一致）
-        _cu("完成", 95, f"已替换为 {label}（{MANUAL_NOTE}）")
-        return True, MANUAL_NOTE
-    _cu("重启核心", 90, f"已替换为 {label}，正在重启核心")
-    svc_restart(timeout=90)
-    for _ in range(30):
-        time.sleep(1)
-        if core_alive():
-            return True, ""
-    log = core_fail_log()  # 回滚重启会清空核心日志，先把新核心的报错存下来
-    if had_old and src != bak:  # 新核心起不来 → 自动恢复
-        _cu("自动回滚", 95, "新核心 30 秒内未响应，正在恢复原核心")
-        copy_replace(bak, B)
-        svc_restart(timeout=90)
-        return False, "新核心启动失败，已自动恢复为原核心。" + ("报错：" + log if log else "完整日志见 " + CORE_FAIL_LOG)
-    return False, "核心重启后 30 秒内未响应。" + ("报错：" + log if log else "完整日志见 " + CORE_FAIL_LOG)
-
-
-CORE_FAIL_LOG = os.path.join(os.path.dirname(MIHOMO_LOG), "shunt-core-fail.log")
-
-
-def core_fail_log(n=3):
-    """新核心启动失败、准备回滚时调用：必须在回滚重启之前取日志（init.d 的 start_pre 会清空核心日志，以前回滚后再读只剩旧核心的启动日志）。
-    把核心日志末尾 60 行另存到 shunt-core-fail.log，报错行记入面板日志 / 诊断，返回最后 n 行报错（去掉颜色码）供提示用"""
-    raw = sh(f"tail -n 60 {shlex.quote(MIHOMO_LOG)}")[1]
-    raw = re.sub(r"\\x1b\\[[0-9;]*m", "", raw)
-    try:
-        with open(CORE_FAIL_LOG, "w") as f:
-            f.write(time.strftime("%Y-%m-%d %H:%M:%S") + " 核心启动失败时的日志\\n" + raw)
-    except OSError:
-        pass
-    errs = [l.strip() for l in raw.splitlines() if re.search(r"FATAL|ERROR|panic|level=(?:error|fatal)", l)]
-    msg = "\\n".join(errs[-n:])[-400:]
-    log_err("核心启动失败", msg or raw.strip()[-300:] or "核心日志为空（进程可能没能启动）")
-    return msg
-
-
-def copy_replace(src, dst):
-    """复制到临时文件再改名替换：dst 可能是正在运行（卡住 / 反复重启）的程序，直接覆盖写会因 ETXTBSY（Text file busy）失败，
-    回滚恰恰在新程序起不来时发生，以前这一步失败会让回滚落空"""
-    tmp = dst + ".rb"
-    shutil.copy2(src, tmp)
-    os.replace(tmp, dst)
-
-
-def mh_fetch(kind, channel, gh, prog=None):
-    """下载 mihomo / mihomo Smart 到 <程序>.new 并校验能运行；返回 (临时文件, 版本号)"""
-    import gzip
-    B = mh_bin(kind)
-    arch = core_arch()
-    if not arch:
-        raise ValueError(f"不支持的 CPU 架构：{os.uname().machine}")
-    ver = core_remote_version(channel, gh, kind)
-    free = shutil.disk_usage(os.path.dirname(B)).free
-    if free < 80 * 2**20:
-        raise ValueError(f"{os.path.dirname(B)} 剩余空间不足（{free // 2**20} MB，至少需要 80 MB）")
-    tag = "Prerelease-Alpha" if kind == "smart" or channel == "alpha" else ver
-    url = f"{SMART_REPO if kind == 'smart' else CORE_REPO}/download/{tag}/mihomo-linux-{arch}-{ver}.gz"
-    name = url.rsplit('/', 1)[-1]
-    digest = release_digest(SMART_REPO if kind == "smart" else CORE_REPO, tag, name)
-    if not digest and gh:
-        _cu("下载", None, "拿不到 GitHub 校验值，不使用加速镜像（避免下载到被篡改的文件）")
-        gh = ""
-    _cu("下载", None, f"下载 {name}")
-    # 后台预下载（core_cache，QUIET.on）与前台「内核更新 / 切换」可能同时下载同一个内核：以前都写 <程序>.new，
-    # 两边交错写坏同一个文件，一方失败时的清理还会删掉另一方正在写的文件。后台用自己的临时文件
-    tmp = B + (".prefetch" if getattr(QUIET, "on", False) else ".new")
-    try:
-        with open_url(url, gh, timeout=30) as r:
-            hr = HashReader(r, prog, int(r.headers.get("Content-Length") or 0))
-            with gzip.GzipFile(fileobj=hr) as gz, open(tmp, "wb") as f:
-                size = 0
-                while True:
-                    chunk = gz.read(1 << 16)
-                    if not chunk:
-                        break
-                    size += len(chunk)
-                    if size > 200 * 2**20:
-                        raise ValueError("解压后的文件异常过大，已中止")
-                    f.write(chunk)
-            while hr.read(1 << 16):  # gzip 尾部之后若还有数据也计入校验
-                pass
-        if digest and hr.h.hexdigest() != digest:
-            raise ValueError("内核文件 SHA256 与 GitHub 不一致（可能被加速镜像篡改），未做任何替换")
-        _cu("下载", None, "SHA256 校验通过" if digest else "未能获取 GitHub 校验值，已改为直连 / 代理下载")
-        os.chmod(tmp, 0o755)
-        nv = bin_version(tmp)
-        if not nv:
-            raise ValueError("新核心无法运行（架构不匹配或文件损坏），未做任何替换")
-        return tmp, nv
-    except Exception:
-        if os.path.exists(tmp):
-            os.remove(tmp)
-        raise
-
-
-def core_update_job(channel, gh, force=False, kind="mihomo"):
-    B = mh_bin(kind)
-    tmp = B + ".new"
-    try:
-        _cu("获取版本", 2, "正在获取最新版本号")
-        ver = core_remote_version(channel, gh, kind)
-        cur = bin_version(B)
-        if ver == cur and not force:
-            CORE_UPD.update(ok=True, message=f"已是最新版本 {cur}，无需更新")
-            return
-        CORE_UPD["pct"] = 5
-        tmp, nv = mh_fetch(kind, channel, gh, lambda pc: CORE_UPD.update(pct=5 + int(70 * pc)))
-        _cu("校验", 84, f"新核心 {nv}，正在用它检查配置")
-        if active_core() == kind:  # 正在用：拿当前配置校验；没在用：按它的格式生成一份再校验
-            cfg = os.path.join(CONF_DIR, "config.yaml")
-        else:
-            cfg = write_config(dict(load(), core=kind), os.path.join(CONF_DIR, "config.yaml.chk"))
-        code, out = sh(f"'{tmp}' -t -d '{CONF_DIR}' -f '{cfg}'", timeout=90)
-        if cfg.endswith(".chk"):
-            os.remove(cfg)
-        if code != 0:
-            raise ValueError("新核心不兼容当前配置，未做任何替换：" + out[-300:])
-        ok, err = _core_swap_and_restart(tmp, nv, kind)
-        if not ok:
-            raise ValueError(err)
-        CORE_UPD.update(ok=True, message=f"{CORES[kind]} 已从 {cur or '无'} 更新到 {nv}" + ("，旧版本已备份，可一键回滚" if cur else "")
-                        + (f"（{err}）" if err else ""))
-        tg = load()
-        if tg.get("tg_token") and tg.get("tg_chat"):
-            notify(f"⬆️ {CORES[kind]} 内核已更新：{cur or '无'} → {nv}")
-    except Exception as e:
-        CORE_UPD.update(ok=False, message=str(e))
-    finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
-        CORE_UPD["pct"] = 100
-        _cu("完成" if CORE_UPD["ok"] else "失败", 100, CORE_UPD["message"])
-        CORE_UPD["busy"] = False
-
-
-def lgbm_fetch(gh):
-    """下载 LightGBM 模型到 /etc/mihomo/Model.bin（约 9 MB，Smart 组 uselightgbm 用）"""
-    tmp = LGBM_FILE + ".new"
-    try:
-        digest = release_digest(SMART_REPO, "LightGBM-Model", "Model.bin")
-        with open_url(LGBM_URL, gh if digest else "", timeout=60) as r0, open(tmp, "wb") as f:
-            r = HashReader(r0)
-            n = 0
-            while True:
-                chunk = r.read(1 << 16)
-                if not chunk:
-                    break
-                n += len(chunk)
-                if n > 64 * 2**20:
-                    raise ValueError("模型文件异常过大，已中止")
-                f.write(chunk)
-        if n < 1 << 20:
-            raise ValueError("下载的模型文件不完整")
-        if digest and r.h.hexdigest() != digest:
-            raise ValueError("模型文件 SHA256 与 GitHub 不一致")
-        os.replace(tmp, LGBM_FILE)
-        return n
-    finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
-
-
-def lgbm_fetch_reload():
-    try:
-        lgbm_fetch(load().get("gh_proxy") or "")
-        if active_core() == "smart":
-            reload_core()
-    except Exception as e:
-        print(f"LightGBM 模型下载失败：{e}", file=sys.stderr)
-
-
-def core_rollback_job(kind="mihomo"):
-    try:
-        B = mh_bin(kind)
-        old = bin_version(B + ".bak")
-        if not old:
-            raise ValueError("没有可回滚的内核备份")
-        cur = bin_version(B)
-        ok, err = _core_swap_and_restart(B + ".bak", old, kind)
-        if not ok:
-            raise ValueError(err)
-        CORE_UPD.update(ok=True, message=f"已回滚：{cur} → {old}（{cur} 保留为备份）" + (f"；{err}" if err else ""))
-    except Exception as e:
-        CORE_UPD.update(ok=False, message=str(e))
-    finally:
-        CORE_UPD["pct"] = 100
-        _cu("完成" if CORE_UPD["ok"] else "失败", 100, CORE_UPD["message"])
-        CORE_UPD["busy"] = False
-
-
-def core_job_start(fn, *args):
-    if not upd_begin("core"):  # 锁内检查并置忙：与面板更新、其他内核任务互斥
-        return False, upd_busy_msg()
-    CORE_UPD.update(stage="开始", pct=0, ok=None, message="", t=int(time.time()))
-    CORE_UPD["log"].clear()
-    threading.Thread(target=fn, args=args, daemon=True).start()
-    return True, "已开始"
-
-
-def core_upd_status():
-    return {k: (list(v) if isinstance(v, deque) else v) for k, v in CORE_UPD.items()}
-
-'''
-_SRC['shunt.core_cache'] = '''"""内核缓存：几个 sing-box 版本（官方版 / reF1nd 正式版 / reF1nd 预览版 / MiChongs）各存一份，mihomo / Smart 也提前装好。
-切换内核时直接用缓存里的程序，不用再下载；后台定时检查，只有上游发了新版本才重新下载。
-正在运行的那个程序（SB_BIN、当前内核的 mihomo）不会被后台替换，在「已下载的内核」里它那一行点「更新」手动更新。"""
-import os, re, shutil, threading, time
-
-from .base import CORE_UPD, MIHOMO_BIN, SMART_BIN
-from .data import load, update
-from .errlog import log_err
-from .mihomo import mh_bin
-from .sb_common import FORK_ARCHES, SB_BIN, active_core
-from .sb_config import sb_version
-from .core_update import QUIET, bin_version, core_remote_version, copy_replace, mh_fetch
-from .sb_switch import sb_arch, sb_install, sb_remote_version
-
-CACHE_DIR = os.environ.get("SB_CACHE", "/usr/local/lib/shunt-cores")
-# 变体 → (名称, 下载通道)
-SB_VARIANTS = {
-    "official": ("sing-box 官方版", "stable"),
-    "ref": ("sing-box reF1nd", "fork"),
-    "ref_alpha": ("sing-box reF1nd 预览版", "fork_alpha"),
-    "mc": ("sing-box MiChongs", "fork_mc"),
-}
-PREFETCH_EVERY = 12 * 3600  # 后台检查间隔
-PREFETCH_FIRST = 180        # 面板启动后多久做第一次检查（等核心和网络起来）
-MIN_FREE = 150 * 2**20      # 剩余空间少于这么多时不做后台预下载
-CACHE_LOCK = threading.Lock()  # 同一时间只有一个任务写缓存目录
-STATE = {"busy": False, "last": 0, "log": [], "remote": {}, "checked": 0}
-_PRE = re.compile(r"alpha|beta|rc", re.I)
-
-
-def variants():
-    """当前架构可用的 sing-box 变体：reF1nd 只发 amd64 / arm64，其他架构只有官方版和 MiChongs"""
-    a = sb_arch()
-    return [k for k in SB_VARIANTS if a in FORK_ARCHES or k not in ("ref", "ref_alpha")]
-
-
-def variant_of(v):
-    """按版本号认出是哪个 sing-box：-xiaobaf 是 MiChongs，-reF1nd 是 reF1nd（带 alpha / beta / rc 为预览版），其余为官方版"""
-    v = v or ""
-    if not v:
-        return ""
-    if "xiaobaf" in v:
-        return "mc"
-    if "reF1nd" in v:
-        return "ref_alpha" if _PRE.search(v) else "ref"
-    return "official"
-
-
-def cache_path(var):
-    return os.path.join(CACHE_DIR, "sing-box-" + var)
-
-
-def current_variant():
-    return variant_of(sb_version())
-
-
-def sb_channel(var):
-    """变体的下载通道；官方版缓存里本来是预览版时继续跟预览版，不被后台换成正式版"""
-    if var == "official" and _PRE.search(sb_version(cache_path(var)) or ""):
-        return "alpha"
-    return SB_VARIANTS[var][1]
-
-
-def cached_versions():
-    return {k: sb_version(cache_path(k)) for k in variants()}
-
-
-def remember_current():
-    """把正在用的 sing-box 存进对应变体的缓存（换到别的变体后还能秒切回来）"""
-    v = sb_version()
-    var = variant_of(v)
-    if not var or sb_version(cache_path(var)) == v:
-        return
-    try:
-        os.makedirs(CACHE_DIR, exist_ok=True)
-        copy_replace(SB_BIN, cache_path(var))
-    except OSError as e:
-        log_err("缓存当前 sing-box", e)
-
-
-def ensure_variant(var, gh, refresh=False):
-    """确保缓存里有这个变体；refresh=True 时检查上游，有新版本才重新下载。返回 (版本号, 是否下载了新程序)"""
-    if var not in variants():
-        raise ValueError("当前 CPU 架构没有这个 sing-box 版本")
-    p = cache_path(var)
-    with CACHE_LOCK:
-        cur = sb_version(p)
-        if cur and not refresh:
-            return cur, False
-        return sb_install(sb_channel(var) if cur else SB_VARIANTS[var][1], gh, dest=p)
-
-
-def activate_variant(var):
-    """把缓存里的变体换成正在用的 sing-box（原程序备份为 .bak，失败可回滚）。返回是否真的换了"""
-    if variant_of(sb_version()) == var and sb_version():
-        return False
-    remember_current()
-    src = cache_path(var)
-    if not sb_version(src):
-        raise ValueError(f"缓存里没有 {SB_VARIANTS[var][0]}")
-    with CACHE_LOCK:
-        if os.path.isfile(SB_BIN):
-            shutil.copy2(SB_BIN, SB_BIN + ".bak")
-        copy_replace(src, SB_BIN)
-    return True
-
-
-def _mh_channel(kind):
-    if kind == "smart":
-        return "alpha"
-    return "alpha" if "alpha" in (bin_version(MIHOMO_BIN) or "") else "stable"
-
-
-def check_all(gh):
-    """查一遍各内核上游的最新版本号（不下载）。返回 {内核: 最新版本或错误}"""
-    out = {}
-    QUIET.on = True
-    try:
-        for var in variants():
-            try:
-                out["sb_" + var] = sb_remote_version(sb_channel(var), gh)
-            except Exception as e:
-                out["sb_" + var] = "✗ " + str(e)[:120]
-        for kind in ("mihomo", "smart"):
-            try:
-                out[kind] = core_remote_version(_mh_channel(kind), gh, kind)
-            except Exception as e:
-                out[kind] = "✗ " + str(e)[:120]
-    finally:
-        QUIET.on = False
-    STATE.update(remote=out, checked=int(time.time()))
-    return out
-
-
-def _mh_refresh(kind, gh, force=False):
-    """mihomo / Smart：没装就装；装了且不是正在运行的内核时，有新版本才替换。返回提示文本或空串"""
-    B = mh_bin(kind)
-    cur = bin_version(B)
-    if cur and active_core() == kind:
-        return ""  # 正在运行的内核不在后台替换，用「内核更新」手动更新
-    ver = core_remote_version(_mh_channel(kind), gh, kind)
-    if cur == ver and not force:
-        return ""
-    tmp, nv = mh_fetch(kind, _mh_channel(kind), gh)
-    os.replace(tmp, B)
-    return f"{'mihomo Smart' if kind == 'smart' else 'mihomo'} {cur or '未安装'} → {nv}"
-
-
-def prefetch(gh, only=None, force=False):
-    """下载 / 更新缓存。only 为 None 时处理全部内核，否则只处理 only 里的（sb_<变体> / mihomo / smart）。返回 (成功, 失败) 两个列表"""
-    ok, bad = [], []
-    items = ["sb_" + v for v in variants()] + ["mihomo", "smart"]
-    for it in items:
-        if only and it not in only:
-            continue
-        try:
-            if it.startswith("sb_"):
-                var = it[3:]
-                old = sb_version(cache_path(var))
-                if not only and not old:
-                    continue  # 只更新用过（已下载）的版本，没用过的不下载，切换到它时再下载
-                if var == current_variant():
-                    continue  # 正在使用的版本由它那一行的「更新」替换（校验 + 重启），后台不动
-                nv, changed = ensure_variant(var, gh, refresh=True) if not force else (sb_install(sb_channel(var), gh, force=True, dest=cache_path(var))[0], True)
-                if changed:
-                    ok.append(f"{SB_VARIANTS[var][0]} {old or '未下载'} → {nv}")
-            else:
-                if not only and not bin_version(mh_bin(it)):
-                    continue  # 没装过的 mihomo / Smart 不在后台安装，切换到它时再下载
-                msg = _mh_refresh(it, gh, force)
-                if msg:
-                    ok.append(msg)
-        except Exception as e:
-            bad.append(f"{it}: {str(e)[:200]}")
-    return ok, bad
-
-
-def prefetch_enabled(d=None):
-    return (d or load()).get("core_prefetch", True) is not False
-
-
-_JOB_LOCK = threading.Lock()
-
-
-def prefetch_job(gh, only=None, force=False, quiet=True):
-    """后台线程里执行预下载；quiet=True 不写「内核更新」进度（定时任务），手动触发时写 STATE['log']"""
-    with _JOB_LOCK:  # 定时任务与手动按钮可能同时起线程：检查与置位要原子，否则两个线程同时下载、互相覆盖同一个缓存文件
-        if STATE["busy"]:
-            return False
-        STATE.update(busy=True, log=[])
-    QUIET.on = True
-    try:
-        ok, bad = prefetch(gh, only, force)
-        STATE["log"] = ["✓ " + x for x in ok] + ["✗ " + x for x in bad] or ["所有内核都已是最新"]
-        if ok or bad:
-            print(time.strftime("%F %T"), "[core-cache]", "；".join(STATE["log"])[:500], flush=True)
-    except Exception as e:
-        STATE["log"] = ["✗ " + str(e)[:200]]
-    finally:
-        QUIET.on = False
-        STATE.update(busy=False, last=int(time.time()))
-    return True
-
-
-def prefetch_start(gh, only=None, force=False):
-    if STATE["busy"]:
-        return False, "正在下载内核，请稍候"
-    if CORE_UPD["busy"]:
-        return False, "内核正在更新或切换，请稍后再试"
-    threading.Thread(target=prefetch_job, args=(gh, only, force), daemon=True).start()
-    return True, "已开始在后台下载"
-
-
-def prefetch_due():
-    """定时任务调用：开启了自动下载、到了间隔、没有其他内核任务在跑、空间够时才执行"""
-    if STATE["busy"] or CORE_UPD["busy"] or not prefetch_enabled():
-        return False
-    first = STATE["last"] == 0
-    if first and time.time() - START < PREFETCH_FIRST:
-        return False
-    if not first and time.time() - STATE["last"] < PREFETCH_EVERY:
-        return False
-    try:
-        os.makedirs(CACHE_DIR, exist_ok=True)
-        if shutil.disk_usage(CACHE_DIR).free < MIN_FREE:
-            STATE.update(last=int(time.time()), log=[f"✗ {CACHE_DIR} 剩余空间不足 150 MB，跳过自动下载"])
-            return False
-    except OSError:
-        return False
-    return True
-
-
-def status():
-    vs = cached_versions()
-    cv = current_variant()
-    if cv in vs:
-        vs[cv] = sb_version()  # 正在使用的那个显示实际运行的程序版本
-    return {"dir": CACHE_DIR, "enabled": prefetch_enabled(), "busy": STATE["busy"], "last": STATE["last"], "log": STATE["log"],
-            "checked": STATE["checked"], "remote": STATE["remote"],
-            "usage": usage(),
-            "items": [{"id": "sb_" + k, "variant": k, "label": SB_VARIANTS[k][0], "version": vs.get(k, "")} for k in variants()]
-            + [{"id": k, "label": "mihomo Smart" if k == "smart" else "mihomo", "version": bin_version(mh_bin(k))} for k in ("mihomo", "smart")]}
-
-
-def _fsize(p):
-    try:
-        return os.path.getsize(p) if os.path.isfile(p) else 0
-    except OSError:
-        return 0
-
-
-def _bak_files():
-    return [b + ".bak" for b in BAK_BINS]
-
-
-def _extra_files():
-    """清理时可删的其他程序：不在使用的 mihomo Smart（切换到 Smart 时会重新下载）"""
-    return [] if active_core() == "smart" else [SMART_BIN]
-
-
-def usage():
-    """内核相关文件占用（字节）：cache 缓存的 sing-box 各版本、bak 内核更新留下的旧版本备份、extra 不在使用的其他内核"""
-    cache = sum(_fsize(cache_path(k)) for k in SB_VARIANTS)
-    bak = sum(_fsize(p) for p in _bak_files())
-    extra = sum(_fsize(p) for p in _extra_files())
-    return {"cache": cache, "bak": bak, "extra": extra, "total": cache + bak + extra}
-
-
-def clean():
-    """只保留正在用的最新内核：删除缓存里的 sing-box 各版本（含当前版本的副本）、各内核的 .bak 旧版本、不在使用的其他内核。
-    返回 (成功, 提示)。删除后切换到别的版本会重新下载，内核更新失败也不能再一键回滚到旧版本"""
-    with _JOB_LOCK:
-        if STATE["busy"] or CORE_UPD["busy"]:
-            return False, "内核正在下载、更新或切换，请稍后再试"
-        STATE["busy"] = True
-    freed, n, bad = 0, 0, []
-    try:
-        with CACHE_LOCK:
-            for p in [cache_path(k) for k in SB_VARIANTS] + _bak_files() + _extra_files():
-                sz = _fsize(p)
-                if not os.path.isfile(p):
-                    continue
-                try:
-                    os.remove(p)
-                    freed += sz
-                    n += 1
-                except OSError as e:
-                    bad.append(f"{p}: {e}")
-    finally:
-        STATE["busy"] = False
-    if bad:
-        return False, f"已删除 {n} 个文件、释放 {freed / 2**20:.1f} MB；以下文件删除失败：" + "；".join(bad)[:300]
-    return True, f"已删除 {n} 个文件、释放 {freed / 2**20:.1f} MB，只保留正在用的内核" if n else "没有可清理的旧内核"
-
-
-def set_enabled(on):
-    update(lambda x: x.__setitem__("core_prefetch", bool(on)))
-
-
-BAK_BINS = (SB_BIN, MIHOMO_BIN, SMART_BIN)
-START = time.time()
 '''
 _SRC['shunt.sysopt'] = '''"""Alpine 系统优化"""
 import http.client, json, os, re, ssl, subprocess, threading, time, urllib.request, urllib.error
 from collections import deque
 from urllib.parse import urlsplit
 
-from .base import CORE_PREP, CORE_SVC, MIHOMO_BIN, MIXED, PANEL_DIR, SMART_BIN, SVC, TESTS, UA, SafeRedirectHandler, dl_check, wd_hold
+from .base import CORE_SVC, PANEL_DIR, SVC, TESTS, UA, SafeRedirectHandler, dl_check, wd_hold
 from .data import load, update
 PROC_SYS = os.environ.get("PANEL_PROC_SYS", "/proc/sys")
 SYS_ROOT = os.environ.get("PANEL_SYS_ROOT", "/sys")
 ETC = os.environ.get("PANEL_ETC", "/etc")
 OPT_SYSCTL = os.path.join(ETC, "sysctl.d", "98-shunt-optimize.conf")
 OPT_LOCALD = os.path.join(ETC, "local.d", "shunt-optimize.start")
-# OpenRC 只读 /etc/conf.d/<服务名>：v7.7.6 核心服务改名 shunt-core 后，旧的 conf.d/mihomo 不再生效，
-# 「系统优化 → 文件句柄」写的 rc_ulimit 对核心失效，sing-box 停在默认 1024 个句柄，连接一多控制接口就卡死
 OPT_CONFD = os.path.join(ETC, "conf.d", CORE_SVC)
-OPT_CONFD_OLD = os.path.join(ETC, "conf.d", "mihomo")
+OPT_CONFD_OLD = os.path.join(ETC, "conf.d", "mihomo")  # 历史服务名的 conf.d，迁移时清理
 OPT_LOCK = threading.Lock()
 
 
@@ -11262,7 +1884,7 @@ def sys_writable(key):
 
 
 def nofile_target():
-    """mihomo 文件句柄目标值：不能超过本机（容器）的硬上限，否则 rc_ulimit 会让核心启动失败"""
+    """核心文件句柄目标值：不能超过本机（容器）的硬上限，否则 rc_ulimit 会让核心启动失败"""
     try:
         import resource
         hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
@@ -11684,7 +2306,7 @@ def opt_apply(ids):
                 os.remove(OPT_SYSCTL)
         except OSError as e:
             errs.append(f"写入 {OPT_SYSCTL} 失败：{e}")
-        # mihomo 文件句柄
+        # 核心文件句柄
         try:
             txt = rfile(OPT_CONFD)
             txt = "\\n".join(l for l in txt.splitlines() if not l.startswith("rc_ulimit=")).strip()
@@ -11773,21 +2395,6 @@ def speed_test(proxy):
         return {"ok": False, "error": str(e)[:120], "mb": round(n / 1e6, 1)}
 
 
-_NFT = {"ok": None, "t": 0}
-
-
-def nft_ok():
-    """内核是否支持 nftables（sing-box 的 TUN auto_redirect 依赖它，不支持时 sing-box 直接退出）"""
-    if _NFT["ok"] is None or (not _NFT["ok"] and time.time() - _NFT["t"] > 60):
-        try:
-            p = subprocess.run(["nft", "list", "tables"], capture_output=True, timeout=5)
-            _NFT["ok"] = p.returncode == 0
-        except Exception:
-            _NFT["ok"] = False
-        _NFT["t"] = time.time()
-    return _NFT["ok"]
-
-
 def sh(cmd, timeout=60):
     """shell=True 是有意的：大量调用方依赖 shell 特性（管道、重定向、&& 等），不要改成 shell=False。
     约定：拼进 cmd 的不可信输入（远端文件名、环境变量、用户输入）调用方必须先用 shlex.quote() 包裹。"""
@@ -11806,21 +2413,20 @@ SVC_OP = threading.RLock()  # 核心服务控制（启动 / 停止 / 重启）�
 
 
 PROC = os.environ.get("PANEL_PROC", "/proc")
-CORE_BINS = None  # 核心可执行文件路径；None 时取 mihomo / mihomo Smart / sing-box 的默认路径（测试可覆盖）
+CORE_BINS = None  # 核心可执行文件路径；None 时取 honk-core 默认路径（测试可覆盖）
 _CHECK_ARGS = {"-t", "check", "version", "-v", "format", "rule-set", "generate", "merge"}  # selftest / 校验 / 查版本，不是常驻核心
 
 
 def core_procs(bins=None):
     """所有正在运行的核心进程 pid（按可执行文件识别，不依赖 pid 文件）。
     OpenRC 被 zap、服务迁移或手动在 SSH 里运行过的核心不在 pid 文件里：rc-service stop 停不掉它，
-    它占着 9090 / 7890 端口，面板就一直显示「运行中」，新启动的核心也会因端口被占立即退出。
-    bins：只找这些程序的进程（切换内核后找旧内核用）"""
+    它占着 9090 控制端口，面板就一直显示「运行中」，新启动的核心也会因端口被占立即退出。
+    bins：只找这些程序的进程"""
     if bins is None:
         bins = CORE_BINS
     if bins is None:
-        from .sb_common import SB_BIN
         from .honk import HONK_BIN
-        bins = (MIHOMO_BIN, SMART_BIN, SB_BIN, HONK_BIN)
+        bins = (HONK_BIN,)
     want = {os.path.realpath(b) for b in bins if b}
     out = []
     try:
@@ -11838,7 +2444,7 @@ def core_procs(bins=None):
         except OSError:
             continue
         if not args[0]:  # 命令行为空：进程正在 exec（程序已换、命令行还没就位）或已是僵尸，认不出是不是 -t 校验，先不算
-            continue  # 以前这一刻的 mihomo -t 被当成常驻核心（全量单元测试负载高时 Strays.test_detect 偶发多出一个）
+            continue  # 校验进程不算常驻核心
         if exe.endswith(" (deleted)"):  # 内核更新替换了二进制，旧进程还在跑
             exe = exe[:-10]
         if os.path.realpath(exe) not in want and exe not in want:
@@ -11850,8 +2456,7 @@ def core_procs(bins=None):
 
 
 def kill_core_procs(grace=15, bins=None):
-    """结束全部核心进程（bins：只结束这些程序的）：先 TERM（sing-box 正常退出时才把 Fake-IP 映射写进 cache.db），
-    grace 秒后还在就 KILL。返回结束的个数"""
+    """结束全部核心进程（bins：只结束这些程序的）：先 TERM，grace 秒后还在就 KILL。返回结束的个数"""
     import signal
     pids = core_procs(bins)
     for p in pids:
@@ -11915,15 +2520,9 @@ def rc_run(act, timeout=90):
     with SVC_OP:
         if act in ("start", "restart"):
             _keep_core_log(act)
-        prep = act in ("start", "restart") and _core_prep()
-        try:
-            return _rc_run(act, timeout)
-        finally:
-            if prep:  # init.d 的 start_post 用完已删；没走到那一步（stop 失败等）也不留给以后 SSH 里的 rc-service
-                try:
-                    os.remove(CORE_PREP)
-                except OSError:
-                    pass
+        if act in ("start", "restart"):
+            _core_prep()  # 启动前按当前设置生成 honk 配置（失败不拦启动，init.d 照旧 --gen）
+        return _rc_run(act, timeout)
 
 
 def _keep_core_log(act):
@@ -11937,8 +2536,6 @@ def _keep_core_log(act):
 
 def _core_prep():
     """见 cli.core_prep：失败只记日志，init.d 照旧 --gen"""
-    if not CORE_PREP:
-        return False
     try:
         from .cli import core_prep
         return core_prep()
@@ -11984,10 +2581,10 @@ def svc_restart(timeout=90, why="面板重启核心", cancel=None):
 
 
 def proxy_opener(proxy=True):
-    hs = [urllib.request.ProxyHandler({"http": f"http://127.0.0.1:{MIXED}", "https": f"http://127.0.0.1:{MIXED}"} if proxy else {})]
-    # SafeRedirectHandler 替换默认的重定向处理器：跟随 302 前校验目标为公网地址（SSRF 防护）；
-    # 走代理时跳过本地 DNS 校验（由代理自己解析），字面内网 IP 仍拦截
-    return urllib.request.build_opener(*hs, SafeRedirectHandler(via_proxy=proxy))
+    """下载用 opener。honk 没有 mixed 入站口：本机流量由 eBPF 按规则分流，
+    proxy 参数只保留兼容签名，两种都直连建 socket（走不走节点由 honk 路由决定）。
+    SafeRedirectHandler 替换默认重定向处理器：跟随 302 前校验目标为公网地址（SSRF 防护）"""
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), SafeRedirectHandler(via_proxy=False))
 
 
 _RTT_CTX = None  # site_rtt 复用：SSL context 创建含 CA 加载，约几十 ms；context 本身线程安全
@@ -12000,39 +2597,21 @@ def _rtt_ctx():
     return _RTT_CTX
 
 
-class _TunnelTimedHTTPS(http.client.HTTPSConnection):
-    """记下经 mixed 端口 CONNECT 的耗时（tunnel_ms）：核心先连上目标站点再回 200，约等于一次到目标的 TCP 往返（不含 TLS 握手）。
-    站点不肯复用连接、或第二次请求失败时，用它代替「DNS + TCP + TLS + 首包」的首次总耗时，
-    以前这种情况直接显示首次总耗时，淘宝等站点在国内直连也显示 2000 ms 上下"""
-    tunnel_ms = 0
-
-    def _tunnel(self):
-        st = time.time()
-        super()._tunnel()
-        self.tunnel_ms = max(1, int((time.time() - st) * 1000))
-
-
 def _rtt_fallback(c, first):
-    """不能在同一连接上再测一次时的延迟：有 CONNECT 耗时就用它（更接近真实往返），否则退回首次总耗时"""
-    t = getattr(c, "tunnel_ms", 0)
-    return min(first, t) if isinstance(t, int) and t > 0 else first
+    """不能在同一连接上再测一次时的延迟：退回首次总耗时"""
+    return first
 
 
 def _rtt_open(url, timeout=6):
-    """经 mixed 端口建立一条连接并发出第一次请求（DNS、TCP、TLS 握手与首包都在这里，不计入延迟）。
+    """直连建立一条连接并发出第一次请求（本机流量由 honk eBPF 分流；DNS、TCP、TLS 握手与首包都在这里，不计入延迟）。
     返回 (连接, 请求路径, 请求头, 第一次总耗时 ms, 连接是否可复用)；连接由调用方关闭"""
     u = urlsplit(url)
     https = u.scheme == "https"
     port = u.port or (443 if https else 80)
     path = (u.path or "/") + ("?" + u.query if u.query else "")
-    # 显式要求长连接：个别站点（淘宝等）对不带它的 HEAD 回 Connection: close，第二次请求没法复用
     hdr = {"User-Agent": "curl/8", "Accept": "*/*", "Connection": "keep-alive"}
-    if https:
-        c = _TunnelTimedHTTPS("127.0.0.1", MIXED, timeout=timeout, context=_rtt_ctx())
-        c.set_tunnel(u.hostname, port)
-    else:  # 普通 HTTP 走代理时请求行用完整 URL
-        c = http.client.HTTPConnection("127.0.0.1", MIXED, timeout=timeout)
-        path = f"http://{u.hostname}:{port}{path}"
+    c = (http.client.HTTPSConnection(u.hostname, port, timeout=timeout, context=_rtt_ctx()) if https
+         else http.client.HTTPConnection(u.hostname, port, timeout=timeout))
     try:
         st = time.time()
         c.request("HEAD", path, headers=hdr)
@@ -12056,8 +2635,8 @@ def _rtt_second(c, path, hdr, first):
 
 
 def site_rtt(url, timeout=6):
-    """经 mixed 端口建立一条连接（DNS、TCP、TLS 握手不计时），在同一连接上再请求一次，只计这一次的往返。
-    与核心 unified-delay 的测法一致，也和浏览器复用连接时的实际体验一致；第二次请求失败时退回第一次的总耗时"""
+    """建立一条连接（DNS、TCP、TLS 握手不计时），在同一连接上再请求一次，只计这一次的往返。
+    第二次请求失败时退回第一次的总耗时"""
     c, path, hdr, first, reuse = _rtt_open(url, timeout)
     try:
         return _rtt_second(c, path, hdr, first) if reuse else _rtt_fallback(c, first)
@@ -12066,10 +2645,8 @@ def site_rtt(url, timeout=6):
 
 
 def direct_rtt(timeout=6):
-    """直连（不走代理）延迟，与概览「百度」卡片同一口径：经 mixed 端口连上百度，复用连接只计第二次请求的往返。
-    规则 / 直连模式下百度按 geosite:cn 走 DIRECT，测到的就是直连；全局模式下 mixed 端口会走代理，
-    这时改由核心测 DIRECT 出站（mihomo 有 unified-delay；sing-box 没有，测两次取小）。
-    v7.5.8～v7.6.0 在 sing-box 下一律由核心测，sing-box 的测法含 TCP 握手且地址不同，直连显示 139 ms 而百度卡片 31 ms"""
+    """直连延迟，与概览「百度」卡片同一口径：连上百度复用连接只计第二次请求的往返。
+    规则 / 直连模式下百度按 geosite:cn 直连，测到的就是直连；全局模式下改由核心测 DIRECT 出站（测两次取小）"""
     from .base import DIRECT_HC
     from urllib.parse import quote
     from .corehttp import core, core_json
@@ -12246,16 +2823,4810 @@ def favicon(url, allowed=None):
     FAV_FAIL[host] = time.time()
     return None, None
 '''
+_SRC['shunt.core_common'] = '''"""核心公共定义（honk 专用版：唯一核心 honk-core）。
+
+旧 data.json 里的 core 值（其他核心名）一律迁移为 honk：
+data.normalize() 写回，active_core() 也不再看旧值，直接返回 "honk"。
+"""
+import os
+
+from .errlog import log_err
+from .base import PANEL_DIR
+from .sysopt import wfile
+
+# 订阅节点缓存目录：面板下载解析订阅后存这里，honk 配置生成时读（目录名沿用旧版，升级不丢缓存）
+SUB_CACHE_DIR = os.path.join(PANEL_DIR, "sb_subs")
+CORE_FILE = os.path.join(PANEL_DIR, "core")  # init.d/shunt-core 读取它决定启动哪个内核（恒为 honk）
+CORE_PID = os.environ.get("PANEL_CORE_PID", "/run/shunt-core.pid" if (os.path.isfile("/etc/init.d/shunt-core")
+                                                                       or os.path.isfile("/etc/systemd/system/shunt-core.service")) else "/run/mihomo.pid")
+CORES = {"honk": "honk"}
+SUB_UA = ("clash.meta", "v2rayN/6.45")  # 拉订阅时轮换的 UA（部分机场按 UA 下发不同格式）
+
+
+def active_core(d=None):
+    """当前核心：honk 专用版恒为 honk，旧 core 值忽略（normalize 会把 data.json 改写为 honk）"""
+    return "honk"
+
+
+def core_conf_path(kind=None):
+    from .honk import HONK_CONF
+    return HONK_CONF
+
+
+def core_pid():
+    """核心进程 pid（pid 文件 + 存活检查），不在运行返回 0"""
+    try:
+        with open(CORE_PID) as f:
+            pid = int(f.read().strip())
+        os.kill(pid, 0)
+        return pid
+    except Exception:
+        return 0
+
+
+def write_core_file(kind="honk"):
+    try:
+        wfile(CORE_FILE, "honk\\n")
+    except OSError as e:
+        log_err("记录当前内核", e)
+'''
+_SRC['shunt.groups'] = '''"""策略组"""
+import json, os, re, time
+
+from .errlog import log_err
+from .base import (GROUPS_DEFAULT, GROUP_TYPES, G_AUTO, G_DIRECT, G_MANUAL, G_OTHER, G_SEL, LB_STRATEGIES,
+                   PANEL_DIR, PRIMARY_REGIONS, REGIONS, SIDE_GROUPS)
+from .corehttp import core_json
+from .data import auto_name, load, read_json, safe
+from .links import reserved_names
+from .core_common import SUB_CACHE_DIR
+PROV_FILE = os.path.join(PANEL_DIR, "provider_nodes.json")
+PROV = {"t": 0, "data": None, "rev": 0, "pending": set()}  # rev：订阅节点名单每变化一次加一（/api/state 的策略组缓存键、/api/ping 版本号用）
+RX_CACHE = {}
+RX_CACHE_MAX = 512  # v9.2.4：缓存上限。排除名单正则里拼着用户删掉的节点名，每删一次就是一条新正则，以前缓存只增不减
+
+
+def rx(pattern):
+    """编译正则（缓存）；无效时返回 None"""
+    try:
+        return RX_CACHE[pattern]
+    except KeyError:
+        pass
+    try:
+        r = re.compile(pattern)
+    except re.error:
+        r = None
+    if len(RX_CACHE) >= RX_CACHE_MAX:
+        RX_CACHE.clear()  # 超过上限整体清空（重新编译很便宜），常驻进程内存不再随时间增长
+    RX_CACHE[pattern] = r
+    return r  # 返回局部变量：别的线程这时清空缓存也不会 KeyError
+
+
+def sub_cache_path(name):
+    return os.path.join(SUB_CACHE_DIR, safe(name) + ".json")
+
+
+def sub_cache(name):
+    return read_json(sub_cache_path(name), {}) or {}
+
+
+def _file_sig(path):
+    try:
+        st = os.stat(path)
+        return st.st_mtime_ns, st.st_size, st.st_ino
+    except OSError:
+        return None
+
+
+_SUB_META = {}   # {订阅名: (文件签名, {"updated", "info"})}
+_PN_CACHE = {}   # {"v": (键, {订阅名: [节点名]})}
+
+
+def sub_meta(name):
+    """订阅缓存里的更新时间与流量信息（按文件修改时间缓存）：每次 /api/px 都要，不必每次解析整份节点缓存"""
+    path = sub_cache_path(name)
+    sig = _file_sig(path)
+    c = _SUB_META.get(name)
+    if c and sig is not None and c[0] == sig:
+        return c[1]
+    j = sub_cache(name)
+    meta = {"updated": j.get("updated"), "info": j.get("info") or {}}
+    if sig is not None:
+        _SUB_META[name] = (sig, meta)
+    return meta
+
+
+def sub_provider_nodes(d):
+    """{订阅名: [节点名]}，名称已按全局去重（与生成的 honk 配置一致）。
+    结果按「各订阅缓存文件签名 + 订阅名 / 已删节点 + 本地节点名 + 保留名」缓存，避免每次 /api/px
+    都把全部订阅缓存（常有几百 KB～数 MB）重新读取解析"""
+    try:
+        key = json.dumps([[s["name"], sorted(sub_removed(s)), _file_sig(sub_cache_path(s["name"]))] for s in d["subs"]]
+                         + [sorted(n["proxy"]["name"] for n in d.get("nodes", [])), sorted(reserved_names(d))], ensure_ascii=False, default=str)
+    except Exception:
+        key = None
+    c = _PN_CACHE.get("v")
+    if key is not None and c and c[0] == key:
+        return {k: list(v) for k, v in c[1].items()}
+    out = {k: [n for n, _ in v] for k, v in sub_outbounds(d).items()}
+    if key is not None:
+        _PN_CACHE["v"] = (key, out)
+    return {k: list(v) for k, v in out.items()}
+
+
+def sub_outbounds(d):
+    """{订阅名: [(去重后的名称, 节点)]}；用户从订阅里删除的节点（removed，按原名精确匹配）在这里跳过，不用重新下载就生效"""
+    taken = {n["proxy"]["name"] for n in d.get("nodes", [])} | reserved_names(d)
+    out = {}
+    for s in d["subs"]:
+        lst = []
+        gone = set(sub_removed(s))
+        for p in sub_cache(s["name"]).get("nodes") or []:
+            if str(p.get("name") or "") in gone:
+                continue
+            base = str(p.get("name") or "").strip() or "node"
+            name, k = base, 2
+            while name in taken:
+                name, k = f"{base} ({k})", k + 1
+            taken.add(name)
+            lst.append((name, p))
+        out[s["name"]] = lst
+    return out
+
+
+def provider_nodes(fresh=False):
+    """订阅节点名 {订阅名: [节点名]}：honk 的订阅由面板下载解析，节点名直接取面板缓存"""
+    now = time.time()
+    if not fresh and PROV["data"] is not None and now - PROV["t"] < 60:
+        return PROV["data"]
+    data = sub_provider_nodes(load())
+    prov_set(now, data)
+    return data
+
+
+def prov_set(now, data):
+    """更新订阅节点名单缓存；名单有变化时 rev 加一"""
+    if PROV["data"] is not None and data != PROV["data"]:
+        PROV["rev"] += 1
+    PROV.update(t=now, data=data)
+
+
+def provider_rev():
+    """订阅节点名单的版本：节点增删 / 改名后变化"""
+    return PROV["rev"]
+
+
+def gcfg(d):
+    gc = dict(GROUPS_DEFAULT)
+    gc.update({k: v for k, v in (d.get("groups_cfg") or {}).items() if k in GROUPS_DEFAULT})
+    gc["type"] = "url-test"  # v6：地区「自动优选」组固定为 url-test（旧的地区主组类型设置不再使用）
+    gc["strategy"] = "consistent-hashing"  # 只支持一致性哈希
+    return gc
+
+
+def region_plan(d, names, use):
+    """返回 [(地区名, 正则或 None, exclude 正则或 None, 手动节点, 节点总数, 是否未知)]，只保留确实有节点的地区"""
+    if not (use or names) or not d.get("region_groups", True):
+        return []
+    gc = gcfg(d)
+    pn = provider_nodes() if use else {}
+    subs = [s["name"] for s in d["subs"]]
+    unknown = any(s not in pn for s in subs)
+    pnames = [n for s in subs for n in pn.get(s, [])]
+    regs = REGIONS if gc["extra"] else REGIONS[:PRIMARY_REGIONS]
+    out = []
+    for i, (rname, flt) in enumerate(regs):
+        r = rx(flt)
+        matched = [n for n in names if r.search(n)]
+        total = len(matched) + sum(1 for n in pnames if r.search(n))
+        if total or (unknown and i < PRIMARY_REGIONS):  # 订阅还没加载过：沿用旧行为，先生成 5 个常用地区
+            out.append((rname, flt, None, matched, total, unknown))
+    if gc["other"]:
+        alls = [rx(f) for _, f in regs]
+        matched = [n for n in names if not any(r.search(n) for r in alls)]
+        total = len(matched) + sum(1 for n in pnames if not any(r.search(n) for r in alls))
+        if total:
+            out.append((G_OTHER, None, "|".join(f for _, f in regs), matched, total, unknown))
+    return out
+
+
+def all_node_names(d):
+    """手动节点 + 已知订阅节点"""
+    pn = provider_nodes() if d["subs"] else {}
+    return [n["proxy"]["name"] for n in d.get("nodes", [])] + [n for s in d["subs"] for n in pn.get(s["name"], [])]
+
+
+NAME_BAD = re.compile(r"[,#\\n\\r\\t\\"]")
+NODE_NAME_MAX = 300  # 订阅节点名长度上限（removed / sub_nodes 校验）
+NODE_LIST_MAX = 5000  # 一个订阅的已删节点 / 一个策略组勾选的订阅节点最多这么多条
+
+
+def sub_removed(s):
+    """订阅里被用户删除的节点名（原名，精确匹配）；字段缺失或格式不对时为空（兼容旧 data.json）"""
+    v = s.get("removed") if isinstance(s, dict) else None
+    return [x for x in v if isinstance(x, str) and x] if isinstance(v, list) else []
+
+
+def node_name_ok(n):
+    return isinstance(n, str) and 0 < len(n) <= NODE_NAME_MAX and "\\n" not in n and "\\r" not in n
+
+
+def clean_removed(v, label="已删除节点"):
+    """校验并规范化订阅的 removed：文本列表，去重，保持顺序"""
+    if v is None:
+        return []
+    if not isinstance(v, list):
+        raise ValueError(f"{label}应为列表")
+    out = []
+    for x in v:
+        if not node_name_ok(x):
+            raise ValueError(f"{label}里有无效的节点名（应为 1–{NODE_NAME_MAX} 字的文本）")
+        if x not in out:
+            out.append(x)
+    if len(out) > NODE_LIST_MAX:
+        raise ValueError(f"{label}过多（最多 {NODE_LIST_MAX} 个）")
+    return out
+
+
+def clean_sub_nodes(v):
+    """自定义组勾选的订阅节点 [{sub, name}]：校验、去重、保持顺序"""
+    if v is None:
+        return []
+    if not isinstance(v, list):
+        raise ValueError("勾选的订阅节点应为列表")
+    out, seen = [], set()
+    for x in v:
+        if not isinstance(x, dict) or not isinstance(x.get("sub"), str) or not x["sub"].strip() or not node_name_ok(x.get("name")):
+            raise ValueError("勾选的订阅节点格式不正确（需要订阅名和节点名）")
+        k = (x["sub"].strip(), x["name"])
+        if k not in seen:
+            seen.add(k)
+            out.append({"sub": k[0], "name": k[1]})
+    if len(out) > NODE_LIST_MAX:
+        raise ValueError(f"勾选的订阅节点过多（最多 {NODE_LIST_MAX} 个）")
+    return out
+
+
+def names_rx(names):
+    """精确匹配这些节点名的正则 ^(?:a|b)$：名字里的 [ ] ( ) | . + 空格等全部转义"""
+    return "^(?:" + "|".join(re.escape(n).replace("`", r"\\x60") for n in names) + ")$"
+
+
+def rx_or(a, b):
+    """两条正则取并集（命中任一条即可）"""
+    if not a:
+        return b or ""
+    if not b:
+        return a
+    return f"(?:{a})|{b}"
+
+
+def sub_orig_nodes(d):
+    """{订阅名: 节点原名集合}，只含当前确实可用的节点（已删除的不算）；
+    某订阅还没下载过时不在结果里。原名取面板订阅缓存"""
+    out = {}
+    for s in d["subs"]:
+        c = sub_cache(s["name"])
+        if c.get("updated") or c.get("nodes"):
+            gone = set(sub_removed(s))
+            out[s["name"]] = {str(p.get("name") or "") for p in c.get("nodes") or []} - gone
+    return out
+
+
+def pick_plan(d, cg, orig=None):
+    """自定义组勾选的订阅节点里还有效的部分 → {订阅名: [节点原名]}（按订阅顺序）。
+    订阅已删除、节点已从订阅删除、或订阅里已经没有这个节点（已知节点名单时）都跳过，不让整份配置加载失败"""
+    sn = cg.get("sub_nodes") or []
+    if not sn:
+        return {}
+    if orig is None:
+        orig = sub_orig_nodes(d)
+    subs = {s["name"]: s for s in d["subs"]}
+    want = {}
+    for x in sn:
+        s = subs.get(x["sub"])
+        if not s or x["name"] in sub_removed(s):
+            continue
+        if x["sub"] in orig and x["name"] not in orig[x["sub"]]:
+            continue
+        lst = want.setdefault(x["sub"], [])
+        if x["name"] not in lst:
+            lst.append(x["name"])
+    return {s["name"]: want[s["name"]] for s in d["subs"] if s["name"] in want}
+
+
+
+def clean_custom_group(b):
+    """校验并规范化一个自定义策略组（不含引用检查）"""
+    name = str(b.get("name") or "").strip()
+    if not name or len(name) > 40 or NAME_BAD.search(name):
+        raise ValueError("名称不能为空、不超过 40 字，且不能包含逗号、# 或引号")
+    t = b.get("type") or "select"
+    if t not in GROUP_TYPES:
+        raise ValueError("类型只能是 select / url-test / fallback / load-balance")
+    members = []
+    for m in b.get("proxies") or []:
+        m = str(m).strip()
+        if m and m not in members:
+            members.append(m)
+    flt = str(b.get("filter") or "").strip()
+    if flt and rx(flt) is None:
+        raise ValueError(f"筛选正则无效：{flt}")
+    sub_nodes = clean_sub_nodes(b.get("sub_nodes"))
+    if not members and not flt and not sub_nodes:
+        raise ValueError("请至少选择一个成员（策略组 / 手动节点 / 订阅节点），或填写筛选正则")
+    icon = str(b.get("icon") or "").strip()
+    if icon and not re.match(r"^https?://\\S{4,500}$", icon):
+        raise ValueError("图标必须是 http(s) 图片地址")
+    g = {"name": name, "type": t, "proxies": members, "filter": flt, "subs": bool(b.get("subs", True)),
+         "expose": bool(b.get("expose", True)), "icon": icon, "sub_nodes": sub_nodes}
+    if t != "select":
+        try:
+            iv = int(b.get("interval") or 0)
+            # 容差留空 = 跟随全局（策略组设置里的容差）；以前留空存成 0，全局改成 50 后自定义组仍按 0 频繁切换节点
+            tol = None if b.get("tolerance") in (None, "") else int(b.get("tolerance"))
+        except (TypeError, ValueError):
+            raise ValueError("测速间隔 / 容差必须是数字")
+        if iv and not 30 <= iv <= 86400:
+            raise ValueError("测速间隔应在 30–86400 秒之间")
+        if tol is not None and not 0 <= tol <= 1000:
+            raise ValueError("容差应在 0–1000 ms 之间")
+        g.update(interval=iv, tolerance=tol)
+        if t == "load-balance":
+            st = b.get("strategy") or "consistent-hashing"
+            if st not in LB_STRATEGIES:
+                raise ValueError("负载均衡策略只支持一致性哈希 / 轮询")
+            g["strategy"] = st
+        if t == "fallback" and b.get("priority"):
+            # 主备优先：成员按顺序是优先级，honk fallback 组原生按顺序探活切换
+            g["priority"] = True
+    return g
+
+
+
+
+def honk_groups(d):
+    """honk 实际生成的策略组视图 → (组名列表, {组名: meta})，供 /api/state、/api/groups 使用。
+    与 honk.build_honk 对应：节点选择 / 手动选择 / 全局自动 / 地区竞技（有节点才有）/ 分流组 / 自定义组；
+    没有地区负载均衡组（旧规则引用哈希/轮询组名时生成配置会映射到地区竞技组）。"""
+    names = [n["proxy"]["name"] for n in d.get("nodes", []) if isinstance(n, dict) and isinstance(n.get("proxy"), dict)]
+    plan = region_plan(d, names, [s["name"] for s in d.get("subs") or []])
+    region_groups = [auto_name(r[0]) for r in plan]
+    customs = [g for g in d.get("custom_groups") or [] if isinstance(g, dict) and g.get("name")]
+    groups = [G_SEL] + region_groups + [G_MANUAL, G_AUTO, G_DIRECT] + list(SIDE_GROUPS) + [g["name"] for g in customs]
+    groups = list(dict.fromkeys(groups))
+    meta = {}
+    for n in groups:
+        if n == G_SEL:
+            meta[n] = {"kind": "select", "type": "select", "strategy": "", "filter": "", "subs": True, "icon": ""}
+        elif n in region_groups:
+            meta[n] = {"kind": "region", "type": "url-test", "strategy": "", "filter": "", "subs": True, "icon": ""}
+        elif n == G_MANUAL:
+            meta[n] = {"kind": "manual", "type": "select", "strategy": "", "filter": "", "subs": True, "icon": ""}
+        elif n == G_AUTO:
+            meta[n] = {"kind": "auto", "type": "url-test", "strategy": "", "filter": "", "subs": True, "icon": ""}
+        elif n == G_DIRECT:
+            meta[n] = {"kind": "direct", "type": "select", "strategy": "", "filter": "", "subs": False, "icon": ""}
+        elif n in SIDE_GROUPS:
+            meta[n] = {"kind": "service", "type": "select", "strategy": "", "filter": "", "subs": True, "icon": ""}
+    for g in customs:
+        meta[g["name"]] = {"kind": "custom", "type": g.get("type") or "select",
+                           "strategy": g.get("strategy", ""), "filter": g.get("filter", ""),
+                           "subs": bool(g.get("subs", True)), "icon": g.get("icon", "")}
+    return groups, meta
+
+
+def _iso_utc(t):
+    g = time.gmtime(t)
+    return "%04d-%02d-%02dT%02d:%02d:%02dZ" % g[:6]
+
+
+def fake_providers(d, px=None):
+    """honk 没有 proxy-provider：按 Clash /providers/proxies 的格式拼出订阅节点及其延迟，前端无需区分。
+    px：调用方已经取到的 /proxies 的 proxies 部分（省掉一次向核心要整份 /proxies）"""
+    if px is None:
+        px = (core_json("/proxies", timeout=5) or {}).get("proxies") or {}
+    out = {}
+    pn = sub_provider_nodes(d)
+    for s in d["subs"]:
+        c = sub_meta(s["name"])
+        names = pn.get(s["name"], [])
+        upd = c.get("updated")
+        out[s["name"]] = {"name": s["name"], "type": "Proxy", "vehicleType": "HTTP",
+                          "updatedAt": _iso_utc(upd) if upd else "",
+                          "subscriptionInfo": c.get("info") or {},
+                          "proxies": [dict({"name": n, "type": (px.get(n) or {}).get("type", ""), "history": []}, **(px.get(n) or {}))
+                                      for n in names]}
+    return {"providers": out}
+'''
+_SRC['shunt.validate'] = '''"""/api/settings、/api/restore 的数据形状校验：残缺或类型不对的条目返回 400，不写进 data.json。
+
+data.json 里一条坏数据（规则集缺 url、节点缺 proxy、绕过列表混入数字……）会让生成配置抛异常，
+之后每次 /api/state 都 500，面板等于「变砖」。这里只查形状与取值范围，策略组引用等语义检查仍在各接口里做。"""
+import ipaddress, re
+
+from .base import DNS_LISTS, G_SEL, PROXY_MODES
+from .data import safe
+from .groups import NAME_BAD, clean_custom_group, clean_removed
+
+RS_BEHAVIORS = ("domain", "ipcidr", "classical")
+RS_FORMATS = ("yaml", "text", "mrs")
+MAC_RX = re.compile(r"([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}")
+URL_RX = re.compile(r"^https?://\\S+$")
+LIST_MAX = 20000
+
+
+def _list(v, label):
+    if not isinstance(v, list):
+        raise ValueError(f"{label}应为列表")
+    if len(v) > LIST_MAX:
+        raise ValueError(f"{label}条目过多")
+    return v
+
+
+def _str(v, label, empty=False):
+    if not isinstance(v, str):
+        raise ValueError(f"{label}应为文本")
+    v = v.strip()
+    if not v and not empty:
+        raise ValueError(f"{label}不能为空")
+    return v
+
+
+def _url(v, label):
+    v = _str(v, label)
+    if not URL_RX.match(v):
+        raise ValueError(f"{label}应为 http(s) 地址：{v[:80]}")
+    return v
+
+
+RS_RESERVED_RX = re.compile(r"^(?:cn-apps|dns-bypass-ip|dns-bypass-domain|ad-allow|ad-allowimp|ad-important|ad-custom|ad-customcn|ad-customproxy|ad-[0-9a-f]{8}|geosite-.*|geoip-.*)$", re.I)
+
+
+def rs_name_reserved(name):
+    """规则集名与内置名单同名时会互相覆盖（honk 不支持规则集，仅保留校验）"""
+    return bool(RS_RESERVED_RX.match(name))
+
+
+def clean_rulesets(v):
+    out, seen = [], set()
+    for i, r in enumerate(_list(v, "规则集")):
+        if not isinstance(r, dict):
+            raise ValueError(f"规则集第 {i + 1} 项格式不正确")
+        name = _str(r.get("name"), f"规则集第 {i + 1} 项的名称")
+        if NAME_BAD.search(name) or len(name) > 60:
+            raise ValueError(f"规则集名称不能含逗号、# 或引号，且不超过 60 字：{name}")
+        if name in seen:
+            raise ValueError(f"规则集重名：{name}")
+        if rs_name_reserved(name):
+            raise ValueError(f"规则集名称「{name}」与内置规则集冲突（cn-apps、dns-bypass-*、ad-allow、ad-allowimp、ad-important、ad-custom、ad-<8位id>、geosite-*、geoip-* 为保留名）")
+        seen.add(name)
+        rs = {"name": name, "url": _url(r.get("url"), f"规则集「{name}」的地址")}
+        beh, fmt = r.get("behavior", "domain"), r.get("format", "yaml")
+        if beh not in RS_BEHAVIORS:
+            raise ValueError(f"规则集「{name}」的类型只能是 " + " / ".join(RS_BEHAVIORS))
+        if fmt not in RS_FORMATS:
+            raise ValueError(f"规则集「{name}」的格式只能是 " + " / ".join(RS_FORMATS))
+        rs.update(behavior=beh, format=fmt, target=_str(r.get("target") or G_SEL, f"规则集「{name}」的目标策略"))
+        out.append(rs)
+    return out
+
+
+def bypass_ok(x):
+    if MAC_RX.fullmatch(x):
+        return True
+    if "%" in x:  # 以前 fe80::1%eth0 这种带网卡的地址也算合法：写进 nftables 集合语法错误、整份透明代理规则加载失败，
+        return False
+    try:
+        ipaddress.ip_network(x, strict=False)
+        return True
+    except ValueError:
+        return False
+
+
+def clean_bypass(v):
+    out = []
+    for x in _list(v, "绕过设备"):
+        x = _str(x, "绕过设备的条目", empty=True)
+        if not x:
+            continue
+        if not bypass_ok(x):
+            raise ValueError(f"绕过设备只能填 IP、网段或 MAC 地址：{x[:60]}")
+        out.append(x)
+    return out
+
+
+def clean_tests(v):
+    out = []
+    for i, t in enumerate(_list(v, "延迟站点")):
+        if not isinstance(t, dict):
+            raise ValueError(f"延迟站点第 {i + 1} 项格式不正确")
+        name = _str(t.get("name"), f"延迟站点第 {i + 1} 项的名称")
+        out.append({"name": name[:40], "url": _url(t.get("url"), f"延迟站点「{name}」的网址")})
+    if not out:
+        raise ValueError("延迟站点不能为空")
+    return out
+
+
+def clean_rules(v):
+    out = []
+    for x in _list(v, "自定义规则"):
+        x = _str(x, "自定义规则", empty=True)
+        if "\\n" in x or "\\r" in x:
+            raise ValueError("自定义规则不能含换行")
+        if x:
+            out.append(x)
+    return out
+
+
+def sub_name_clash(name, others):
+    """订阅名只差符号（「机场 A」和「机场_A」）时会共用同一个节点缓存文件，互相覆盖：返回冲突的那个名字"""
+    k = safe(name)
+    return next((o for o in others if o != name and safe(o) == k), None)
+
+
+def rename_sub_clashes(subs):
+    """恢复备份时订阅名只差符号（会共用同一个节点缓存文件）：后出现的自动加 _2、_3… 改名。返回 (新列表, [(原名, 新名)])"""
+    out, renames, keys, names = [], [], set(), {s["name"] for s in subs}
+    for s in subs:
+        name = s["name"]
+        if safe(name) in keys:
+            k = 2
+            while f"{name}_{k}" in names or safe(f"{name}_{k}") in keys:
+                k += 1
+            new = f"{name}_{k}"
+            renames.append((name, new))
+            names.add(new)
+            s = dict(s, name=new)
+        keys.add(safe(s["name"]))
+        out.append(s)
+    return out, renames
+
+
+def rename_sub_refs(groups, renames):
+    """恢复时订阅被自动改名：自定义组里勾选的订阅节点 {sub, name} 跟着改指新名字（订阅自己的 removed 名单在订阅对象里，自然随它走）"""
+    m = dict(renames or [])
+    if not m:
+        return groups
+    out = []
+    for g in groups or []:
+        if isinstance(g, dict) and isinstance(g.get("sub_nodes"), list):
+            g = dict(g, sub_nodes=[dict(x, sub=m.get(x.get("sub"), x.get("sub"))) if isinstance(x, dict) else x for x in g["sub_nodes"]])
+        out.append(g)
+    return out
+
+
+def clean_subs(v):
+    seen = set()
+    out = []
+    for i, s in enumerate(_list(v, "订阅")):
+        if not isinstance(s, dict):
+            raise ValueError(f"订阅第 {i + 1} 项格式不正确")
+        name = _str(s.get("name"), f"订阅第 {i + 1} 项的名称")
+        if name in seen:
+            raise ValueError(f"订阅重名：{name}")
+        seen.add(name)
+        _url(s.get("url"), f"订阅「{name}」的地址")
+        for k in ("filter", "exclude"):
+            if s.get(k) is not None and not isinstance(s[k], str):
+                raise ValueError(f"订阅「{name}」的 {k} 应为文本")
+        if "removed" in s:  # 从订阅里删除的节点（v8.4.0）；旧备份没有这个字段
+            s = dict(s, removed=clean_removed(s["removed"], f"订阅「{name}」的已删除节点"))
+        out.append(s)
+    return out
+
+
+def clean_nodes(v):
+    for i, n in enumerate(_list(v, "节点")):
+        p = n.get("proxy") if isinstance(n, dict) else None
+        if not isinstance(p, dict):
+            raise ValueError(f"节点第 {i + 1} 项缺少 proxy")
+        name = _str(p.get("name"), f"节点第 {i + 1} 项的名称")
+        _str(p.get("type"), f"节点「{name}」的类型")
+        _str(p.get("server"), f"节点「{name}」的服务器")
+        port = p.get("port")
+        try:
+            ok = not isinstance(port, bool) and 0 < int(port) < 65536
+        except (TypeError, ValueError):
+            ok = False
+        if not ok:
+            raise ValueError(f"节点「{name}」的端口无效")
+    return v
+
+
+def clean_custom_groups(v):
+    out, seen = [], set()
+    for i, g in enumerate(_list(v, "自定义策略组")):
+        if not isinstance(g, dict):
+            raise ValueError(f"自定义策略组第 {i + 1} 项格式不正确")
+        g = clean_custom_group(g)
+        if g["name"] in seen:
+            raise ValueError(f"策略组重名：{g['name']}")
+        seen.add(g["name"])
+        out.append(g)
+    return out
+
+
+def clean_adblock(v):
+    if not isinstance(v, dict):
+        raise ValueError("广告拦截设置应为对象")
+    for i, l in enumerate(_list(v.get("lists", []), "广告拦截列表")):
+        if not isinstance(l, dict) or not isinstance(l.get("id"), str) or not l["id"].strip():
+            raise ValueError(f"广告拦截列表第 {i + 1} 项格式不正确")
+        _url(l.get("url"), f"广告拦截列表「{l['id']}」的地址")
+        if l.get("scope", "all") not in ("all", "cn", "proxy"):
+            raise ValueError(f"广告拦截列表「{l['id']}」的生效范围无效（all / cn / proxy）")
+    for k, label in (("black", "黑名单"), ("black_cn", "国内直连黑名单"), ("black_proxy", "国外代理黑名单"), ("white", "白名单")):
+        for x in _list(v.get(k, []), label):
+            _str(x, label, empty=True)
+    return v
+
+
+def clean_devices(v):
+    if not isinstance(v, dict) or not all(isinstance(k, str) and isinstance(x, str) for k, x in v.items()):
+        raise ValueError("设备备注格式不正确")
+    return v
+
+
+def clean_schedule(v):
+    if not isinstance(v, dict):
+        raise ValueError("定时任务应为对象")
+    for k in ("sub_update", "core_restart", "geo_update"):
+        x = v.get(k) or ""
+        if not isinstance(x, str) or (x and not re.fullmatch(r"([01]\\d|2[0-3]):[0-5]\\d", x)):
+            raise ValueError(f"定时任务时间格式应为 HH:MM：{x}")
+    try:
+        int(v.get("latency") or 0)
+    except (TypeError, ValueError):
+        raise ValueError("自动测速间隔应为数字")
+    return v
+
+
+def _dict(label):
+    def f(v):
+        if not isinstance(v, dict):
+            raise ValueError(f"{label}应为对象")
+        return v
+    return f
+
+
+def _int(label, lo=0, hi=10**9):
+    def f(v):
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi:
+            raise ValueError(f"{label}应为 {lo}–{hi} 的数字")
+        return int(v)
+    return f
+
+
+def _bool(v):
+    return bool(v)
+
+
+def _text(label):
+    def f(v):
+        if v is None:
+            return ""
+        if not isinstance(v, (str, int)) or isinstance(v, bool):
+            raise ValueError(f"{label}应为文本")
+        return str(v).strip()
+    return f
+
+
+def _choice(label, opts):
+    def f(v):
+        if v not in opts:
+            raise ValueError(f"{label}只能是 " + " / ".join(opts))
+        return v
+    return f
+
+
+def _dns(v):
+    if not isinstance(v, dict):
+        raise ValueError("DNS 设置应为对象")
+    for k in DNS_LISTS + ("hosts", "policies"):
+        if k in v and not isinstance(v[k], list):
+            raise ValueError(f"DNS 的 {k} 应为列表")
+    for pe in v.get("policies") or []:
+        if not isinstance(pe, dict) or not isinstance(pe.get("servers", []), list):
+            raise ValueError("DNS 分流策略格式不正确")
+    return v
+
+
+CLEANERS = {
+    "rulesets": clean_rulesets, "bypass": clean_bypass, "tests": clean_tests, "rules": clean_rules, "subs": clean_subs,
+    "nodes": clean_nodes, "custom_groups": clean_custom_groups, "adblock": clean_adblock, "devices": clean_devices,
+    "schedule": clean_schedule, "dns": _dns, "tun": _dict("TUN 设置"), "groups_cfg": _dict("地区分组设置"),
+    "sub_interval": _int("订阅更新间隔", 0, 10**8), "log_limit": _int("日志上限", 1, 100),
+    "region_groups": _bool, "ipv6": _bool, "watchdog": _bool, "sniffer": _bool, "tproxy": _bool,
+    "tg_token": _text("Telegram Token"), "tg_chat": _text("Telegram Chat ID"), "gh_proxy": _text("GitHub 加速地址"), "gh_token": _text("GitHub Token"),
+    "mode": _choice("代理模式", ("rule", "global", "direct")), "proxy_mode": _choice("代理方式", tuple(PROXY_MODES) + ("",)),
+}
+
+
+def clean_fields(b, keys):
+    """按 CLEANERS 校验并规范化 b 中出现在 keys 里的字段，返回新 dict；有问题抛 ValueError（提示可直接给用户看）"""
+    if not isinstance(b, dict):
+        raise ValueError("请求内容应为 JSON 对象")
+    out = {}
+    for k in keys:
+        if k in b:
+            fn = CLEANERS.get(k)
+            out[k] = fn(b[k]) if fn else b[k]
+    return out
+'''
+_SRC['shunt.corehttp'] = '''"""核心控制器 HTTP（叶子模块）：与 honk-core 控制器 API 对话。
+
+从 core.py 拆出：只依赖 base、data，无环；core.py 及其他模块从这里导入。
+honk 的组 tag 是 ASCII（proxy/manual/auto/jp/ai_service/streaming/custom_*），
+面板内部与 UI 统一用中文组名（🚀 节点选择等）：本模块在请求/应答两端翻译，
+其余模块不用感知 honk 的组名差异。honk 模块只在调用时懒导入，避免循环导入。
+"""
+import json
+import os
+import re
+import urllib.request
+import urllib.error
+from urllib.parse import quote, unquote
+
+from .base import CTRL, DATA_FILE, mass_begin, mass_end
+from .data import load
+
+DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # 访问本机控制器绝不走系统代理
+
+
+_SECRET = [None, ""]
+
+
+def ctrl_secret():
+    """控制器密钥按 data.json 修改时间缓存：每秒的实时请求不再反复读取解析整份配置"""
+    try:
+        st = os.stat(DATA_FILE)
+        key = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = None
+    if key is None or _SECRET[0] != key:
+        _SECRET[:] = [key, load()["secret"]]
+    return _SECRET[1]
+
+
+def _honk_maps():
+    """返回 (tag→面板组名, 面板组名→tag)；读不到数据时 (None, None)"""
+    try:
+        d = load()
+        from .honk import honk_group_aliases, honk_group_tags
+        return honk_group_aliases(d), honk_group_tags(d)
+    except Exception:
+        return None, None
+
+
+_HONK_TYPE = {"selector": "Selector", "urltest": "URLTest", "url_test": "URLTest", "load_balance": "LoadBalance", "loadbalance": "LoadBalance", "fallback": "Fallback",
+              "loadbalance": "LoadBalance", "score": "URLTest"}
+
+
+def _honk_req(path, body, tags):
+    """请求翻译：/proxies/<组>、/group/<组>/delay 路径里的面板组名 → honk tag；
+    PUT 选节点的 body.name 若是面板组名也翻译（节点原名不在 tags 里，不受影响）"""
+    m = re.match(r"^/(proxies|group)/([^/?]+)(/delay)?(\\?.*)?$", path)
+    if m:
+        name = unquote(m.group(2))
+        if name in tags:
+            path = "/" + m.group(1) + "/" + quote(tags[name], safe="") + (m.group(3) or "") + (m.group(4) or "")
+    if isinstance(body, dict) and isinstance(body.get("name"), str) and body["name"] in tags:
+        body = dict(body, name=tags[body["name"]])
+    return path, body
+
+
+def _honk_resp(raw, aliases):
+    """应答翻译：/proxies 的组键名/name/now/fixed/all、连接 chains 里的 honk tag → 面板组名；
+    组 type 小写（selector/urltest…）规范成 UI 认的 Selector/URLTest…。
+    只翻译组条目（有 all）与 direct/block 内置，节点原名不动"""
+    try:
+        j = json.loads(raw)
+    except Exception:
+        return raw
+    if not isinstance(j, dict):
+        return raw
+    changed = False
+
+    def tr(v):
+        return aliases.get(v, v) if isinstance(v, str) else v
+
+    px = j.get("proxies")
+    if isinstance(px, dict):
+        out = {}
+        for k, v in px.items():
+            if isinstance(v, dict) and ("all" in v or k in ("direct", "block", "GLOBAL")):
+                nk = tr(k)
+                v = dict(v)
+                if isinstance(v.get("name"), str):
+                    v["name"] = tr(v["name"])
+                if isinstance(v.get("now"), str):
+                    v["now"] = tr(v["now"])
+                if isinstance(v.get("fixed"), str):
+                    v["fixed"] = tr(v["fixed"])
+                if isinstance(v.get("all"), list):
+                    v["all"] = [tr(x) for x in v["all"]]
+                if isinstance(v.get("type"), str) and v["type"] in _HONK_TYPE:
+                    v["type"] = _HONK_TYPE[v["type"]]
+                out[nk] = v
+                changed = changed or nk != k
+            else:
+                out[k] = v
+        j["proxies"] = out
+    # 单个组查询 GET /proxies/<组>：顶层就是组对象
+    if isinstance(j.get("all"), list) and isinstance(j.get("name"), str):
+        j = dict(j)
+        j["name"] = tr(j["name"])
+        if isinstance(j.get("now"), str):
+            j["now"] = tr(j["now"])
+        if isinstance(j.get("fixed"), str):
+            j["fixed"] = tr(j["fixed"])
+        j["all"] = [tr(x) for x in j["all"]]
+        if isinstance(j.get("type"), str) and j["type"] in _HONK_TYPE:
+            j["type"] = _HONK_TYPE[j["type"]]
+        changed = True
+    conns = j.get("connections")
+    if isinstance(conns, list):
+        for c in conns:
+            if isinstance(c, dict) and isinstance(c.get("chains"), list):
+                c["chains"] = [tr(x) for x in c["chains"]]
+                changed = True
+    return json.dumps(j, ensure_ascii=False).encode() if changed else raw
+
+
+def core(method, path, body=None, timeout=10):
+    aliases, tags = _honk_maps()
+    if tags:
+        path, body = _honk_req(path, body, tags)
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(CTRL + path, data=data, method=method,
+                                 headers={"Authorization": "Bearer " + ctrl_secret(), "Content-Type": "application/json"})
+    mass = method == "GET" and "/group/" in path and "/delay" in path  # 全节点测速：核心高负载，看门狗暂停判定
+    tok = mass_begin() if mass else None
+    try:
+        with DIRECT_OPENER.open(req, timeout=timeout) as r:
+            raw = r.read()
+            return r.status, (_honk_resp(raw, aliases) if aliases else raw)
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+    except Exception as e:
+        return 502, json.dumps({"message": "核心未运行或无法连接: %s" % e}).encode()
+    finally:
+        if tok is not None:
+            mass_end(tok)
+
+
+def core_json(path, timeout=10):
+    code, raw = core("GET", path, timeout=timeout)
+    if code != 200:
+        return None
+    try:
+        return json.loads(raw)
+    except Exception:
+        return None
+'''
+_SRC['shunt.honk'] = '''"""honk-core 后端：把面板数据（手动节点 / 订阅缓存 / 自定义组 / 自定义规则 / 广告拦截）
+生成 honk 的 config.dae，并负责内核下载、GEO 数据、系统体检、配置快照与断网自动回滚。
+
+只做能直接映射到 honk 的功能：没有链式代理、聚合、7890 入站、FakeIP。
+实测（honk-core v0.1.0-beta.7 --mock-ebpf）：
+- 节点 tag 可用中文 / emoji 原名（单引号包裹），group filter: name('原名', ...) 能正确 resolve；
+- 组不能嵌套：filter: name('auto', ...) 只匹配节点，组名 resolve 出 0 个节点，
+  selector 也不能 PUT 选另一个组（400 selection is unsupported）。所以 proxy / manual
+  直接列全部节点，auto / 地区 / 自定义组是独立组，规则直接指向它们。
+"""
+import base64
+import gzip
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import tarfile
+import threading
+import time
+import urllib.request
+from urllib.parse import quote, unquote, urlsplit
+
+from .base import AB_DIR, AB_VIDEO_ALLOW, CTRL_PORT, DATA_FILE, G_AI, G_AUTO, G_DIRECT, G_FINAL, G_GG, G_MANUAL, G_NF, G_OTHER, G_SEL, G_TG, G_YT, PANEL_DIR, PORT, REGIONS
+from .data import auto_name, lb_dropped_names, lb_names, lb_old_name, region_label
+from .errlog import log_err
+from .groups import clean_custom_group, gcfg, rx, sub_outbounds
+
+HONK_BIN = os.environ.get("HONK_BIN", "/usr/local/bin/honk-core")
+HONK_DIR = os.environ.get("HONK_DIR", "/etc/honk")
+HONK_CONF = os.environ.get("HONK_CONF", os.path.join(HONK_DIR, "config.dae"))
+HONK_GEO_DIR = os.environ.get("HONK_GEO_DIR", os.path.join(HONK_DIR, "geo"))
+HONK_REPO = "daeuniverse/honk"
+HONK_SCENARIOS = [
+    {"key": "private", "label": "私有地址直连", "desc": "局域网 / 私有网段与 geosite:private 直连（DNS 53 除外）"},
+    {"key": "ads", "label": "广告拦截", "desc": "geosite:category-ads-all 拦截（DNS 与流量）"},
+    {"key": "quic", "label": "阻断 QUIC", "desc": "非国内 UDP 443 拦截，迫使浏览器回落 TCP 走代理"},
+    {"key": "ai", "label": "AI 服务分流", "desc": "OpenAI / Claude / Gemini 等走 ai_service 组（美 / 日 / 新节点）"},
+    {"key": "media", "label": "流媒体分流", "desc": "Netflix / Disney / YouTube / Spotify / Bahamut 走 streaming 组"},
+    {"key": "steam", "label": "Steam 国内直连", "desc": "geosite:steam@cn 与 steamcontent.com 直连"},
+    {"key": "china", "label": "国内直连", "desc": "geoip:cn 与 geosite:cn / apple-cn 等直连"},
+]
+_HONK_REGION_CODES = ["hk", "tw", "jp", "sg", "us", "kr", "gb", "de", "fr", "nl", "ca",
+                      "au", "ru", "in", "tr", "my", "th", "vn", "ph", "ar", "br"]
+_HONK_GROUP_TAGS = {"proxy", "auto", "manual", "ai_service", "streaming", "direct", "block", "GLOBAL"}
+# 实测 beta.7 节点协议只有 socks5/socks4/socks4a/ss/trojan/anytls/vmess/vless/hysteria2/hysteria/hy2/tuic/juicity，
+# http/https 代理节点会让整份配置 fatal，只能跳过
+_HONK_LINK_SCHEMES = {"ss", "vmess", "vless", "trojan", "hysteria2", "hy2", "tuic", "anytls",
+                      "socks", "socks5", "socks5h"}
+
+
+def honk_cfg(d):
+    """d["honk"] 合并默认值；check_interval / deadman 单位秒"""
+    raw = d.get("honk") if isinstance(d, dict) else None
+    raw = raw if isinstance(raw, dict) else {}
+    sc = {"private": True, "ads": False, "quic": True, "ai": True, "media": True, "steam": True, "china": True}
+    if isinstance(raw.get("scenarios"), dict):
+        for k in sc:
+            if k in raw["scenarios"]:
+                sc[k] = bool(raw["scenarios"][k])
+
+    def _int(key, default, lo, hi):
+        try:
+            return max(lo, min(hi, int(raw.get(key))))
+        except (TypeError, ValueError):
+            return default
+
+    out = {"preset": bool(raw.get("preset", True)), "scenarios": sc,
+           "check_interval": _int("check_interval", 300, 30, 3600),
+           "deadman": _int("deadman", 60, 0, 3600)}
+    for k in ("lan_interface", "wan_interface"):  # 可选：手填接口名（逗号分隔），不填 honk 自动识别
+        v = str(raw.get(k) or "").strip()
+        if v and re.fullmatch(r"[A-Za-z0-9_.\\-,]+", v):
+            out[k] = v
+    return out
+
+
+def _honk_q(s):
+    """单引号包裹的配置值：去掉引号 / 换行 / 尾部反斜杠（会转义掉收尾引号）"""
+    return "'" + str(s).replace("'", "%27").replace("\\n", "").replace("\\r", "").rstrip("\\\\") + "'"
+
+
+def _honk_node_tag(name, idx, used, warn):
+    """节点 tag 直接用原名（中文 / emoji 可用）；含单引号 / 换行或与组 tag 冲突时才改名"""
+    tag = str(name or "").strip()
+    clean = tag.replace("'", "’").replace("\\n", " ").replace("\\r", " ").rstrip("\\\\").strip()
+    if not clean:
+        clean = f"n_{idx}"
+    if clean != tag:
+        warn.append(f"节点名含单引号 / 换行，honk 里改名为「{clean}」（原名「{tag}」）")
+    tag = clean
+    if tag in _HONK_GROUP_TAGS or tag in _HONK_REGION_CODES:
+        warn.append(f"节点名「{tag}」与 honk 策略组同名，改名为「{tag} (node)」")
+        tag = tag + " (node)"
+    base, k = tag, 2
+    while tag in used:
+        tag, k = f"{base} ({k})", k + 1
+    if tag != base:
+        warn.append(f"节点重名「{base}」，honk 里改名为「{tag}」")
+    used.add(tag)
+    return tag
+
+
+def _honk_group_tag(name, idx, used):
+    """组 tag 必须 ASCII（中文组名在 routing / dns 引用时 honk 报错）：提取 ASCII 部分，没有就 custom_<序号>"""
+    tag = re.sub(r"[^A-Za-z0-9_]+", "_", str(name or "")).strip("_")
+    if not tag:
+        tag = f"custom_{idx}"
+    elif tag[0].isdigit():
+        tag = "g_" + tag
+    base, k = tag, 2
+    while tag.lower() in {u.lower() for u in used}:
+        tag, k = f"{base}_{k}", k + 1
+    used.add(tag)
+    return tag
+
+
+def _honk_hostport(server, port):
+    server = str(server or "").strip()
+    if ":" in server and not server.startswith("["):
+        server = f"[{server}]"
+    return f"{server}:{int(port)}"
+
+
+def _honk_tls_params(p, sni_key="servername"):
+    """proxy 字典的 TLS 字段 → URI 查询参数 dict"""
+    q = {}
+    sni = p.get(sni_key) or p.get("sni") or p.get("servername")
+    if sni:
+        q["sni"] = str(sni)
+    if p.get("skip-cert-verify"):
+        q["allowInsecure"] = "1"
+    alpn = p.get("alpn")
+    if alpn:
+        q["alpn"] = ",".join(str(a) for a in alpn) if isinstance(alpn, list) else str(alpn)
+    fp = p.get("client-fingerprint")
+    if fp and fp != "none":
+        q["fp"] = "chrome" if fp == "random" else str(fp)
+    return q
+
+
+def _honk_transport_params(p):
+    """proxy 字典的传输层 → (type, 查询参数)"""
+    net = str(p.get("network") or "tcp").lower()
+    q = {}
+    if net == "ws":
+        o = p.get("ws-opts") or {}
+        q["path"] = str(o.get("path") or "/")
+        host = (o.get("headers") or {}).get("Host")
+        if host:
+            q["host"] = str(host[0] if isinstance(host, list) else host)
+        return ("httpupgrade" if o.get("v2ray-http-upgrade") else "ws"), q
+    if net == "grpc":
+        q["serviceName"] = str((p.get("grpc-opts") or {}).get("grpc-service-name") or "")
+        return "grpc", q
+    if net in ("h2", "http"):
+        o = p.get("h2-opts") or p.get("http-opts") or {}
+        path = o.get("path") or "/"
+        q["path"] = str(path[0] if isinstance(path, list) else path)
+        host = o.get("host") or (o.get("headers") or {}).get("Host")
+        if host:
+            q["host"] = str(host[0] if isinstance(host, list) else host)
+        return net, q
+    return "tcp", q
+
+
+def _honk_qs(q):
+    items = [(k, v) for k, v in q.items() if v not in (None, "")]
+    return ("?" + "&".join(f"{k}={quote(str(v), safe='')}" for k, v in items)) if items else ""
+
+
+def _honk_uri_from_proxy(p, name):
+    """订阅节点 proxy 字典（Clash 字段，见 links.py）→ 分享 URI；不支持抛 ValueError"""
+    if p.get("dialer-proxy") and p["dialer-proxy"] != "DIRECT":
+        raise ValueError("链式代理（dialer-proxy）honk 不支持")
+    t = str(p.get("type") or "").lower()
+    server, port = p.get("server"), p.get("port")
+    if not server or not port:
+        raise ValueError("缺少服务器或端口")
+    hp = _honk_hostport(server, port)
+    frag = "#" + quote(str(name), safe="")
+    if t == "ss":
+        userinfo = base64.urlsafe_b64encode(
+            f"{p.get('cipher') or ''}:{p.get('password') or ''}".encode()).decode().rstrip("=")
+        q = {}
+        pl, po = p.get("plugin"), p.get("plugin-opts") or {}
+        if pl == "obfs":
+            q["plugin"] = f"obfs-local;obfs={po.get('mode', 'http')};obfs-host={po.get('host', 'bing.com')}"
+        elif pl == "v2ray-plugin":
+            parts = [f"mode={po.get('mode', 'websocket')}"]
+            if po.get("host"):
+                parts.append(f"host={po['host']}")
+            if po.get("path"):
+                parts.append(f"path={po['path']}")
+            if po.get("tls"):
+                parts.append("tls")
+            q["plugin"] = "v2ray-plugin;" + ";".join(parts)
+        elif pl:
+            raise ValueError(f"ss 插件 {pl} 不支持")
+        return f"ss://{userinfo}@{hp}{_honk_qs(q)}{frag}"
+    if t == "vmess":
+        net, tq = _honk_transport_params(p)
+        j = {"v": "2", "ps": str(name), "add": str(server), "port": str(int(port)),
+             "id": str(p.get("uuid") or ""), "aid": str(int(p.get("alterId") or 0)),
+             "scy": str(p.get("cipher") or "auto"), "net": "h2" if net == "http" else net,
+             "type": "http" if net == "http" and not p.get("tls") else "none",
+             "host": tq.get("host", ""), "path": tq.get("path") or tq.get("serviceName", ""),
+             "tls": "tls" if p.get("tls") else "", "sni": str(p.get("servername") or p.get("sni") or "")}
+        if p.get("alpn"):
+            j["alpn"] = ",".join(str(a) for a in p["alpn"]) if isinstance(p["alpn"], list) else str(p["alpn"])
+        if p.get("client-fingerprint"):
+            j["fp"] = str(p["client-fingerprint"])
+        return "vmess://" + base64.b64encode(json.dumps(j, ensure_ascii=False).encode()).decode()
+    if t in ("vless", "trojan"):
+        q = _honk_tls_params(p, "sni" if t == "trojan" else "servername")
+        ro = p.get("reality-opts") or {}
+        if ro:
+            q.update(security="reality", pbk=str(ro.get("public-key") or ""), sid=str(ro.get("short-id") or ""))
+            q.setdefault("fp", "chrome")
+        elif p.get("tls") or t == "trojan":
+            q["security"] = "tls"
+        net, tq = _honk_transport_params(p)
+        q.update(tq)
+        q["type"] = net
+        if t == "vless":
+            q["encryption"] = str(p.get("encryption") or "none")
+            if p.get("flow"):
+                q["flow"] = str(p["flow"])
+            user = quote(str(p.get("uuid") or ""), safe="")
+        else:
+            user = quote(str(p.get("password") or ""), safe="")
+        return f"{t}://{user}@{hp}{_honk_qs(q)}{frag}"
+    if t == "hysteria2":
+        q = _honk_tls_params(p, "sni")
+        if "allowInsecure" in q:
+            q["insecure"] = q.pop("allowInsecure")
+        q.pop("fp", None)
+        if p.get("obfs") and p["obfs"] != "none":
+            q["obfs"] = str(p["obfs"])
+            q["obfs-password"] = str(p.get("obfs-password") or "")
+        if p.get("ports"):
+            q["mport"] = str(p["ports"]).replace(":", "-")
+        hop = p.get("hop-interval") or p.get("hop_interval")
+        if hop:
+            q["hop_interval"] = str(hop)
+        return f"hysteria2://{quote(str(p.get('password') or ''), safe='')}@{hp}{_honk_qs(q)}{frag}"
+    if t == "tuic":
+        q = _honk_tls_params(p, "sni")
+        q.pop("fp", None)
+        q.setdefault("alpn", "h3")
+        q["congestion_control"] = str(p.get("congestion-controller") or "bbr")
+        q["udp_relay_mode"] = str(p.get("udp-relay-mode") or "native")
+        if p.get("disable-sni"):
+            q["disable_sni"] = "1"
+        user = quote(str(p.get("uuid") or ""), safe="")
+        pw = quote(str(p.get("password") or ""), safe="")
+        return f"tuic://{user}:{pw}@{hp}{_honk_qs(q)}{frag}"
+    if t == "anytls":
+        q = _honk_tls_params(p, "sni")
+        return f"anytls://{quote(str(p.get('password') or ''), safe='')}@{hp}{_honk_qs(q)}{frag}"
+    if t == "http":
+        raise ValueError("http 代理协议 honk 不支持")
+    if t == "socks5":
+        user = ""
+        if p.get("username"):
+            user = quote(str(p["username"]), safe="") + ":" + quote(str(p.get("password") or ""), safe="") + "@"
+        return f"socks5://{user}{hp}{frag}"
+    if t in ("ssr", "snell"):
+        raise ValueError(f"{t} 协议 honk 不支持")
+    raise ValueError(f"{t or '未知'} 协议 honk 不支持")
+
+
+def _honk_outbound_to_proxy(o):
+    """sing-box JSON 订阅的原始 outbound（_sb）→ Clash 字段字典，再走 _honk_uri_from_proxy"""
+    if o.get("detour"):
+        raise ValueError("链式代理（detour）honk 不支持")
+    t = str(o.get("type") or "").lower()
+    t = {"shadowsocks": "ss", "socks": "socks5"}.get(t, t)
+    p = {"type": t, "server": o.get("server"), "port": o.get("server_port")}
+    for k in ("uuid", "password", "username", "flow", "alter_id", "security", "method",
+              "congestion_control", "udp_relay_mode", "obfs"):
+        if o.get(k) is not None:
+            p[k] = o[k]
+    if t == "ss":
+        p["cipher"] = o.get("method")
+        if o.get("plugin"):
+            opts = dict((x.split("=", 1) + [""])[:2] for x in str(o.get("plugin_opts") or "").split(";") if x)
+            if o["plugin"] in ("obfs-local", "simple-obfs", "obfs"):
+                p["plugin"] = "obfs"
+                p["plugin-opts"] = {"mode": opts.get("obfs", "http"), "host": opts.get("obfs-host", "bing.com")}
+            elif o["plugin"] == "v2ray-plugin":
+                p["plugin"] = "v2ray-plugin"
+                p["plugin-opts"] = {"mode": opts.get("mode", "websocket"), "host": opts.get("host", ""),
+                                    "path": opts.get("path", "/"), "tls": "tls" in opts}
+            else:
+                raise ValueError(f"ss 插件 {o['plugin']} 不支持")
+    if t == "vmess":
+        p["cipher"], p["alterId"] = o.get("security") or "auto", o.get("alter_id") or 0
+    if t == "tuic":
+        p["congestion-controller"] = o.get("congestion_control") or "bbr"
+        p["udp-relay-mode"] = o.get("udp_relay_mode") or "native"
+    if t == "hysteria2":
+        if isinstance(o.get("obfs"), dict):
+            p["obfs"] = o["obfs"].get("type")
+            p["obfs-password"] = o["obfs"].get("password")
+        ports = o.get("server_ports")
+        if ports:
+            p["ports"] = ",".join(str(x).replace(":", "-") for x in (ports if isinstance(ports, list) else [ports]))
+    tls = o.get("tls") or {}
+    if tls.get("enabled"):
+        p["tls"] = True
+        if tls.get("server_name"):
+            p["servername"] = p["sni"] = tls["server_name"]
+        if tls.get("insecure"):
+            p["skip-cert-verify"] = True
+        if tls.get("alpn"):
+            p["alpn"] = tls["alpn"]
+        if tls.get("disable_sni"):
+            p["disable-sni"] = True
+        utls = tls.get("utls") or {}
+        if utls.get("fingerprint"):
+            p["client-fingerprint"] = utls["fingerprint"]
+        reality = tls.get("reality") or {}
+        if reality.get("enabled"):
+            p["reality-opts"] = {"public-key": reality.get("public_key") or "", "short-id": reality.get("short_id") or ""}
+    tr = o.get("transport") or {}
+    tt = str(tr.get("type") or "").lower()
+    if tt in ("ws", "httpupgrade"):
+        p["network"] = "ws"
+        p["ws-opts"] = {"path": tr.get("path") or "/",
+                        "headers": {"Host": tr["host"]} if tr.get("host") else {},
+                        "v2ray-http-upgrade": tt == "httpupgrade"}
+    elif tt == "grpc":
+        p["network"] = "grpc"
+        p["grpc-opts"] = {"grpc-service-name": tr.get("service_name") or ""}
+    elif tt == "http":
+        p["network"] = "h2"
+        p["h2-opts"] = {"path": tr.get("path") or "/", "host": tr.get("host") or []}
+    elif tt:
+        raise ValueError(f"传输方式 {tt} 不支持")
+    return p
+
+
+def _honk_collect_nodes(d, warn):
+    """手动节点（原 link）+ 订阅节点（sub_outbounds 字典转 URI）。
+    返回 [{name 显示名, tag, uri, sub 订阅名或 None, orig 订阅原名}]"""
+    nodes, used, skipped = [], set(), []
+    for n in d.get("nodes") or []:
+        if not isinstance(n, dict):
+            continue
+        proxy = n.get("proxy") or {}
+        name = str(proxy.get("name") or "").strip()
+        link = str(n.get("link") or "").strip()
+        scheme = link.split("://", 1)[0].lower() if "://" in link else ""
+        if scheme in ("ssr", "snell"):
+            skipped.append(f"{name or scheme}（{scheme} 协议 honk 不支持）")
+            continue
+        if link and scheme in _HONK_LINK_SCHEMES:
+            uri = link.replace("\\n", "").replace("\\r", "")
+        elif proxy:
+            try:
+                uri = _honk_uri_from_proxy(proxy, name)
+            except ValueError as e:
+                skipped.append(f"{name or '手动节点'}（{e}）")
+                continue
+        else:
+            skipped.append(f"{name or '手动节点'}（没有可用链接）")
+            continue
+        if not name:
+            name = unquote(urlsplit(link).fragment) if link else ""
+        tag = _honk_node_tag(name, len(nodes) + 1, used, warn)
+        nodes.append({"name": name or tag, "tag": tag, "uri": uri, "sub": None, "orig": name or tag})
+    try:
+        sub_out = sub_outbounds(d)
+    except Exception as e:
+        sub_out = {}
+        warn.append(f"读取订阅节点缓存失败，honk 配置里没有订阅节点：{e}")
+    for sub_name, lst in sub_out.items():
+        for disp_name, p in lst:
+            try:
+                proxy = _honk_outbound_to_proxy(p["_sb"]) if isinstance(p, dict) and p.get("_sb") else p
+                uri = _honk_uri_from_proxy(proxy, disp_name)
+            except ValueError as e:
+                skipped.append(f"{disp_name}（{e}）")
+                continue
+            tag = _honk_node_tag(disp_name, len(nodes) + 1, used, warn)
+            nodes.append({"name": disp_name, "tag": tag, "uri": uri, "sub": sub_name,
+                          "orig": str(p.get("name") or disp_name)})
+    if skipped:
+        warn.append(f"honk 跳过 {len(skipped)} 个节点：" + "、".join(skipped[:8]) + ("…" if len(skipped) > 8 else ""))
+    return nodes
+
+
+def _honk_dns_upstream(d, key, default):
+    """dns.direct / dns.proxy 第一个可用上游（去掉 #策略组后缀；honk 每组只用一个上游）。
+    direct 优先 https DoH，没有时用第一个 udp/tcp/IP 上游，不再把用户填的直连 DNS 静默换成默认值。
+    system/dhcp/rcode 等 honk 不认的写法跳过"""
+    lst = ((d.get("dns") or {}).get(key) or []) if isinstance(d.get("dns"), dict) else []
+    cands = [str(x).split("#", 1)[0].strip() for x in lst if str(x).strip()]
+    cands = [x for x in cands if not x.startswith(("system", "dhcp://", "rcode://"))]
+    if key == "direct":
+        cands.sort(key=lambda x: 0 if x.startswith("https://") else 1)
+    for x in cands:
+        if x.startswith(("https://", "udp://", "tcp://")):
+            return x
+        if "://" in x:  # tls/quic/h3 等 honk 上游不支持，跳过
+            continue
+        return f"udp://{x}:53" if ":" not in x.rsplit("]", 1)[-1] else f"udp://{x}"
+    return default
+
+
+def _honk_domain_arg(x):
+    """自定义黑白名单域名清洗：去 +. / *. 前缀与 scheme / 路径，只留合法域名"""
+    s = str(x or "").strip().lower()
+    s = re.sub(r"^https?://", "", s).split("/")[0].split(":")[0]
+    for pfx in ("+.", "*.", "."):
+        if s.startswith(pfx):
+            s = s[len(pfx):]
+    if not s or not re.fullmatch(r"[a-z0-9_\\-]+(\\.[a-z0-9_\\-]+)+", s):
+        return ""
+    return s
+
+
+def _honk_custom_tags(d, warn=None):
+    """自定义组 tag 分配（build_honk 与 honk_group_aliases 共用，保证映射与实际生成一致）：
+    按 d["custom_groups"] 顺序、同一 _honk_group_tag 逻辑；无效组跳过且不占 tag"""
+    customs, used = [], set(_HONK_GROUP_TAGS) | set(_HONK_REGION_CODES) | {"other"}
+    for i, cg in enumerate(d.get("custom_groups") or [], 1):
+        if not isinstance(cg, dict):
+            continue
+        try:
+            cg = clean_custom_group(cg)
+        except ValueError as e:
+            if warn is not None:
+                warn.append(f"自定义组「{cg.get('name') or i}」无效，honk 里跳过：{e}")
+            continue
+        customs.append({"cg": cg, "tag": _honk_group_tag(cg["name"], i, used)})
+    return customs
+
+
+def honk_group_aliases(d):
+    """honk Clash API 组 tag → 面板组名：{proxy: 🚀 节点选择, jp: 🇯🇵 日本竞技, custom_1: 自定义组原名, ...}
+    主线在 /api/px 与 /api/core 代理层用它把 honk 返回的 ASCII tag 翻译回面板中文组名。
+    含全部可能生成的组（无节点 / 预设关时部分组实际不生成，翻译层只对 API 里出现的 tag 用即可）"""
+    out = {"proxy": G_SEL, "manual": G_MANUAL, "auto": G_AUTO, "ai_service": G_AI,
+           "streaming": G_YT, "direct": "DIRECT", "block": "REJECT", "GLOBAL": "GLOBAL"}
+    for code, (rname, _) in zip(_HONK_REGION_CODES, REGIONS):
+        out[code] = auto_name(rname)
+    out["other"] = auto_name(G_OTHER)
+    for entry in _honk_custom_tags(d):
+        out[entry["tag"]] = entry["cg"]["name"]
+    return out
+
+
+def honk_group_tags(d):
+    """面板组名 → honk 组 tag（honk_group_aliases 的反向，另含同义组名：
+    🎬 Netflix / 📹 YouTube 都 → streaming，🔍 Google / 📲 Telegram / 🐟 漏网之鱼 → proxy，
+    地区竞技 / 哈希 / 轮询 / 负载均衡等变体 → 地区 tag，DIRECT → direct，REJECT → block）"""
+    out = {v: k for k, v in honk_group_aliases(d).items()}
+    out.update({G_NF: "streaming", G_GG: "proxy", G_TG: "proxy", G_FINAL: "proxy", G_DIRECT: "direct",
+                "DIRECT": "direct", "REJECT": "block", "REJECT-DROP": "block"})
+    for code, (rname, _) in zip(_HONK_REGION_CODES, REGIONS):
+        label = region_label(rname)[1]
+        for nm in (rname, auto_name(rname, "自动优选"), rname + "自动", lb_old_name(rname), label,
+                   *lb_names(rname), *lb_dropped_names(rname)):
+            out.setdefault(nm, code)
+    for nm in (G_OTHER, auto_name(G_OTHER, "自动优选"), lb_old_name(G_OTHER), "其他", *lb_names(G_OTHER)):
+        out.setdefault(nm, "other")
+    return out
+
+
+
+def _honk_ab_read(fn):
+    """读广告拦截合成文件（+.a.com 后缀 / a.com 精确）→ (suffix set, exact set)；不存在为空"""
+    suf, ex = set(), set()
+    try:
+        with open(os.path.join(AB_DIR, fn), encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                line = line.strip().lower()
+                if line.startswith("+."):
+                    d = _honk_domain_arg(line[2:])
+                    if d:
+                        suf.add(d)
+                elif line:
+                    d = _honk_domain_arg(line)
+                    if d:
+                        ex.add(d)
+    except OSError:
+        pass
+    return suf, ex
+
+
+def _honk_ab_sets(d):
+    """广告拦截域名集（honk 内联 domain/qname 规则用）：
+    allow_imp（白名单+@@important，能压过 $important）/ important（$important 拦截）/
+    allow（白名单+视频白名单+列表 @@）/ custom/custom_cn/custom_proxy（自定义黑名单）/
+    lists_all/lists_cn/lists_proxy（订阅列表按生效范围）。列表文件由 adblock 下载合成，
+    还没下载过的列表为空集（调用方提示）。"""
+    ab = d.get("adblock") if isinstance(d.get("adblock"), dict) else {}
+    def custom(key):
+        suf = {_honk_domain_arg(x) for x in ab.get(key) or []}
+        return {x for x in suf if x}, set()
+    allow = _honk_ab_read("allow.txt")
+    if not allow[0] and not allow[1]:  # 还没合成过：用数据里的白名单 + 内置视频白名单兜底
+        allow = ({x for x in (_honk_domain_arg(v) for v in list(ab.get("white") or []) + AB_VIDEO_ALLOW) if x}, set())
+    out = {"allow_imp": _honk_ab_read("allow-important.txt"),
+           "important": _honk_ab_read("important.txt"),
+           "allow": allow,
+           "custom": custom("black"), "custom_cn": custom("black_cn"), "custom_proxy": custom("black_proxy"),
+           "lists_all": (set(), set()), "lists_cn": (set(), set()), "lists_proxy": (set(), set()),
+           "lists_missing": []}
+    for l in ab.get("lists") or []:
+        if not isinstance(l, dict) or not l.get("enabled", True) or not re.fullmatch(r"[0-9a-f]{8}", str(l.get("id") or "")):
+            continue
+        suf, ex = _honk_ab_read(l["id"] + ".txt")
+        if not suf and not ex:
+            out["lists_missing"].append(str(l.get("name") or l["id"]))
+            continue
+        key = "lists_cn" if l.get("scope") == "cn" else "lists_proxy" if l.get("scope") == "proxy" else "lists_all"
+        out[key][0].update(suf)
+        out[key][1].update(ex)
+    return out
+
+
+def _honk_ab_args(domains):
+    """(suffix, exact) → dae 参数列表 [suffix: a.com, full: b.com]，排序保证配置文本稳定"""
+    suf, ex = domains
+    return ["suffix: " + x for x in sorted(suf)] + ["full: " + x for x in sorted(ex)]
+
+
+def build_honk(d):
+    """面板数据 → (config.dae 文本, warnings)"""
+    warn = []
+    hc = honk_cfg(d)
+    gc = gcfg(d)
+    sc = hc["scenarios"]
+    preset = hc["preset"]
+    nodes = _honk_collect_nodes(d, warn)
+    all_tags = [n["tag"] for n in nodes]
+    name_to_tag = {}
+    for n in nodes:
+        name_to_tag.setdefault(n["name"], n["tag"])
+        name_to_tag.setdefault(n["tag"], n["tag"])
+    # 地区归属：按 REGIONS 顺序第一个命中的正则
+    region_tags = {code: [] for code in _HONK_REGION_CODES}
+    other_tags = []
+    region_rx = [(code, rx(flt)) for code, (_, flt) in zip(_HONK_REGION_CODES, REGIONS)]
+    for n in nodes:
+        for code, r in region_rx:
+            if r and r.search(n["name"]):
+                region_tags[code].append(n["tag"])
+                break
+        else:
+            other_tags.append(n["tag"])
+    tol = int(gc.get("tolerance") or 0)
+    auto_tol = tol if tol > 0 else 50  # 全局容差 0 按 50 处理，避免频繁切换节点
+    ai_tags = [t for c in ("us", "jp", "sg") for t in region_tags[c]] or list(all_tags)
+    media_tags = [t for c in ("hk", "tw", "jp", "sg", "us") for t in region_tags[c]] or list(all_tags)
+    emit_regions = []
+    if nodes and d.get("region_groups", True):
+        codes = _HONK_REGION_CODES if gc.get("extra", True) else _HONK_REGION_CODES[:5]
+        emit_regions = [c for c in codes if region_tags[c]]
+        if gc.get("other", True) and other_tags:
+            emit_regions.append("other")
+    has_ai = bool(nodes and preset and sc["ai"])
+    has_media = bool(nodes and preset and sc["media"])
+
+    # 内置组名 → 节点 tag 列表（自定义组成员展开用；honk 组不能嵌套，只能展开到节点）
+    builtin_tags = {
+        G_SEL: all_tags, G_MANUAL: all_tags, G_AUTO: all_tags, G_GG: all_tags, G_TG: all_tags, G_FINAL: all_tags,
+        G_YT: media_tags, G_NF: media_tags, G_AI: ai_tags, "GLOBAL": all_tags,
+    }
+    region_name_tags = {}
+    for code, (rname, _) in zip(_HONK_REGION_CODES, REGIONS):
+        label = region_label(rname)[1]
+        for nm in (rname, auto_name(rname), auto_name(rname, "自动优选"), rname + "自动",
+                   lb_old_name(rname), label, *lb_names(rname), *lb_dropped_names(rname)):
+            region_name_tags.setdefault(nm, region_tags[code])
+    for nm in (G_OTHER, auto_name(G_OTHER), lb_old_name(G_OTHER), "其他", *lb_names(G_OTHER)):
+        region_name_tags.setdefault(nm, other_tags)
+
+    # 自定义组：先分配 tag，再递归展开成员（节点 / 内置组 / 地区组 / 其他自定义组都展开成节点）
+    customs = _honk_custom_tags(d, warn)
+    sub_nodes_by_key = {}
+    for n in nodes:
+        if n["sub"] is not None:
+            sub_nodes_by_key.setdefault((n["sub"], n["orig"]), []).append(n["tag"])
+    unknown_members = set()
+    resolved = {}
+
+    def _resolve_custom(name, stack):
+        if name in resolved:
+            return resolved[name]
+        entry = next((c for c in customs if c["cg"]["name"] == name), None)
+        if entry is None or name in stack:
+            return [], None
+        cg = entry["cg"]
+        tags, marker = [], None
+
+        def _add(ts):
+            for t in ts:
+                if t not in tags:
+                    tags.append(t)
+
+        for m in cg["proxies"]:
+            if m in ("DIRECT", "COMPATIBLE"):
+                marker = marker or "direct"
+            elif m in ("REJECT", "REJECT-DROP"):
+                marker = marker or "block"
+            elif m == G_DIRECT:
+                marker = marker or "direct"
+            elif m in name_to_tag:
+                _add([name_to_tag[m]])
+            elif m in builtin_tags:
+                _add(builtin_tags[m])
+            elif m in region_name_tags:
+                _add(region_name_tags[m])
+            elif any(c["cg"]["name"] == m for c in customs):
+                sub_tags, sub_marker = _resolve_custom(m, stack + (name,))
+                _add(sub_tags)
+                marker = marker or sub_marker
+            else:
+                unknown_members.add(m)
+        if cg["subs"]:
+            pool = [n for n in nodes if n["sub"] is not None]
+            if cg["filter"]:
+                r = rx(cg["filter"])
+                pool = [n for n in pool if r and r.search(n["orig"])]
+            _add([n["tag"] for n in pool])
+        for pick in cg["sub_nodes"]:
+            _add(sub_nodes_by_key.get((pick["sub"], pick["name"]), []))
+        resolved[name] = (tags, marker)
+        return tags, marker
+
+    emitted_customs = []
+    for entry in customs:
+        tags, marker = _resolve_custom(entry["cg"]["name"], ())
+        entry["tags"], entry["marker"] = tags, marker
+        if tags or marker:
+            emitted_customs.append(entry)
+            if marker and tags:
+                warn.append(f"自定义组「{entry['cg']['name']}」含 {'DIRECT' if marker == 'direct' else 'REJECT'} 成员："
+                            f"honk 组里不能放 direct/block，已改为 final: {marker}（节点全不可用时才走它）")
+        else:
+            warn.append(f"自定义组「{entry['cg']['name']}」在 honk 里没有可用成员，已跳过，引用它的规则回退 proxy")
+    if unknown_members:
+        warn.append("自定义组里有 honk 认不出的成员，已忽略：" + "、".join(sorted(unknown_members)[:8]))
+    custom_tag_by_name = {c["cg"]["name"]: c["tag"] for c in emitted_customs}
+    if nodes:
+        warn.append("honk 不支持组嵌套：proxy 直接列全部节点需手动选节点，自动测速请用 auto / 地区组"
+                    "（规则可直接指向它们，自定义组与流媒体 / AI 规则已自动指向对应组）")
+    else:
+        warn.append("没有可用节点：honk 只生成直连配置，全部流量直连")
+
+    def _policy_target(policy):
+        """规则策略名 → honk 出站（组 tag / direct / block）；认不出返回 None"""
+        p = str(policy or "").strip()
+        if p in ("DIRECT", "COMPATIBLE") or p == G_DIRECT:
+            return "direct"
+        if p in ("REJECT", "REJECT-DROP"):
+            return "block"
+        if p in (G_SEL, G_GG, G_TG, G_FINAL, "GLOBAL"):
+            return "proxy"
+        if p == G_MANUAL:
+            return "manual" if nodes else "proxy"
+        if p == G_AUTO:
+            return "auto" if nodes else "proxy"
+        if p in (G_YT, G_NF):
+            return "streaming" if has_media else "proxy"
+        if p == G_AI:
+            return "ai_service" if has_ai else "proxy"
+        if p in custom_tag_by_name:
+            return custom_tag_by_name[p]
+        for code, (rname, _) in zip(_HONK_REGION_CODES, REGIONS):
+            label = region_label(rname)[1]
+            if p in (rname, auto_name(rname), auto_name(rname, "自动优选"), rname + "自动",
+                     lb_old_name(rname), label, *lb_names(rname), *lb_dropped_names(rname)):
+                return code if code in emit_regions else "proxy"
+        if p in (G_OTHER, auto_name(G_OTHER), lb_old_name(G_OTHER), "其他", *lb_names(G_OTHER)):
+            return "other" if "other" in emit_regions else "proxy"
+        return None
+
+    ab = d.get("adblock") if isinstance(d.get("adblock"), dict) else {}
+    ads_on = bool(ab.get("enabled")) or (preset and sc["ads"])
+    mode = {"rule": "Rule", "global": "Global", "direct": "Direct"}.get(str(d.get("mode") or "rule").lower(), "Rule")
+    secret = str(d.get("secret") or "")
+    if secret and ("'" in secret or "\\n" in secret):
+        warn.append("面板 secret 含单引号 / 换行，honk Clash API 未设置 secret")
+        secret = ""
+
+    out = ["# Generated by Shunt panel for honk-core. Do not edit by hand.",
+           "# honk groups cannot nest: proxy/manual list nodes directly; auto/region/custom groups are standalone.", ""]
+    out.append("global {")
+    out.append(f"    wan_interface: {hc.get('wan_interface') or 'auto'}")
+    if hc.get("lan_interface"):
+        out.append(f"    lan_interface: {_honk_q(hc['lan_interface'])}")
+    out += ["    log_level: info",
+            "    dial_mode: domain",
+            "    auto_config_kernel_parameter: true",
+            f"    data_dir: {_honk_q(HONK_DIR)}",
+            f"    tcp_check_url: {_honk_q(gc.get('url') or 'https://www.gstatic.com/generate_204')}",
+            "    tcp_check_http_method: HEAD",
+            f"    check_interval: {hc['check_interval']}s",
+            "    bootstrap_resolver: '1.1.1.1:53'",
+            "    nfqueue_enable: true",
+            "}", ""]
+    out.append("experimental {")
+    out.append("    clash_api {")
+    out.append(f"        external_controller: '127.0.0.1:{CTRL_PORT}'")
+    if secret:
+        out.append(f"        secret: {_honk_q(secret)}")
+    out.append(f"        default_mode: {mode}")
+    out.append("    }")
+    out.append("    cache_file {")
+    out.append("        enabled: true")
+    out.append("    }")
+    out.append("}")
+    out.append("")
+    if nodes:
+        out.append("node {")
+        for n in nodes:
+            if n["tag"] != n["name"]:
+                out.append(f"    # {n['name']}")
+            out.append(f"    {_honk_q(n['tag'])}: {_honk_q(n['uri'])}")
+        out.append("}")
+        out.append("")
+
+    def _group(tag, policy, tags, tolerance=None, final="direct", comment=""):
+        if comment:
+            out.append(f"    # {comment}")
+        out.append(f"    {tag} {{")
+        if tags:
+            out.append("        filter: name(" + ", ".join(_honk_q(t) for t in tags) + ")")
+        else:
+            out.append("        filter: name('__honk_empty__')")
+        if policy == "selector" and tags:
+            out.append(f"        default: {_honk_q(tags[0])}")
+        out.append(f"        policy: {policy}")
+        if policy == "urltest" and tolerance:
+            out.append(f"        tolerance: {int(tolerance)}")
+        if final:
+            out.append(f"        final: {final}")
+        out.append("    }")
+
+    out.append("group {")
+    _group("proxy", "selector", all_tags, comment=G_SEL + "（honk 组不能嵌套，直接列全部节点）")
+    if nodes:
+        _group("auto", "urltest", all_tags, tolerance=auto_tol, comment=G_AUTO)
+        _group("manual", "selector", all_tags, comment=G_MANUAL)
+        for code in emit_regions:
+            rname = dict(zip(_HONK_REGION_CODES, [r[0] for r in REGIONS])).get(code, G_OTHER)
+            _group(code, "urltest", region_tags[code] if code != "other" else other_tags,
+                   tolerance=50, comment=rname)
+        if has_ai:
+            _group("ai_service", "urltest", ai_tags, tolerance=50, comment=G_AI)
+        if has_media:
+            _group("streaming", "urltest", media_tags, tolerance=50, comment=G_YT + " / " + G_NF)
+        for entry in emitted_customs:
+            cg = entry["cg"]
+            policy = {"select": "selector", "url-test": "urltest", "fallback": "fallback",
+                      "load-balance": "loadbalance"}[cg["type"]]
+            ctol = cg.get("tolerance")
+            ctol = auto_tol if ctol is None else int(ctol)
+            _group(entry["tag"], policy, entry["tags"], tolerance=ctol,
+                   final=entry["marker"] or "direct", comment=cg["name"])
+    out.append("}")
+    out.append("")
+
+    # dns {}
+    cn_dns = _honk_dns_upstream(d, "direct", "https://223.5.5.5/dns-query")
+    os_dns = _honk_dns_upstream(d, "proxy", "https://8.8.8.8/dns-query")
+    out += ["dns {",
+            "    client_subnet: auto",
+            "    upstream {",
+            f"        default: {_honk_q(cn_dns)} -> direct",
+            f"        remote: {_honk_q(os_dns)} -> {'proxy' if nodes else 'direct'}",
+            "        local: 'udp://127.0.0.1:53' -> direct",
+            "    }",
+            "    routing {",
+            "        request {"]
+    ab_sets = _honk_ab_sets(d) if ab.get("enabled") else None
+    if ab_sets:
+        # 广告拦截 DNS 层：白名单先按国内/国外正常分流，黑名单/列表（不限范围）直接 reject；
+        # 限定范围（cn/proxy）的列表只在路由层拦截（与旧版口径一致）
+        for key in ("allow_imp", "allow"):
+            args = _honk_ab_args(ab_sets[key])
+            for i in range(0, len(args), 2000):  # honk 路由 domain 谓词上限 256，大 chunk 避免大列表超限
+                chunk = ", ".join(args[i:i + 2000])
+                out.append(f"            qname({chunk}) && qname(geosite: cn) -> default")
+                out.append(f"            qname({chunk}) -> remote")
+        for key in ("important", "custom", "lists_all"):
+            args = _honk_ab_args(ab_sets[key])
+            for i in range(0, len(args), 2000):
+                out.append("            qname(" + ", ".join(args[i:i + 2000]) + ") -> reject")
+        if ab_sets["lists_missing"]:
+            warn.append("广告拦截列表还没下载到本地，未生效：" + "、".join(ab_sets["lists_missing"][:5])
+                        + "（在广告拦截页点更新列表后自动重载）")
+    if ads_on:
+        out.append("            qname(geosite: category-ads-all) -> reject")
+    out += ["            qname(geosite: private) -> local",
+            "            qname(geosite: cn) -> default",
+            "            fallback: remote",
+            "        }",
+            "        response {",
+            "            upstream(remote) -> accept",
+            "            qname(geosite: private) -> accept",
+            "            ip(geoip: cn) -> accept",
+            "            fallback: remote",
+            "        }",
+            "    }",
+            "}", ""]
+
+    # routing {}
+    out.append("routing {")
+    out.append("    dip(224.0.0.0/3, 'ff00::/8') -> direct")
+    out.append("    pname(honk-core) -> direct(must)")
+    out.append("    pname(dnsmasq) && l4proto(udp) && dport(53) -> direct(must)")
+    out.append(f"    sport({PORT}, 22) -> direct(must)")
+    out.append("    l4proto(udp) && dport(123) -> direct")
+    out.append("    domain(connectivitycheck.gstatic.com, msftconnecttest.com) -> direct")
+
+    def _domain_rules(domains, target, cond=""):
+        args = _honk_ab_args(domains)
+        for i in range(0, len(args), 2000):
+            out.append("    domain(" + ", ".join(args[i:i + 2000]) + ")" + cond + f" -> {target}")
+        return len(args)
+
+    ads_emitted = False
+    if ab_sets:
+        # 优先级：白名单（压 $important）> $important 拦截 > 普通白名单 > 自定义黑名单 > 订阅列表 > category-ads-all
+        _domain_rules(ab_sets["allow_imp"], "direct")
+        _domain_rules(ab_sets["important"], "block")
+        _domain_rules(ab_sets["allow"], "direct")
+        _domain_rules(ab_sets["custom"], "block")
+        _domain_rules(ab_sets["custom_cn"], "block", " && domain(geosite: cn)")
+        _domain_rules(ab_sets["custom_proxy"], "block", " && !domain(geosite: cn)")
+        _domain_rules(ab_sets["lists_all"], "block")
+        _domain_rules(ab_sets["lists_cn"], "block", " && domain(geosite: cn)")
+        _domain_rules(ab_sets["lists_proxy"], "block", " && !domain(geosite: cn)")
+    if ads_on:
+        out.append("    domain(geosite: category-ads-all) -> block")
+        ads_emitted = True
+
+    # 用户自定义规则
+    match_target = None
+    unknown_policies, unsupported_types, ruleset_names = set(), set(), []
+    for raw in d.get("rules") or []:
+        line = str(raw or "").strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = [x.strip() for x in line.split(",")]
+        rtype = parts[0].upper()
+        if rtype == "MATCH" and len(parts) >= 2:
+            match_target = _policy_target(parts[1]) or "proxy"
+            continue
+        if len(parts) < 3:
+            unsupported_types.add(rtype or line[:20])
+            continue
+        value, policy = parts[1], parts[2]
+        if policy.lower() in ("no-resolve", "src") and len(parts) >= 4:
+            value, policy = ",".join(parts[1:-2]), parts[-2]
+        target = _policy_target(policy)
+        if target is None:
+            unknown_policies.add(policy)
+            target = "proxy"
+        v = value.replace("'", "").replace("(", "").replace(")", "").replace("{", "").replace("}", "").strip()
+        if not v:
+            continue
+        if rtype == "DOMAIN":
+            out.append(f"    domain(full: {_honk_domain_arg(v) or v.lower()}) -> {target}")
+        elif rtype == "DOMAIN-SUFFIX":
+            out.append(f"    domain(suffix: {_honk_domain_arg(v) or v.lower().lstrip('.')}) -> {target}")
+        elif rtype == "DOMAIN-KEYWORD":
+            out.append(f"    domain(keyword: {v}) -> {target}")
+        elif rtype == "GEOSITE":
+            out.append(f"    domain(geosite: {v.lower()}) -> {target}")
+        elif rtype == "GEOIP":
+            out.append(f"    dip(geoip: {v.lower()}) -> {target}")
+        elif rtype in ("IP-CIDR", "IP-CIDR6"):
+            out.append(f"    dip({_honk_q(v) if ':' in v else v}) -> {target}")
+        elif rtype == "SRC-IP-CIDR":
+            out.append(f"    sip({_honk_q(v) if ':' in v else v}) -> {target}")
+        elif rtype == "DST-PORT" and re.fullmatch(r"\\d+(?:-\\d+)?", v):
+            out.append(f"    dport({v}) -> {target}")
+        elif rtype == "PROCESS-NAME" and re.fullmatch(r"[A-Za-z0-9_.\\-]+", v):
+            out.append(f"    pname({v}) -> {target}")
+        elif rtype == "RULE-SET":
+            ruleset_names.append(v)
+        else:
+            unsupported_types.add(rtype)
+    if ruleset_names:
+        warn.append("honk 不支持规则集（RULE-SET），已跳过：" + "、".join(ruleset_names[:6])
+                    + ("…" if len(ruleset_names) > 6 else ""))
+    if unsupported_types:
+        warn.append("honk 不支持的自定义规则类型已跳过：" + "、".join(sorted(unsupported_types)[:8]))
+    if unknown_policies:
+        warn.append("自定义规则里有 honk 认不出的策略，已回退 proxy：" + "、".join(sorted(unknown_policies)[:8]))
+
+    # 场景预设（仿 HonkLoom render.go 场景规则，顺序 private/ads/quic/ai/media/steam/china）
+    if preset:
+        if sc["private"]:
+            out.append("    dip(geoip: private) && !dport(53) -> direct(must)")
+            out.append("    domain(geosite: private) -> direct")
+        if sc["ads"] and not ads_emitted:
+            out.append("    domain(geosite: category-ads-all) -> block")
+        if sc["quic"]:
+            out.append("    l4proto(udp) && dport(443) && !dip(geoip: cn) -> block")
+        if sc["ai"]:
+            out.append("    domain(geosite: openai, suffix: chatgpt.com, geosite: anthropic, suffix: claude.ai, "
+                       "suffix: claude.com, geosite: google-gemini, suffix: gemini.google.com, suffix: cursor.sh, "
+                       f"suffix: cursor.com, geosite: category-ai-!cn) -> {'ai_service' if has_ai else 'proxy'}")
+        if sc["media"]:
+            out.append("    domain(geosite: netflix, geosite: disney, geosite: youtube, geosite: spotify, "
+                       f"geosite: bahamut) -> {'streaming' if has_media else 'proxy'}")
+        if sc["steam"]:
+            out.append("    domain(geosite: steam@cn, suffix: steamcontent.com) -> direct")
+        if sc["china"]:
+            out.append("    dip(geoip: cn) && !dport(53) -> direct(must)")
+            out.append("    domain(geosite: cn, geosite: apple-cn, geosite: category-games@cn, "
+                       "geosite: category-ai-cn, geosite: onedrive) -> direct")
+    out.append(f"    fallback: {match_target or ('proxy' if nodes else 'direct')}")
+    out.append("}")
+    return "\\n".join(out) + "\\n", warn
+
+
+def write_honk_config(d, path=None):
+    """生成并写入 config.dae（0600，目录不存在先建），返回路径"""
+    path = path or HONK_CONF
+    text, _ = build_honk(d)
+    folder = os.path.dirname(os.path.abspath(path))
+    os.makedirs(folder, exist_ok=True)
+    tmp = path + f".tmp{os.getpid()}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+    return path
+
+
+def honk_version(binp=None):
+    """跑 honk-core -v 解析版本号（如 v0.1.0-beta.7），失败返回空串"""
+    binp = binp or HONK_BIN
+    if not os.path.isfile(binp):
+        return ""
+    try:
+        r = subprocess.run([binp, "-v"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    m = re.search(r"v\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.\\-]+)?", (r.stdout or "") + (r.stderr or ""))
+    return m.group(0) if m and r.returncode == 0 else ""
+
+
+def _honk_free_port():
+    s = socket.socket()
+    try:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+    finally:
+        s.close()
+
+
+def check_honk_config(path, binp=None):
+    """用 honk-core --mock-ebpf 启动校验配置（beta.7 没有 validate 子命令）。
+    临时副本里把 Clash API 端口、tproxy_port 换成随机高端口、data_dir 换临时目录，
+    避免和运行中的核心抢端口 / 抢状态库。返回 (ok, err)"""
+    binp = binp or HONK_BIN
+    if not os.path.isfile(binp):
+        return False, f"honk-core 未安装（{binp} 不存在），请先在「内核更新」里下载"
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except OSError as e:
+        return False, f"读不到 honk 配置 {path}：{e}"
+    import tempfile
+    tmpdir = tempfile.mkdtemp(prefix="honk-check-")
+    try:
+        text = re.sub(r"(external_controller:\\s*')[^']*(')",
+                      lambda m: f"{m.group(1)}127.0.0.1:{_honk_free_port()}{m.group(2)}", text)
+        if re.search(r"^\\s*tproxy_port:", text, re.M):
+            text = re.sub(r"^(\\s*tproxy_port:)\\s*\\d+", lambda m: f"{m.group(1)} {_honk_free_port()}", text, flags=re.M)
+        elif re.search(r"^global\\s*\\{", text, re.M):
+            text = re.sub(r"^global\\s*\\{", "global {\\n    tproxy_port: %d" % _honk_free_port(), text, count=1, flags=re.M)
+        else:
+            text = "global {\\n    tproxy_port: %d\\n}\\n" % _honk_free_port() + text
+        if re.search(r"^\\s*data_dir:", text, re.M):
+            text = re.sub(r"^(\\s*data_dir:)\\s*'[^']*'", lambda m: f"{m.group(1)} '{tmpdir}'", text, flags=re.M)
+        cfg = os.path.join(tmpdir, "config.dae")
+        with open(cfg, "w", encoding="utf-8") as f:
+            f.write(text)
+        env = dict(os.environ)
+        if os.path.isdir(HONK_GEO_DIR):
+            env["DAE_LOCATION_ASSET"] = HONK_GEO_DIR
+        log_path = os.path.join(tmpdir, "check.log")
+        with open(log_path, "wb") as logf:
+            proc = subprocess.Popen([binp, "--mock-ebpf", "-c", cfg], stdout=logf, stderr=subprocess.STDOUT, env=env)
+            deadline, running_since = time.time() + 20, None
+            try:
+                while time.time() < deadline:
+                    if proc.poll() is not None:
+                        break
+                    try:
+                        with open(log_path, encoding="utf-8", errors="ignore") as f:
+                            seen = f.read()
+                    except OSError:
+                        seen = ""
+                    if "fatal error" in seen or "Error:" in seen or "Error code=" in seen:
+                        break
+                    if "honk-core is running" in seen:
+                        # 地址占用类 fatal 紧跟在 running 之后出现（实测约 2ms），多等 1 秒确认还活着
+                        running_since = running_since or time.time()
+                        if time.time() - running_since >= 1:
+                            return True, ""
+                    time.sleep(0.2)
+                else:
+                    if proc.poll() is None:
+                        return True, ""  # 20 秒还没退出也没有 fatal：大 GEO 数据加载慢，按通过处理
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.SubprocessError:
+                        proc.kill()
+        with open(log_path, encoding="utf-8", errors="ignore") as f:
+            out = f.read()
+        if "honk-core is running" in out and "fatal error" not in out and "Error:" not in out and "Error code=" not in out and proc.returncode in (0, -15, None):
+            return True, ""
+        errs = [ln.strip() for ln in out.splitlines() if "fatal error" in ln or "Error:" in ln or "Error code=" in ln]
+        if not errs:
+            errs = [ln.strip() for ln in out.splitlines() if ln.strip()][-5:]
+        return False, ("；".join(errs) or f"honk-core 校验启动失败（退出码 {proc.returncode}）")[:500]
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def _honk_open_url(url, gh, timeout=60):
+    """复用 core_update.open_url（加速地址 → 代理 → 直连）；honk 排在 core_update 之前，只能延迟 import"""
+    try:
+        from .core_update import open_url
+        return open_url(url, gh, timeout=timeout)
+    except ImportError:
+        u = (gh.rstrip("/") + "/" + url) if gh else url
+        return urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "Shunt"}), timeout=timeout)
+
+
+def honk_remote_version(gh=""):
+    """daeuniverse/honk 最新 v* 版（跳过 debug* / 草稿），如 v0.1.0-beta.7；失败抛 IOError"""
+    errs = []
+    try:
+        from .core_update import gh_get
+        rel = gh_get(f"https://api.github.com/repos/{HONK_REPO}/releases?per_page=20",
+                     opener=lambda u, g, timeout=15, headers=None: _honk_open_url(u, gh, timeout=timeout))
+        for x in rel if isinstance(rel, list) else []:
+            tag = str((x or {}).get("tag_name") or "")
+            if tag.startswith("v") and not x.get("draft"):
+                return tag
+        errs.append("GitHub API 里没有 v* 版本")
+    except Exception as e:
+        errs.append(str(e)[:160])
+    try:
+        from .core_update import gh_atom_tags
+        tags = gh_atom_tags(f"https://github.com/{HONK_REPO}/releases",
+                            opener=lambda u, g, timeout=15, headers=None: _honk_open_url(u, gh, timeout=timeout))
+        for tag in tags:
+            if tag.startswith("v"):
+                return tag
+        errs.append("发布页里没有 v* 版本")
+    except Exception as e:
+        errs.append(str(e)[:160])
+    raise IOError("获取 honk-core 最新版本失败：" + "；".join(errs))
+
+
+def _honk_download(url, gh, limit, progress=None, lo=0, hi=100):
+    with _honk_open_url(url, gh, timeout=120) as r:
+        total = int(r.headers.get("Content-Length") or 0)
+        buf, n = io.BytesIO(), 0
+        while True:
+            chunk = r.read(1 << 16)
+            if not chunk:
+                break
+            n += len(chunk)
+            if n > limit:
+                raise ValueError("下载文件异常过大，已中止")
+            buf.write(chunk)
+            if progress and total:
+                try:
+                    progress(int(lo + (hi - lo) * n / total))
+                except Exception:
+                    pass
+    if total and n < total:
+        raise ValueError(f"下载不完整 {n}/{total}")
+    return buf.getvalue()
+
+
+def honk_install(gh="", force=False, progress=None):
+    """下载 musl full 版 tar.gz，校验 SHA256SUMS 后只装 honk-core 二进制到 HONK_BIN（旧版备份 .bak）。
+    返回 (version, changed)；已是最新且不 force 时 changed=False。失败抛异常且不破坏现有二进制"""
+    arch = {"x86_64": "x86_64", "amd64": "x86_64", "aarch64": "aarch64", "arm64": "aarch64"}.get(os.uname().machine)
+    if not arch:
+        raise ValueError(f"honk-core 只支持 x86_64 / aarch64 架构，当前是 {os.uname().machine}")
+    ver = honk_remote_version(gh)
+    cur = honk_version()
+    if cur == ver and not force:
+        return ver, False
+    asset = f"honk-core-{ver}-{arch}-unknown-linux-musl-full.tar.gz"
+    base = f"https://github.com/{HONK_REPO}/releases/download/{ver}"
+    # SHA256SUMS 不走第三方加速镜像（校验值必须来自 GitHub 本身），tarball 才走加速
+    sums = _honk_download(base + "/SHA256SUMS", "", 1 << 20).decode("utf-8", "ignore")
+    digest = ""
+    for ln in sums.splitlines():
+        parts = ln.split()
+        if len(parts) >= 2 and parts[-1].lstrip("*") == asset and re.fullmatch(r"[0-9a-fA-F]{64}", parts[0]):
+            digest = parts[0].lower()
+            break
+    if not digest:
+        raise ValueError(f"SHA256SUMS 里没有 {asset} 的校验值，已中止安装")
+    data = _honk_download(f"{base}/{asset}", gh, 200 << 20, progress=progress, lo=10, hi=80)
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError("honk-core SHA256 与 SHA256SUMS 不一致（可能被加速镜像篡改），未做任何替换")
+    binary = None
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tf:
+        for m in tf.getmembers():
+            if m.isfile() and os.path.basename(m.name) == "honk-core":
+                binary = tf.extractfile(m).read()
+                break
+    if not binary:
+        raise ValueError(f"{asset} 里没有 honk-core 二进制")
+    folder = os.path.dirname(os.path.abspath(HONK_BIN))
+    os.makedirs(folder, exist_ok=True)
+    tmp = HONK_BIN + f".new{os.getpid()}"
+    try:
+        with open(tmp, "wb") as f:
+            f.write(binary)
+        os.chmod(tmp, 0o755)
+        if honk_version(tmp) != ver:
+            raise ValueError(f"下载的 honk-core 不能运行或版本不对（期望 {ver}，实测 {honk_version(tmp) or '无输出'}）")
+        if os.path.isfile(HONK_BIN):
+            shutil.copy2(HONK_BIN, HONK_BIN + ".bak")
+        os.replace(tmp, HONK_BIN)
+        tmp = None
+        if honk_version() != ver:  # 装完再验一次，失败回滚 .bak
+            if os.path.isfile(HONK_BIN + ".bak"):
+                shutil.copy2(HONK_BIN + ".bak", HONK_BIN)
+            raise ValueError("honk-core 安装后验证失败，已恢复旧版本")
+    finally:
+        if tmp and os.path.exists(tmp):
+            os.remove(tmp)
+    if progress:
+        try:
+            progress(100)
+        except Exception:
+            pass
+    return ver, True
+
+
+def honk_geo_sync(gh=""):
+    """下载 geosite.dat / geoip.dat（Loyalsoldier/v2ray-rules-dat）到 HONK_GEO_DIR；已有非空跳过。
+    返回错误列表（空 = 全部就绪）"""
+    errs = []
+    try:
+        os.makedirs(HONK_GEO_DIR, exist_ok=True)
+    except OSError as e:
+        return [f"建不了 GEO 目录 {HONK_GEO_DIR}：{e}"]
+    for name in ("geosite.dat", "geoip.dat"):
+        path = os.path.join(HONK_GEO_DIR, name)
+        if os.path.isfile(path) and os.path.getsize(path) > 0:
+            continue
+        url = f"https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/{name}"
+        try:
+            data = _honk_download(url, gh, 100 << 20)
+            if not data:
+                raise ValueError("下载到空文件")
+            tmp = path + f".tmp{os.getpid()}"
+            with open(tmp, "wb") as f:
+                f.write(data)
+            os.replace(tmp, path)
+        except Exception as e:
+            errs.append(f"{name} 下载失败：{str(e)[:200]}")
+    return errs
+
+
+_HONK_LXC_FIX = ("PVE LXC 容器配置（宿主机 /etc/pve/lxc/<CTID>.conf 追加后重启容器）：\\n"
+                 "lxc.apparmor.profile: unconfined\\n"
+                 "lxc.cap.drop:\\n"
+                 "lxc.mount.entry: bpffs sys/fs/bpf bpf defaults 0 0")
+
+
+def _honk_read(path):
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def honk_health():
+    """系统体检：[{name, ok, detail, fix}]，fix 是可粘贴执行的命令 / 配置"""
+    items = []
+    kernel = _honk_read("/proc/sys/kernel/osrelease").strip() or os.uname().release
+    m = re.match(r"(\\d+)\\.(\\d+)", kernel)
+    kver = (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+    items.append({"name": "内核版本", "ok": kver >= (6, 12),
+                  "detail": f"Linux {kernel}" + ("" if kver >= (6, 12) else "（honk-core 官方版要求 6.12+）"),
+                  "fix": "" if kver >= (6, 12) else "升级宿主机内核到 6.12+（PVE 升级 pve-kernel 后重启宿主机；"
+                         "OpenWrt 升到 25.12）。LXC 容器用的是宿主机内核，容器里改不了"})
+    btf = os.path.exists("/sys/kernel/btf/vmlinux")
+    items.append({"name": "BTF", "ok": btf,
+                  "detail": "/sys/kernel/btf/vmlinux 存在" if btf else "缺失（内核未开 CONFIG_DEBUG_INFO_BTF）",
+                  "fix": "" if btf else "换开 BTF 的宿主机内核（Debian / PVE 官方内核默认开）；"
+                         "先在宿主机确认：ls -lh /sys/kernel/btf/vmlinux"})
+    bpffs = " /sys/fs/bpf " in _honk_read("/proc/mounts")
+    items.append({"name": "bpffs", "ok": bpffs,
+                  "detail": "/sys/fs/bpf 已挂载" if bpffs else "/sys/fs/bpf 未挂载",
+                  "fix": "" if bpffs else "mount -t bpf bpffs /sys/fs/bpf\\n" + _HONK_LXC_FIX})
+    mods = {x: os.path.isdir(f"/sys/module/{x}") for x in
+            ("nft_queue", "nfnetlink_queue", "xt_NFQUEUE", "sch_ingress", "cls_bpf")}
+    config = ""
+    try:
+        with gzip.open("/proc/config.gz", "rt", errors="ignore") as f:
+            config = f.read()
+    except OSError:
+        pass
+    cfg_on = {k: bool(re.search(rf"^CONFIG_{k}=[ym]", config, re.M)) for k in
+              ("NFT_QUEUE", "NETFILTER_NETLINK_QUEUE", "NETFILTER_XT_TARGET_NFQUEUE", "NET_SCH_INGRESS", "NET_CLS_BPF")}
+    nfq_ok = mods["nft_queue"] or mods["nfnetlink_queue"] or cfg_on["NFT_QUEUE"] or cfg_on["NETFILTER_NETLINK_QUEUE"]
+    if not nfq_ok:
+        try:
+            lsmod = subprocess.run(["lsmod"], capture_output=True, text=True, timeout=5).stdout
+            nfq_ok = "nft_queue" in lsmod or "nfnetlink_queue" in lsmod
+        except (OSError, subprocess.SubprocessError):
+            pass
+    loaded = [k for k, v in mods.items() if v]
+    items.append({"name": "NFQUEUE", "ok": bool(nfq_ok),
+                  "detail": ("已加载模块：" + "、".join(loaded)) if loaded else
+                            ("内核已编译 NFQUEUE 支持" if nfq_ok else "未检测到 nft_queue / nfnetlink_queue"),
+                  "fix": "" if nfq_ok else "在宿主机执行：for m in nft_queue nfnetlink_queue xt_NFQUEUE sch_ingress cls_bpf; "
+                         "do modprobe $m 2>/dev/null; done\\n" + _HONK_LXC_FIX})
+    fwd = _honk_read("/proc/sys/net/ipv4/ip_forward").strip() == "1"
+    items.append({"name": "IPv4 转发", "ok": fwd,
+                  "detail": "net.ipv4.ip_forward=1" if fwd else "未启用（旁路由透明代理需要）",
+                  "fix": "" if fwd else "sysctl -w net.ipv4.ip_forward=1 && echo 'net.ipv4.ip_forward=1' >> /etc/sysctl.conf"})
+    ver = honk_version()
+    items.append({"name": "honk-core", "ok": bool(ver),
+                  "detail": f"{HONK_BIN} {ver}" if ver else f"{HONK_BIN} 不存在或不能运行",
+                  "fix": "" if ver else "在面板「内核更新」里下载安装 honk-core（musl 静态版）"})
+    conflicts = []
+    try:
+        for pid in os.listdir("/proc"):
+            if not pid.isdigit() or int(pid) == os.getpid():
+                continue
+            comm = _honk_read(f"/proc/{pid}/comm").strip()
+            if comm in ("sing-box", "mihomo", "clash", "clash-meta"):
+                conflicts.append(f"{comm}（pid {pid}）")
+    except OSError:
+        pass
+    items.append({"name": "冲突代理进程", "ok": not conflicts,
+                  "detail": "无" if not conflicts else "正在运行：" + "、".join(conflicts)
+                            + "（与 honk 同时做透明代理会冲突；切换核心后旧核心应已停）",
+                  "fix": "" if not conflicts else "确认已切换到 honk 后停掉旧核心进程（面板切换核心会自动停；"
+                         "手动装的用 kill 或其服务命令停）"})
+    geo_detail, geo_ok = [], True
+    for name in ("geosite.dat", "geoip.dat"):
+        path = os.path.join(HONK_GEO_DIR, name)
+        size = os.path.getsize(path) if os.path.isfile(path) else 0
+        geo_ok = geo_ok and size > 0
+        geo_detail.append(f"{name} {size // 1024} KB" if size else f"{name} 缺失")
+    items.append({"name": "GEO 数据", "ok": geo_ok, "detail": "、".join(geo_detail) + f"（{HONK_GEO_DIR}）",
+                  "fix": "" if geo_ok else "在面板触发 GEO 更新，或检查网络 / GitHub 加速地址后重试切换"})
+    return items
+
+
+def _honk_snap_dir():
+    return os.path.join(PANEL_DIR, "honk_snapshots")
+
+
+def honk_snapshot(label=""):
+    """把当前 HONK_CONF + data.json 存一份快照（保留最近 15 份），返回快照 id"""
+    base = _honk_snap_dir()
+    os.makedirs(base, exist_ok=True)
+    now = int(time.time())
+    sid = time.strftime("%Y%m%d-%H%M%S", time.localtime(now)) + f"-{now % 1000:03d}"
+    folder = os.path.join(base, sid)
+    k = 2
+    while os.path.exists(folder):
+        folder = os.path.join(base, f"{sid}-{k}")
+        k += 1
+    sid = os.path.basename(folder)
+    os.makedirs(folder)
+    for src, name in ((HONK_CONF, "config.dae"), (DATA_FILE, "data.json")):
+        dst = os.path.join(folder, name)
+        if os.path.isfile(src):
+            shutil.copy2(src, dst)
+        else:
+            open(dst, "w").close()
+        os.chmod(dst, 0o600)
+    with open(os.path.join(folder, "meta.json"), "w", encoding="utf-8") as f:
+        json.dump({"id": sid, "time": now, "label": str(label or "")}, f, ensure_ascii=False)
+    snaps = honk_snapshots()
+    for old in snaps[15:]:
+        shutil.rmtree(os.path.join(base, old["id"]), ignore_errors=True)
+    return sid
+
+
+def honk_snapshots():
+    """[{id, time, label}]，新到旧"""
+    base = _honk_snap_dir()
+    out = []
+    try:
+        names = os.listdir(base)
+    except OSError:
+        return out
+    for name in names:
+        folder = os.path.join(base, name)
+        if not os.path.isdir(folder):
+            continue
+        try:
+            with open(os.path.join(folder, "meta.json"), encoding="utf-8") as f:
+                meta = json.load(f)
+        except (OSError, ValueError):
+            meta = {}
+        out.append({"id": name, "time": int(meta.get("time") or os.path.getmtime(folder)),
+                    "label": str(meta.get("label") or "")})
+    out.sort(key=lambda x: (x["time"], x["id"]), reverse=True)
+    return out
+
+
+def honk_snapshot_restore(sid):
+    """把快照的 config.dae 写回 HONK_CONF（data.json 不自动恢复，路径放在 msg 里）。返回 (ok, msg)"""
+    sid = str(sid or "")
+    if not re.fullmatch(r"[A-Za-z0-9_.\\-]+", sid) or sid in (".", ".."):
+        return False, "快照 id 无效"
+    folder = os.path.join(_honk_snap_dir(), sid)
+    src = os.path.join(folder, "config.dae")
+    if not os.path.isfile(src):
+        return False, f"快照 {sid} 不存在"
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(HONK_CONF)), exist_ok=True)
+        tmp = HONK_CONF + f".tmp{os.getpid()}"
+        shutil.copy2(src, tmp)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, HONK_CONF)
+    except OSError as e:
+        return False, f"恢复快照失败：{e}"
+    return True, (f"已恢复 honk 配置快照 {sid} 到 {HONK_CONF}；"
+                  f"快照里的面板数据在 {os.path.join(folder, 'data.json')}（未自动恢复，需要时手动导入）")
+
+
+_HONK_DEADMAN = {"gen": 0}
+_HONK_DEADMAN_LOCK = threading.Lock()
+
+
+def _honk_core_alive(secret=""):
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{CTRL_PORT}/version")
+        if secret:
+            req.add_header("Authorization", "Bearer " + secret)
+        with urllib.request.urlopen(req, timeout=3) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def honk_deadman(d=None):
+    """应用新配置成功后调用：后台等 deadman 秒，期间周期检查核心 Clash API 与面板端口；
+    到期核心仍不通就恢复最近一份快照并重启核心。重复调用只保留最新一次（代次计数）"""
+    if d is None:
+        try:
+            from .data import load
+            d = load()
+        except Exception:
+            d = {}
+    hc = honk_cfg(d)
+    wait = hc["deadman"]
+    secret = str(d.get("secret") or "")
+    with _HONK_DEADMAN_LOCK:
+        _HONK_DEADMAN["gen"] += 1
+        gen = _HONK_DEADMAN["gen"]
+    if wait <= 0:
+        return
+
+    def _run():
+        deadline = time.time() + wait
+        while time.time() < deadline:
+            with _HONK_DEADMAN_LOCK:
+                if _HONK_DEADMAN["gen"] != gen:
+                    return  # 已有更新的一次应用，这次作废
+            _honk_core_alive(secret)
+            try:  # 面板自身可达性（只监测：面板挂了线程也活不了，重启核心救不了面板）
+                s = socket.create_connection(("127.0.0.1", PORT), timeout=2)
+                s.close()
+            except OSError:
+                pass
+            time.sleep(min(5, max(0.1, deadline - time.time())))
+        with _HONK_DEADMAN_LOCK:
+            if _HONK_DEADMAN["gen"] != gen:
+                return
+        if _honk_core_alive(secret):
+            return
+        snaps = honk_snapshots()
+        if not snaps:
+            log_err("honk 断网回滚", f"新配置应用 {wait} 秒后核心仍不通，且没有快照可恢复")
+            return
+        ok, msg = honk_snapshot_restore(snaps[0]["id"])
+        log_err("honk 断网回滚", f"新配置应用 {wait} 秒后核心仍不通，自动恢复最近快照：{msg}")
+        if ok:
+            try:
+                from .sysopt import svc_restart
+                svc_restart(timeout=90, why="honk 断网自动回滚")
+            except Exception as e:
+                log_err("honk 断网回滚重启", e)
+
+    threading.Thread(target=_run, daemon=True, name="honk-deadman").start()
+'''
+_SRC['shunt.core'] = '''"""核心交互（honk 专用版）：写 config.dae → honk-core 校验 → 重启核心，失败回滚 data.json。"""
+import itertools, os, threading, time
+
+from .base import LOCK, wd_hold
+from .errlog import log_err
+from .corehttp import core_json
+from .data import config_version, load, save
+from .groups import provider_nodes
+from .honk import HONK_CONF, build_honk, check_honk_config, honk_deadman, honk_geo_sync, honk_snapshot, write_honk_config
+from .sysopt import svc_restart
+from .notify import WD, core_alive
+
+
+_CONN_SNAP = {}
+_CONN_LOCK = threading.Lock()
+
+
+def conns_snapshot(timeout=5, ttl=2):
+    """1~2 秒 TTL 的 /connections 进程内共享快照（stats / 连接页 / live 共用）。失败返回 None，不缓存失败。"""
+    now = time.time()
+    v = _CONN_SNAP.get("v")
+    if v is not None and now - v[0] < ttl:
+        return v[1]
+    c = core_json("/connections", timeout=timeout)
+    if c is None:
+        return None
+    with _CONN_LOCK:
+        _CONN_SNAP["v"] = (time.time(), c)
+    return c
+
+
+def reload_core(prev=None, force=False):
+    """生成 honk 配置 → 校验 → 替换正式配置 → 重启核心。
+    prev（修改前的 data.json）给出时，任何一步失败都回滚到它，坏数据不留在 data.json 里。"""
+    try:  # 新引用的 GEO 数据先下载（锁外；已有文件时零开销）
+        d = load()
+        bad = honk_geo_sync(d.get("gh_proxy") or "")
+        if bad:
+            log_err("下载 honk GEO 数据", "；".join(bad)[:300])
+    except Exception as e:
+        log_err("下载 honk GEO 数据", e)
+    with RELOAD_LOCK:  # 重载整体串行：替换配置、重启、回滚不能与另一次重载交错
+        st = {}
+        _RELOAD_ST.__dict__.setdefault("stack", []).append(st)
+        try:
+            return _reload_core(prev, force)
+        except Exception as e:
+            log_err("重载核心配置", e, tb=True)
+            if prev is None:
+                return False, "生成配置失败：" + str(e)[:300]
+            _rollback(prev, applied=st.get("applied"))
+            return False, "生成配置失败，已撤销本次修改：" + str(e)[:300]
+        finally:
+            _RELOAD_ST.stack.pop()
+
+
+RELOAD_LOCK = threading.RLock()
+_RELOAD_ST = threading.local()
+
+
+def _revert_data(prev, applied=None):
+    """撤销一次修改：data.json 恢复为 prev。applied 是这次重载生成配置时用的数据。
+    之后又有别的保存（data.json 已不等于 applied）时按 prev / applied / 当前三方比较，只退回这次改过、且当前仍等于 applied 的部分
+    （_merge3）：字典逐键、规则集 / 订阅等按名字、规则等文本列表按条目，别的保存改的地方保留。
+    v8.10.24 只按顶层项退回，并发保存改了同一项（如两个页面都改了规则）时那一项整体退回 prev，对方的改动被一起抹掉。
+    这次只调整了顺序的列表：之后没人再调整顺序时顺序也退回（别人新加的项按当前位置插回）；之后别人又调整过顺序的保留别人的顺序。
+    同一个值两边都改了的，保留后来的（它会由那次保存自己的重载校验）。须在 LOCK 内调用"""
+    if applied is None:
+        save(prev)
+        return
+    cur = load()
+    if cur == applied:
+        save(prev)
+        return
+    save(_merge3(prev, applied, cur))
+
+
+_MISSING = object()
+
+
+def _merge3(p, a, c):
+    """三方合并：撤销 p → a 这次修改，保留 a → c 之间别人的修改。返回撤销后的值（_MISSING 表示应删掉这一项）"""
+    if c == a:
+        return p
+    if p == a:
+        return c
+    if isinstance(p, dict) and isinstance(a, dict) and isinstance(c, dict):
+        out = dict(c)
+        for k in set(p) | set(a) | set(c):
+            v = _merge3(p.get(k, _MISSING), a.get(k, _MISSING), c.get(k, _MISSING))
+            if v is _MISSING:
+                out.pop(k, None)
+            else:
+                out[k] = v
+        return out
+    if isinstance(p, list) and isinstance(a, list) and isinstance(c, list):
+        kp, ka, kc = _item_keys(p), _item_keys(a), _item_keys(c)
+        if kp is not None and ka is not None and kc is not None:
+            return _merge_list(p, a, c, kp, ka, kc)
+    return c  # 同一个值两边都改了（或结构对不上）：保留后来的，不抹掉别人的保存
+
+
+def _item_keys(lst):
+    """列表各项的身份：带 name 的字典按名字、文本 / 数字按值。
+    文本 / 数字重复出现时按「值 + 第几次出现」区分（同值的各项内容一样，认错了也不会把一项的内容换成另一项的）；
+    带 name 的字典名字重复、或有分不清身份的项时返回 None（不逐项合并）"""
+    keys, seen = [], {}
+    for x in lst:
+        if isinstance(x, dict) and isinstance(x.get("name"), str):
+            k = ("n", x["name"])
+            if k in seen:
+                return None
+            seen[k] = 1
+        elif isinstance(x, (str, int, float)) and not isinstance(x, bool):
+            v = ("v", type(x).__name__, x)
+            n = seen.get(v, 0)
+            seen[v] = n + 1
+            k = v + (n,)
+        else:
+            return None
+        keys.append(k)
+    return keys
+
+
+def _rel_order(keys, other):
+    s = set(other)
+    return [k for k in keys if k in s]
+
+
+def _merge_list(p, a, c, kp, ka, kc):
+    mp, ma = dict(zip(kp, p)), dict(zip(ka, a))
+    seq, val = [], {}
+    for k, x in zip(kc, c):
+        if k in ma and k in mp:
+            v = _merge3(mp[k], ma[k], x)
+            if v is _MISSING:
+                continue
+        elif k in ma and x == ma[k]:
+            continue  # 这次新加的、别人没再改：撤掉
+        else:
+            v = x  # 别人新加的，或这次加了之后又被别人改过
+        seq.append(k)
+        val[k] = v
+    for i, k in enumerate(kp):  # 这次删掉的、当前也没有：按原来的位置放回（跟在原来前面那一项后面）
+        if k in ma or k in val:
+            continue
+        pos = 0
+        for j in range(i - 1, -1, -1):
+            if kp[j] in val:
+                pos = seq.index(kp[j]) + 1
+                break
+        seq.insert(pos, k)
+        val[k] = mp[k]
+    # 这次调整了顺序、之后没人再调整（当前共有项的相对顺序仍等于 applied 的）：顺序也退回 prev 的。
+    # 改之前就有的项按 prev 的顺序排；别人新加的（prev 里没有）跟在当前列表里它前面那一项后面（加在末尾的仍在末尾），连续新加的保持在一起
+    if _rel_order(kp, ka) != _rel_order(ka, kp) and _rel_order(kc, ka) == _rel_order(ka, kc):
+        pos_p = {k: i for i, k in enumerate(kp)}
+        out = [k for k in kp if k in val]
+        last_old = max((i for i, k in enumerate(seq) if k in pos_p), default=-1)
+        prev_k = None
+        for i, k in enumerate(seq):
+            if k not in pos_p:
+                if i > last_old:
+                    out.append(k)  # 加在末尾的（后面没有原有项）：仍放在末尾
+                else:
+                    out.insert(out.index(prev_k) + 1 if prev_k is not None else 0, k)
+            prev_k = k
+        seq = out
+    return [val[k] for k in seq]
+
+
+
+def _rollback(prev, applied=None):
+    """data.json 恢复为 prev（见 _revert_data），并按它重写 honk 配置"""
+    with LOCK:
+        _revert_data(prev, applied)
+        try:
+            write_honk_config(load(), HONK_CONF)
+        except Exception as e:  # 旧数据本身也生成不了：保留磁盘上原来的配置文件
+            log_err("回滚后重写配置", e)
+
+
+_TMP_SEQ = itertools.count(1)
+RELOAD_TRIES = 3  # 校验期间配置又被改了：重新生成再校验，最后一次在锁内校验
+STALE_TMP_AGE = 120
+
+
+def clean_stale_tmp(now=None):
+    """删掉上次没删成的临时配置（config.dae.newN）：重载中途面板被杀时 finally 来不及执行。
+    只删 2 分钟前的，防别的进程（--gen 自检）正在写"""
+    now = now or time.time()
+    n = 0
+    dr, base = os.path.split(HONK_CONF)
+    try:
+        names = os.listdir(dr)
+    except OSError:
+        return 0
+    for f in names:
+        if f.startswith(base + ".new") and f[len(base) + 4:].isdigit():
+            fp = os.path.join(dr, f)
+            try:
+                if now - os.path.getmtime(fp) > STALE_TMP_AGE:
+                    os.remove(fp)
+                    n += 1
+            except OSError:
+                pass
+    return n
+
+
+def _same_file(a, b):
+    try:
+        with open(a, "rb") as fa, open(b, "rb") as fb:
+            return fa.read() == fb.read()
+    except OSError:
+        return False
+
+
+def _reload_core(prev, force=False):
+    """校验在锁外做（honk-core check 最长数十秒）；校验完再拿锁，版本没变才替换正式配置。
+    新配置与磁盘上完全相同时跳过重启，连接不断。"""
+    clean_stale_tmp()
+    tmp = None
+    unchanged = False
+    applied = None
+    try:
+        for i in range(RELOAD_TRIES):
+            last = i == RELOAD_TRIES - 1
+            with LOCK:
+                d = load()
+                applied = load()  # 生成配置可能改动 d：另留一份原样的，回滚时判断之后有没有别的保存
+                if getattr(_RELOAD_ST, "stack", None):
+                    _RELOAD_ST.stack[-1]["applied"] = applied
+                ver = config_version()
+                tmp = f"{HONK_CONF}.new{next(_TMP_SEQ)}"
+                write_honk_config(d, tmp)
+                if last:
+                    ok, err = check_honk_config(tmp)
+            if not last:
+                ok, err = check_honk_config(tmp)  # 锁外校验
+            with LOCK:
+                if not ok:
+                    if prev is not None:
+                        _revert_data(prev, applied)
+                    return False, "配置校验失败，已撤销本次修改：" + err
+                if config_version() != ver and not last:
+                    os.remove(tmp)  # 校验期间 data.json 被改过：这份配置已过时，丢掉重来
+                    tmp = None
+                    continue
+                if not force and _same_file(tmp, HONK_CONF):
+                    os.remove(tmp)
+                    tmp = None
+                    unchanged = True
+                    break
+                if os.path.isfile(HONK_CONF):
+                    try:
+                        honk_snapshot("重载前")  # 替换前快照旧 config.dae，deadman 才能恢复上一份可用配置
+                    except Exception as e:
+                        log_err("honk 配置快照", e)
+                os.replace(tmp, HONK_CONF)
+                tmp = None
+                break
+    finally:
+        if tmp:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+    if unchanged:
+        return True, "配置无变化，未重载核心（连接不中断）"
+    if WD["manual_stop"]:  # 用户手动停止了核心：只写配置，不替用户把核心拉起来
+        return True, "配置已保存；核心已手动停止，下次启动时生效"
+    retest_soon()
+    wd_hold(45, "honk 重载配置")
+    svc_restart(timeout=90)
+    for _ in range(30):
+        time.sleep(1)
+        if core_alive():
+            break
+    else:
+        if prev is not None:
+            _rollback(prev, applied=applied)
+            svc_restart(timeout=90)
+            return False, "honk 启动失败，已撤销本次修改（完整日志见核心日志）"
+        return False, "honk 30 秒内未响应（完整日志见核心日志）"
+    honk_deadman()
+    return True, "honk 配置已重载（60 秒断网自动回滚保护中）"
+
+
+def refresh_regions():
+    """订阅节点变化后，地区分组可能变化：与当前配置不同就重新生成并重载"""
+    if not core_alive():  # 核心没在运行（可能是手动停止）时不重载，免得把它拉起来
+        return False, "核心未运行"
+    provider_nodes(fresh=True)
+    try:
+        cur = open(HONK_CONF, encoding="utf-8").read()
+    except OSError:
+        cur = None
+    new = build_honk(load())[0]
+    if cur == new:
+        return True, "节点与地区分组无变化"
+    ok, msg = reload_core()
+    return ok, "已按最新订阅节点更新配置" if ok else msg
+
+
+def refresh_later(delay=8):
+    """过一会儿按核心里最新的订阅节点名单再核对一次策略组（有变化才重载；核心没在运行时什么都不做）"""
+    def run():
+        try:
+            refresh_regions()
+        except Exception as e:
+            print("refresh regions error", e, flush=True)
+    t = threading.Timer(delay, run)
+    t.daemon = True
+    t.start()
+
+
+def refresh_after_sub(name, wait=90):
+    """新订阅加入后等面板下载完节点，再更新地区分组"""
+    def run():
+        end = time.time() + wait
+        while time.time() < end:
+            time.sleep(10)
+            if name in provider_nodes(fresh=True):
+                break
+        try:
+            refresh_regions()
+        except Exception as e:
+            print("refresh regions error", e, flush=True)
+    threading.Thread(target=run, daemon=True).start()
+
+
+def _link():
+    # 唯一的延迟绑定：core.reload_core() 在重载后调用 latency.retest_soon() 触发补测，
+    # 而 latency 的定时调度器又需要 core.refresh_regions() —— 真互递归，无法通过移动代码破环。
+    global retest_soon
+    from .latency import retest_soon
+'''
+_SRC['shunt.nodeprobe'] = '''"""逐个节点测速（/proxies/{节点}/delay），给整组测速结果不可靠的场合补测。
+
+honk 的 /group/{组}/delay 应答里只列测通的节点：
+缺席就是失败（全部失败回 504），不需要补测。
+
+notify.check_nodes（全部超时告警前复核）、health.run_check（节点健康检查）、schedule 的定时测速、retest_soon（重载后补测）、
+前端经 /api/core/group/…/delay 发起的整组测速（「全部测速」、组测速、概览测速）、订阅 healthcheck 共用这里的逻辑。
+
+并发控制：所有调用方共用一个信号量（同时最多 PROBE_WORKERS 个单节点测速），同一节点同时只测一次（后到的等先到的结果）。
+以前每个调用方各开 32 个线程：前端「全部测速」同时测 GLOBAL 与手动选择两个组、再赶上重载后补测，路由器上会叠到上百个并发测速。
+"""
+import json
+import threading
+import time
+from urllib.parse import quote
+
+from .base import BUILTIN_POLICIES, G_MANUAL, HC, mass_begin, mass_end
+from .corehttp import core, core_json
+
+PROBE_WORKERS = 8    # 逐个节点测速的全局并发上限（所有调用方合计）
+PROBE_BUDGET = 90    # 默认最多用多少秒（期间按「全节点测速中」登记，看门狗暂停判定）；必须小于 base.MASS_MAX_AGE
+UI_BUDGET = 60       # 前端发起的整组测速 / 订阅 healthcheck 的补测上限（加上整组测速本身最多约 2 分钟）
+_SEM = threading.BoundedSemaphore(PROBE_WORKERS)
+_INFLIGHT = {}       # {节点: [Event, 结果]}：正在测的节点，后到的调用方等同一个结果
+_INFLIGHT_LOCK = threading.Lock()
+NON_NODE_TYPES = {"Direct", "Reject", "RejectDrop", "Pass", "Compatible", "Dns", "Block"}
+
+
+def node_delay(name):
+    """单节点测速：延迟毫秒（>0 可用）/ 0 超时或失败（两个内核都是 504 超时、503 测速出错）/
+    None 没有结论（核心没应答 502、节点已不在 404、应答解析不了等）"""
+    code, raw = core("GET", f"/proxies/{quote(name, safe='')}/delay?url={quote(HC)}&timeout=5000", timeout=20)
+    if code in (503, 504):
+        return 0
+    if code != 200:
+        return None
+    try:
+        v = json.loads(raw).get("delay")
+    except Exception:
+        return None
+    return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0
+
+
+def node_alive(name):
+    """True 可用 / False 超时或失败 / None 没有结论"""
+    v = node_delay(name)
+    return None if v is None else v > 0
+
+
+def _probe_shared(name, deadline):
+    """受全局信号量限制的单节点测速；同一节点正在被别的调用方测时直接等它的结果。到 deadline 还没轮到 / 没测完返回 None"""
+    with _INFLIGHT_LOCK:
+        slot = _INFLIGHT.get(name)
+        owner = slot is None
+        if owner:
+            slot = _INFLIGHT[name] = [threading.Event(), None]
+    if not owner:
+        slot[0].wait(max(0.0, deadline - time.monotonic()))
+        return slot[1]
+    try:
+        left = deadline - time.monotonic()
+        if left <= 0 or not _SEM.acquire(timeout=left):
+            return None
+        try:
+            slot[1] = node_delay(name)
+        finally:
+            _SEM.release()
+        return slot[1]
+    finally:
+        with _INFLIGHT_LOCK:
+            _INFLIGHT.pop(name, None)
+        slot[0].set()
+
+
+def probe_nodes(names, budget=PROBE_BUDGET, stop=None, progress=None):
+    """并发逐个测速，返回 {节点: 延迟 | 0 | None}；预算内没测完的节点记 None（没有结论）。
+    stop(节点, 结果) 返回真时提前结束（其余节点记 None）；progress(已完成数) 每测完一个调用一次"""
+    names = list(dict.fromkeys(n for n in names if isinstance(n, str) and n))
+    out = dict.fromkeys(names)
+    if not names:
+        return out
+    tok = mass_begin()  # 测速期间核心负载高，看门狗暂停判定
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout, as_completed  # 按需导入
+    ex = ThreadPoolExecutor(min(PROBE_WORKERS, len(names)))
+    deadline = time.monotonic() + budget
+    try:
+        futs = {ex.submit(_probe_shared, n, deadline): n for n in names}
+        done = 0
+        try:
+            for f in as_completed(futs, timeout=budget):
+                n = futs[f]
+                try:
+                    out[n] = f.result()
+                except Exception:
+                    out[n] = None
+                done += 1
+                if progress:
+                    progress(done)
+                if stop and stop(n, out[n]):
+                    break
+        except FuturesTimeout:
+            pass  # 节点太多，预算内没测完：剩下的保持 None
+        return out
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)
+        mass_end(tok)
+
+
+def confirm_all_down(members, budget=PROBE_BUDGET):
+    """「全部超时」告警前逐个节点复核：True 全部失败 / False 有节点可用 / None 没有结论（核心重载中、预算内没测完）"""
+    names = [m for m in members if isinstance(m, str) and m]
+    if not names:
+        return True
+    res = probe_nodes(names, budget, stop=lambda n, v: bool(v))
+    vals = list(res.values())
+    if any(vals):
+        return False
+    return True if all(v == 0 for v in vals) else None
+
+
+def fill_absent(results, budget=PROBE_BUDGET, progress=None):
+    """整组测速的结果 {节点: 延迟(0=缺席/失败)} → 缺席的逐个补测。
+    返回新的 {节点: 延迟}：测通的写延迟、确认失败的写 0，没有结论的节点不出现（本轮不记失败也不记成功）"""
+    miss = [n for n, v in results.items() if not v]
+    out = dict(results)
+    if not miss:
+        return out
+    for n, v in probe_nodes(miss, budget, progress=progress).items():
+        if v is None:
+            out.pop(n, None)
+        else:
+            out[n] = v
+    return out
+
+
+def group_nodes(group):
+    """组的直接成员里的节点（不含策略组、DIRECT / REJECT 等内置出站）；核心没应答或组不存在返回 None"""
+    px = (core_json("/proxies", timeout=8) or {}).get("proxies")
+    if not isinstance(px, dict) or not isinstance(px.get(group), dict):
+        return None
+    out = []
+    for m in px[group].get("all") or []:
+        p = px.get(m)
+        if not isinstance(m, str) or m in BUILTIN_POLICIES or not isinstance(p, dict):
+            continue
+        if p.get("all") is not None or p.get("type") in NON_NODE_TYPES:
+            continue
+        out.append(m)
+    return out
+
+
+def manual_nodes(pg):
+    """🖐️ 手动选择里的节点。v9.2.6 起这个组也含策略组（排在节点前），健康检查 / 全部节点测速 / 带宽择优
+    只要节点：按 /proxies 的类型去掉策略组。核心没应答时退回组的 all（去掉 DIRECT 等内置出站）。
+    /proxies 不列订阅里的节点，按「在 /proxies 里且不是组」取会丢掉订阅节点
+    （只剩手动节点：健康检查 / 带宽择优报「手动选择组里没有节点」，手动节点不通就误报全部节点超时）。
+    现在从组的 all 里只去掉 /proxies 认得的策略组和内置出站，不在 /proxies 里的成员按节点算"""
+    allm = [m for m in ((pg.get("all") if isinstance(pg, dict) else None) or []) if isinstance(m, str) and m not in BUILTIN_POLICIES]
+    px = (core_json("/proxies", timeout=8) or {}).get("proxies")
+    if not isinstance(px, dict):
+        return allm
+    if not allm and isinstance(px.get(G_MANUAL), dict):  # 调用方没给组信息：用 /proxies 里的
+        allm = [m for m in px[G_MANUAL].get("all") or [] if isinstance(m, str) and m not in BUILTIN_POLICIES]
+    out = []
+    for m in allm:
+        p = px.get(m)
+        if isinstance(p, dict) and (p.get("all") is not None or p.get("type") in NON_NODE_TYPES):
+            continue
+        out.append(m)
+    return out
+
+
+def fill_group(group, code, raw, budget=UI_BUDGET):
+    """整组测速（/group/{组}/delay）的应答 → 缺席的节点逐个补测后，按同样格式（只列测通的）返回 (状态码, 应答)。
+    整组测速本身失败（非 200）、组成员取不到时原样返回；补测后仍全部不通时与原来一样回 200 {}"""
+    if code != 200:
+        return code, raw
+    try:
+        data = json.loads(raw or b"{}")
+    except Exception:
+        return code, raw
+    if not isinstance(data, dict):
+        return code, raw
+    nodes = group_nodes(group)
+    if not nodes:
+        return code, raw
+    res = fill_absent({n: (data.get(n) if isinstance(data.get(n), int) and not isinstance(data.get(n), bool) else 0) for n in nodes}, budget)
+    out = {k: v for k, v in data.items() if k not in res}  # 组成员里的策略组等：保留核心原来的结果
+    out.update({k: v for k, v in res.items() if v and v > 0})
+    return 200, json.dumps(out, ensure_ascii=False).encode()
+'''
+_SRC['shunt.yaml_lite'] = '''"""极简 YAML 读取（只为解析 Clash 订阅里的 proxies 列表；面板保持零依赖）"""
+import copy, json, re
+
+_LINE_RX = re.compile(r"\\r\\n|\\r|\\n")
+_TRIM = "".join(map(chr, range(33))) + "\\x7f\\x85\\xa0\\u200b\\u2028\\u2029\\u3000\\ufeff"
+
+
+def text_lines(text):
+    """规则集 / 过滤列表 / 订阅文本按行拆开：\\r\\n、\\n、单独的 \\r（老 Mac 格式）都算换行，去掉开头的 BOM。
+    不用 str.splitlines：它还会在 \\x0b \\x0c \\x1c-\\x1e \\x85 \\u2028 等字符处断行，把一条规则拆成两半；
+    而 re.M 的「^」又只认 \\n，单独 \\r 换行的文件以前整份当成一行（「payload:」认不出、规则全部丢失）"""
+    return _LINE_RX.split(text.lstrip("\\ufeff"))
+
+
+def trim_line(s):
+    """去掉行首尾的空白和控制字符（\\x00、BOM、零宽空格等）；行中间的原样保留"""
+    return s.strip(_TRIM)
+def _y_strip_comment(s):
+    q = None
+    for i, ch in enumerate(s):
+        if q:
+            if ch == q and (q == "'" or s[i - 1] != "\\\\"):
+                q = None
+        elif ch in "'\\"":
+            q = ch
+        elif ch == "#" and (i == 0 or s[i - 1] in " \\t"):
+            return s[:i].rstrip()
+    return s.rstrip()
+
+
+# 凭据类字段：不加引号的值按原文保留（password: 12.50 / 0123 / true / 1:20 都是文本，不能变成数字、布尔）
+RAW_KEYS = frozenset(("password", "uuid", "auth", "auth-str", "auth_str", "psk", "private-key", "private_key",
+                      "public-key", "public_key", "short-id", "short_id", "obfs-password", "obfs_password",
+                      "token", "username"))
+
+
+def raw_key(k):
+    return isinstance(k, str) and k.strip().lower() in RAW_KEYS
+
+
+def _y_raw(s):
+    """凭据字段的值：引号照常解析，不加引号的按原文保留；空、~、null 仍是空"""
+    s = s.strip()
+    if not s or s[0] in "'\\"" or s in ("~", "null", "Null", "NULL"):
+        return _y_scalar(s)
+    return s
+
+
+def _y_scalar(s):
+    s = s.strip()
+    if not s:
+        return None
+    if s[0] == '"' and s.endswith('"') and len(s) > 1:
+        try:
+            return json.loads(s)
+        except Exception:
+            return s[1:-1]
+    if s[0] == "'" and s.endswith("'") and len(s) > 1:
+        return s[1:-1].replace("''", "'")
+    low = s.lower()
+    if low in ("true", "yes", "on"):
+        return True
+    if low in ("false", "no", "off"):
+        return False
+    if low in ("null", "~"):
+        return None
+    if re.fullmatch(r"[-+]?\\d+", s) and not (len(s.lstrip("+-")) > 1 and s.lstrip("+-")[0] == "0"):
+        return int(s)
+    if re.fullmatch(r"[-+]?\\d+\\.\\d+", s):
+        return float(s)
+    return s
+
+
+def _y_flow(s, i=0):
+    """解析 {..} / [..] 流式集合，返回 (值, 结束位置)"""
+    def ws(i):
+        while i < len(s) and s[i] in " \\t\\r\\n":
+            i += 1
+        return i
+
+    def scalar(i, stops, raw=False):
+        i = ws(i)
+        if i < len(s) and s[i] in "'\\"":
+            q = s[i]
+            j = i + 1
+            while j < len(s):
+                if s[j] == q:
+                    if q == "'" and j + 1 < len(s) and s[j + 1] == "'":
+                        j += 2
+                        continue
+                    if q == '"' and s[j - 1] == "\\\\":
+                        j += 1
+                        continue
+                    break
+                j += 1
+            return _y_scalar(s[i:j + 1]), j + 1
+        j = i
+        while j < len(s) and s[j] not in stops:
+            if s[j] == ":" and "}" in stops and (j + 1 >= len(s) or s[j + 1] in " ,}"):
+                break
+            j += 1
+        return (_y_raw if raw else _y_scalar)(s[i:j]), j
+
+    def value(i, stops, raw=False):
+        i = ws(i)
+        if i < len(s) and s[i] in "{[":
+            return _y_flow(s, i)
+        return scalar(i, stops, raw)
+
+    i = ws(i)
+    if s[i] == "{":
+        out, i = {}, i + 1
+        while True:
+            i = ws(i)
+            if i >= len(s):
+                raise ValueError("YAML 花括号未闭合")
+            if s[i] == "}":
+                return out, i + 1
+            k, i = scalar(i, ",}")
+            i = ws(i)
+            v = None
+            if i < len(s) and s[i] == ":":
+                v, i = value(i + 1, ",}", raw_key(k))
+            out[str(k)] = v
+            i = ws(i)
+            if i < len(s) and s[i] == ",":
+                i += 1
+    if s[i] == "[":
+        out, i = [], i + 1
+        while True:
+            i = ws(i)
+            if i >= len(s):
+                raise ValueError("YAML 方括号未闭合")
+            if s[i] == "]":
+                return out, i + 1
+            v, i = value(i, ",]")
+            out.append(v)
+            i = ws(i)
+            if i < len(s) and s[i] == ",":
+                i += 1
+    return scalar(i, "")
+
+
+FLOW_MAX = 200  # 一个流式集合最多跨这么多行，超过就当它没闭合，不再往后吞
+
+
+def _y_depth(s):
+    """括号深度变化：引号里的不算（引号只在值的开头才算引号，Bob's 这种普通文字里的撇号不算）"""
+    q, n, prev = None, 0, ","
+    for i, ch in enumerate(s):
+        if q:
+            if ch == q and (q == "'" or s[i - 1] != "\\\\"):
+                q, prev = None, ch
+            continue
+        if ch in "'\\"" and prev in "{[,:":
+            q = ch
+        elif ch in "{[":
+            n += 1
+        elif ch in "}]":
+            n -= 1
+        if ch not in " \\t":
+            prev = ch
+    return n
+
+
+_FLOW_KEY = re.compile(r"""^\\s*(?:-\\s+)*(?:(?:"(?:[^"\\\\]|\\\\.)*"|'[^']*'|[^\\s'"{}\\[\\],:#&*-][^:#]*?|-[^\\s:#][^:#]*?)\\s*:\\s+)?(?:&[^\\s{}\\[\\],]+\\s+)?""")
+_ANCHOR = re.compile(r"^&([^\\s{}\\[\\],]+)(?:\\s+|$)")
+
+
+def _y_flow_start(c):
+    """行内流式集合（{..} / [..]）开始的位置：「- {a: 1}」「key: [a, b]」「[a]」；没有返回 -1"""
+    m = _FLOW_KEY.match(c)
+    i = m.end() if m else 0
+    return i if c[i:i + 1] in ("{", "[") else -1
+
+
+def yaml_lite(text):
+    """块状 / 流式映射与列表、引号字符串、注释、锚点 &a / 别名 *a / 合并键 <<: *a（机场常用来复用节点参数）。
+    以前不认锚点：「- &a {name: …}」整条被当成一个字符串、「- &a」后面的块状节点整段丢掉，没有 PyYAML 的设备上这些节点静默消失"""
+    raw = []
+    for line in text_lines(text.replace("\\t", "  ")):
+        line = line.rstrip(_TRIM)
+        if line.strip() in ("---", "...") or not line.strip() or line.lstrip().startswith("#"):
+            continue
+        raw.append(line)
+    lines, buf, depth, nbuf = [], "", 0, 0
+    for line in raw:  # 跨行的流式集合合并成一行
+        c = _y_strip_comment(line)
+        if buf:
+            buf += " " + c.strip()
+            depth += _y_depth(c)
+            nbuf += 1
+        else:
+            st = _y_flow_start(c)
+            if st < 0:  # 这一行没有流式集合（块状写法里的 HK[01 之类不算括号）
+                lines.append((len(c) - len(c.lstrip(" ")), c.strip()))
+                continue
+            buf, depth, nbuf = c, _y_depth(c[st:]), 1
+        # 以前每行都对整段已合并的内容重新去注释、数括号，且引号里的 [ 也计数：
+        # 一个节点名带「[」就让后面所有行并成一行，2000 个节点要十几秒（平方级）。现在逐行累计，最多合并 FLOW_MAX 行
+        if depth <= 0 or nbuf >= FLOW_MAX:
+            lines.append((len(buf) - len(buf.lstrip(" ")), buf.strip()))
+            buf = ""
+    if buf:
+        lines.append((len(buf) - len(buf.lstrip(" ")), buf.strip()))
+
+    def split_kv(t):
+        if t[:1] in "'\\"":
+            q = t[0]
+            j = t.find(q, 1)
+            while q == '"' and j > 0 and t[j - 1] == "\\\\":
+                j = t.find(q, j + 1)
+            if j > 0 and t[j + 1:j + 2] == ":":
+                return _y_scalar(t[:j + 1]), t[j + 2:].strip()
+            return None
+        m = re.match(r"^([^:{}\\[\\],]+?)\\s*:(?:\\s+(.*)|$)", t)
+        return (m.group(1).strip(), (m.group(2) or "").strip()) if m else None
+
+    anchors = {}
+
+    def anchor(v):
+        """去掉值开头的锚点 &a，返回 (锚点名或 None, 剩下的值)"""
+        m = _ANCHOR.match(v)
+        return (m.group(1), v[m.end():].strip()) if m else (None, v)
+
+    def alias(v):
+        if isinstance(v, str) and re.fullmatch(r"\\*[^\\s{}\\[\\],]+", v):
+            return copy.deepcopy(anchors[v[1:]]) if v[1:] in anchors else v
+        if isinstance(v, dict):
+            return merge({k: alias(x) for k, x in v.items()})
+        if isinstance(v, list):
+            return [alias(x) for x in v]
+        return v
+
+    def merge(m):
+        """<<: *a / <<: [*a, *b]：合并进来，自己写的键优先"""
+        if "<<" not in m:
+            return m
+        src = m.pop("<<")
+        out = {}
+        for x in (src if isinstance(src, list) else [src]):
+            if isinstance(x, dict):
+                out.update({k: v for k, v in x.items() if k not in out})
+        out.update(m)
+        return out
+
+    def inline(v, raw=False):
+        name, v = anchor(v)
+        if v.startswith(("{", "[")):
+            r = alias(_y_flow(v)[0])
+        elif v in ("|", ">", "|-", ">-"):
+            r = ""
+        elif raw and v and not v.startswith("*"):
+            r = _y_raw(v)
+        else:
+            r = alias(_y_scalar(v)) if v else None
+        if name:
+            anchors[name] = r
+        return r
+
+    def block(i, ind):
+        if i >= len(lines):
+            return None, i
+        if lines[i][1].startswith("- ") or lines[i][1] == "-":
+            out = []
+            while i < len(lines) and lines[i][0] == ind and (lines[i][1].startswith("- ") or lines[i][1] == "-"):
+                rest = lines[i][1][1:].strip()
+                name, rest = anchor(rest)
+                if name and not rest:  # 「- &a」后面跟块状映射
+                    if i + 1 < len(lines) and lines[i + 1][0] > ind:
+                        v, i = block(i + 1, lines[i + 1][0])
+                    else:
+                        v, i = None, i + 1
+                    anchors[name] = v
+                    out.append(v)
+                    continue
+                if name:
+                    rest = "&" + name + " " + rest  # 行内值：交给 inline 记录锚点
+                    if not rest[len(name) + 2:].startswith(("{", "[")) and split_kv(rest[len(name) + 2:]) is not None:
+                        rest = rest[len(name) + 2:]  # 「- &a key: v」锚点给整个映射：少见，按普通映射解析（锚点不记录）
+                if not rest:
+                    if i + 1 < len(lines) and lines[i + 1][0] > ind:
+                        v, i = block(i + 1, lines[i + 1][0])
+                    else:
+                        v, i = None, i + 1
+                    out.append(v)
+                    continue
+                kv = None if rest.startswith(("{", "[", "&")) else split_kv(rest)
+                if kv is None:
+                    out.append(inline(rest))
+                    i += 1
+                    continue
+                sub = ind + len(lines[i][1]) - len(rest)
+                lines[i] = (sub, rest)  # 「- key: v」等价于下一级映射的第一行
+                v, i = block(i, sub)
+                out.append(v)
+            return out, i
+        out = {}
+        while i < len(lines) and lines[i][0] == ind and not lines[i][1].startswith("- "):
+            kv = split_kv(lines[i][1])
+            if kv is None:
+                i += 1
+                continue
+            k, v = kv
+            i += 1
+            name, rest = anchor(v) if v else (None, v)
+            if name and not rest:  # 「key: &a」后面跟块状值
+                if i < len(lines) and (lines[i][0] > ind or (lines[i][0] == ind and lines[i][1].startswith("- "))):
+                    out[str(k)], i = block(i, lines[i][0])
+                else:
+                    out[str(k)] = None
+                anchors[name] = out[str(k)]
+            elif v and v not in ("|", ">", "|-", ">-"):
+                out[str(k)] = inline(v, raw_key(k))
+            elif i < len(lines) and (lines[i][0] > ind or (lines[i][0] == ind and lines[i][1].startswith("- "))):
+                if v in ("|", ">", "|-", ">-"):
+                    parts = []
+                    while i < len(lines) and lines[i][0] > ind:
+                        parts.append(lines[i][1])
+                        i += 1
+                    out[str(k)] = ("\\n" if v.startswith("|") else " ").join(parts)
+                else:
+                    out[str(k)], i = block(i, lines[i][0])
+            else:
+                out[str(k)] = None
+        return merge(out), i
+
+    if not lines:
+        return None
+    return block(0, lines[0][0])[0]
+'''
+_SRC['shunt.subs'] = '''"""订阅：honk 不能自己拉取订阅，由面板下载、解析成节点后写进配置"""
+import json, os, re, threading, time, urllib.request, urllib.error
+
+from .errlog import log_err
+from .base import CONF_DIR, DEFAULT_EXCLUDE, PANEL_DIR, dl_check, read_full
+from .data import load, read_json, safe, write_json
+from .links import b64d, parse_link
+from .groups import PROV, rx, sub_cache_path
+from .core_common import SUB_UA
+from .yaml_lite import RAW_KEYS, text_lines, yaml_lite
+from .sysopt import proxy_opener
+from .notify import core_alive
+
+_DEBUG_LOCK = threading.Lock()  # sub-debug.txt 并发写保护
+SUBS_WAIT = 180  # 并发更新订阅整体最多等这么多秒
+
+
+_LOADER = None
+
+
+def _yaml_loader():
+    """PyYAML 的 SafeLoader，但凭据字段（password / uuid / short-id …）不加引号的值按原文当文本：
+    safe_load 会把 password: 12.50 变成 12.5、0123 变成 83、true 变成 True、1:20 变成 80（YAML 1.1 六十进制）"""
+    global _LOADER
+    if _LOADER is None:
+        import yaml
+
+        class Loader(yaml.SafeLoader):
+            def construct_mapping(self, node, deep=False):
+                if isinstance(node, yaml.MappingNode):
+                    for kn, vn in node.value:
+                        if (isinstance(kn, yaml.ScalarNode) and isinstance(vn, yaml.ScalarNode) and vn.style is None
+                                and str(kn.value).strip().lower() in RAW_KEYS
+                                and vn.value not in ("", "~", "null", "Null", "NULL")):
+                            vn.tag = "tag:yaml.org,2002:str"
+                return super().construct_mapping(node, deep=deep)
+
+        _LOADER = Loader
+    return _LOADER
+
+
+def _yaml_full(text):
+    try:
+        import yaml  # 设备装了 py3-yaml 就用完整解析器
+        y = yaml.load(text, Loader=_yaml_loader())  # noqa: S506 - SafeLoader 子类
+        return y if isinstance(y, dict) else None
+    except ImportError:
+        return None
+    except Exception:
+        return None
+
+
+def _yaml_section(text, key):
+    """取出顶层 key: 段落原文（到下一个顶层键为止）"""
+    lines = text_lines(text.replace("\\t", "  "))
+    out, on = [], False
+    for ln in lines:
+        top = ln[:1] not in ("", " ", "-", "#")
+        if top:
+            m = re.match(r"^[\\"']?([^:\\"']+)[\\"']?\\s*:", ln)
+            on = bool(m and m.group(1).strip() == key)
+            if on:
+                out.append(f"{key}:" + ln.split(":", 1)[1])
+            continue
+        if on:
+            out.append(ln)
+    return "\\n".join(out) if out else ""
+
+
+def _yaml_items(sec):
+    """整段解析失败时，按列表项逐条解析，坏的跳过"""
+    lines = text_lines(sec)[1:]
+    ind = next((len(x) - len(x.lstrip(" ")) for x in lines if x.strip().startswith("-")), None)
+    if ind is None:
+        return []
+    items, cur = [], []
+    for ln in lines:
+        if ln.strip().startswith("-") and len(ln) - len(ln.lstrip(" ")) == ind:
+            if cur:
+                items.append(cur)
+            cur = [ln]
+        elif cur:
+            cur.append(ln)
+    if cur:
+        items.append(cur)
+    out = []
+    for it in items:
+        try:
+            v = yaml_lite("x:\\n" + "\\n".join(it))
+            v = (v or {}).get("x")
+            if isinstance(v, list) and v and isinstance(v[0], dict):
+                out.append(v[0])
+        except Exception as e:
+            log_err("订阅节点解析（跳过一条）", e)
+    return out
+
+
+_ALIAS_RX = re.compile(r"(?:^|[\\s\\[{,:])\\*[^\\s{}\\[\\],]+")  # YAML 别名 *a
+
+
+def sub_yaml(text):
+    """Clash 订阅 → {"proxies": [...], "proxy-providers": {...}}，尽量容错"""
+    y = _yaml_full(text)
+    if y is not None:
+        return {"proxies": y.get("proxies") or [], "proxy-providers": y.get("proxy-providers") or {}}
+    res = {"proxies": [], "proxy-providers": {}}
+    for key in ("proxies", "proxy-providers"):
+        sec = _yaml_section(text, key)
+        if not sec:
+            continue
+        v = None
+        try:
+            v = (yaml_lite(sec) or {}).get(key)
+        except Exception:
+            v = None
+        if key == "proxies" and _ALIAS_RX.search(sec):
+            # 节点引用了别名 *a：锚点常定义在 proxies 之外的顶层键里（x-common: &c …），只解析 proxies 段落时
+            # 别名解析不出来，节点缺 type / server 被整条丢掉。这时按整份文本再解析一次，节点不少于段落解析的就用它
+            try:
+                vf = (yaml_lite(text) or {}).get(key)
+            except Exception:
+                vf = None
+            if isinstance(vf, list) and len(vf) >= (len(v) if isinstance(v, list) else 0):
+                v = vf
+        if key == "proxies":
+            n_items = sum(1 for x in text_lines(sec) if re.match(r"^\\s*-\\s", x))
+            if not isinstance(v, list) or len(v) < n_items:
+                alt = _yaml_items(sec)
+                if len(alt) > len(v if isinstance(v, list) else []):
+                    v = alt
+            res[key] = v if isinstance(v, list) else []
+        else:
+            res[key] = v if isinstance(v, dict) else {}
+    return res
+
+
+def parse_sub_text(text, fetch=None, depth=0):
+    """订阅内容 → Clash 风格节点列表。支持 Clash YAML、sing-box JSON、Base64 / 明文分享链接"""
+    t = text.strip().lstrip("\\ufeff")
+    if t.startswith("{"):
+        try:
+            j = json.loads(t)
+            if isinstance(j, dict) and isinstance(j.get("outbounds"), list):
+                # outbounds 里混了非对象元素时以前 o.get 抛 AttributeError（只捕获了 ValueError），整个订阅更新失败；tag 统一成文本
+                return [{"_sb": o, "name": str(o["tag"]), "type": o.get("type")} for o in j["outbounds"]
+                        if isinstance(o, dict) and o.get("type") not in ("selector", "urltest", "direct", "block", "dns")
+                        and o.get("tag") and o.get("server")], []
+        except ValueError:
+            pass
+    if re.search(r"(?m)^[\\"']?(proxies|proxy-providers)[\\"']?\\s*:", t):
+        y = sub_yaml(t)
+        ps = y.get("proxies") if isinstance(y.get("proxies"), list) else []
+        # 名称统一成文本：YAML 里 name: 2024 会解析成数字，后面的筛选正则 / 去重遇到数字会抛 TypeError，整个订阅更新失败
+        out = [dict(p, name=str(p["name"]).strip()) for p in ps
+               if isinstance(p, dict) and p.get("name") not in (None, "") and p.get("type") and str(p["name"]).strip()]
+        # 读不出来的条目计入「无法识别已跳过」：以前静默丢弃，节点少了也没有任何提示
+        errs = [f"第 {i} 个节点无法识别" for i, p in enumerate(ps, 1)
+                if not (isinstance(p, dict) and p.get("name") not in (None, "") and p.get("type") and str(p["name"]).strip())]
+        pv = y.get("proxy-providers") if isinstance(y.get("proxy-providers"), dict) else {}
+        # 聚合配置：由面板逐个下载 proxy-providers 展开
+        for pname, prov in pv.items():
+            if not isinstance(prov, dict) or not prov.get("url") or depth > 1 or fetch is None:
+                continue
+            try:
+                sub, e2 = parse_sub_text(fetch(str(prov["url"])), fetch, depth + 1)
+                names = {x["name"] for x in out}
+                for x in sub:
+                    if x["name"] in names:
+                        x["name"] = f"{x['name']} [{pname}]"
+                    out.append(x)
+                errs += e2
+            except Exception as e:
+                errs.append(f"{pname}：{str(e)[:80]}")
+        if out or ps or pv:
+            return out, errs
+        return [], errs or ["订阅是 Clash 配置，但没读到 proxies 节点"]
+    body = t
+    if "://" not in t:
+        try:
+            body = b64d(re.sub(r"\\s+", "", t))
+        except Exception:
+            body = ""
+    out, errs = [], []
+    for i, line in enumerate([x.strip() for x in text_lines(body) if re.match(r"^\\s*[A-Za-z][\\w+.\\-]*://", x)], 1):
+        try:
+            p = parse_link(line)
+            p["name"] = (p.get("name") or f"{p['type']}-{p['server']}:{p['port']}").strip()
+            out.append(p)
+        except Exception as e:
+            errs.append(f"第 {i} 条：{e}")
+    return out, errs
+
+
+def _sub_get(url, ua):
+    """下载订阅里嵌套的 proxy-providers 地址：先代理后直连"""
+    last = None
+    for use_proxy in ((True, False) if core_alive() else (False,)):
+        try:
+            dl_check(url, via_proxy=use_proxy)  # SSRF 防护：直连时校验 DNS，走代理时由代理解析（字面内网 IP 永远拦截）
+        except IOError as e:
+            last = e
+            continue
+        req = urllib.request.Request(url, headers={"User-Agent": ua})
+        try:
+            with proxy_opener(use_proxy).open(req, timeout=30) as r:
+                return read_full(r, 20 << 20).decode("utf-8", "ignore")
+        except Exception as e:
+            last = e
+    raise IOError(str(last)[:120])
+
+
+def _sub_nodes_save(s, nodes, errs, info, ua, note=""):
+    """按订阅的筛选 / 排除过滤后写入面板缓存；返回 (节点数, 消息)"""
+    flt, exc = s.get("filter") or "", s.get("exclude", DEFAULT_EXCLUDE) or ""
+    rf, re_ = rx(flt) if flt else None, rx(exc) if exc else None
+    nodes = [p for p in nodes if (not rf or rf.search(p["name"])) and not (re_ and re_.search(p["name"]))]
+    ui = {}
+    for part in info.split(";"):
+        k, _, v = part.strip().partition("=")
+        if k in ("upload", "download", "total", "expire") and v.strip().isdigit():
+            ui[k.capitalize()] = int(v)
+    write_json(sub_cache_path(s["name"]), {"name": s["name"], "updated": int(time.time()), "nodes": nodes,
+                                           "info": ui, "skipped": len(errs), "ua": ua})
+    return len(nodes), note + f"{len(nodes)} 个节点" + (f"（{len(errs)} 条无法识别已跳过）" if errs else "")
+
+
+def _legacy_cache_fallback(s, ua):
+    """所有 UA 都没解析出节点时，用旧版下载的 ./providers/<名>.yaml 兜底（从旧核心迁移时用得上）。
+    只在面板还没有这个订阅的缓存、或旧缓存比面板缓存新时才用：
+    「更新」一直显示成功、节点却一直是旧的。返回 (节点, 错误) 或 None"""
+    cache = os.path.join(CONF_DIR, "providers", safe(s["name"]) + ".yaml")
+    try:
+        mt = os.path.getmtime(cache)
+    except OSError:
+        return None
+    try:
+        if os.path.getmtime(sub_cache_path(s["name"])) >= mt:
+            return None
+    except OSError:
+        pass
+    try:
+        with open(cache, encoding="utf-8", errors="ignore") as f:
+            nodes, errs = parse_sub_text(f.read(), lambda u, _ua=ua: _sub_get(u, _ua))
+    except (OSError, ValueError):
+        return None
+    return (nodes, errs) if nodes else None
+
+
+def fetch_sub(s, gh=""):
+    """下载并解析一个订阅，写入缓存；返回 (节点数, 消息)。
+    依次试 SUB_UA 里的每个 UA（每个 UA 先代理后直连），第一个解析出节点的结果写入缓存；
+    全部失败时抛 IOError，面板缓存里上次的节点保持不变（不会把旧节点当成这次更新的结果报成功）"""
+    panel = s.get("panel") or {}
+    if panel.get("token"):  # 面板账号绑定的订阅：先刷新订阅地址（token 可能轮换）；登录过期时直接失败，保留旧节点
+        from .panellogin import PanelExpiredError, refresh_subscribe_url
+        try:
+            refresh_subscribe_url(s)
+        except PanelExpiredError as e:
+            raise IOError(str(e) + "（已保留上次的节点）")
+    last = ""
+    for ua in SUB_UA:
+        try:
+            data = None
+            for use_proxy in ((True, False) if core_alive() else (False,)):
+                try:
+                    dl_check(s["url"], via_proxy=use_proxy)  # SSRF 防护：直连时校验 DNS，走代理时由代理解析（字面内网 IP 永远拦截）
+                except IOError as e:
+                    last = str(e)[:150]
+                    continue
+                # 每次新建 Request：走代理失败后 urllib 已把代理地址写进 Request，复用会让「直连重试」仍然连到代理
+                req = urllib.request.Request(s["url"], headers={"User-Agent": ua})
+                try:
+                    with proxy_opener(use_proxy).open(req, timeout=30) as r:
+                        data = read_full(r, 20 << 20)
+                        info = r.headers.get("subscription-userinfo") or ""
+                    break
+                except Exception as e:
+                    last = str(e)[:150]
+            if data is None:
+                continue
+            nodes, errs = parse_sub_text(data.decode("utf-8", "ignore"), lambda u, _ua=ua: _sub_get(u, _ua))
+            if not nodes:
+                last = "没有解析出节点" + ("：" + errs[0] if errs else "")
+                try:  # 留一份原文方便排查（只保留最近一次）；原文含节点密码，600 权限
+                    with _DEBUG_LOCK:
+                        dbg = os.path.join(PANEL_DIR, "sub-debug.txt")
+                        with open(dbg, "wb") as f:
+                            f.write(data[:2 << 20])
+                        os.chmod(dbg, 0o600)
+                except OSError:
+                    pass
+                continue  # 换下一个 UA 再试（机场常按 UA 返回不同格式）
+            return _sub_nodes_save(s, nodes, errs, info, ua)
+        except Exception as e:
+            last = str(e)[:150]
+    fb = _legacy_cache_fallback(s, SUB_UA[0])
+    if fb is not None:
+        return _sub_nodes_save(s, fb[0], fb[1], "", "", f"订阅这次没有解析出节点（{(last or '下载失败')[:80]}），暂用旧版下载的缓存：")
+    raise IOError((last or "下载失败") + ("（已保留上次的节点）" if os.path.isfile(sub_cache_path(s["name"])) else ""))
+
+
+def _cached_names(name):
+    """面板缓存里某订阅的节点名列表（没有缓存时 None）：更新前后对比，节点没变时在结果里注明"""
+    try:
+        with open(sub_cache_path(name)) as f:
+            return [str(p.get("name") or "") for p in json.load(f).get("nodes") or [] if isinstance(p, dict)]
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+_SUBDL = {}  # 订阅名 → 正在下载它的线程（上一次 update_subs 超时返回后线程可能还在跑）
+_SUBDL_LOCK = threading.Lock()
+
+
+def drop_sub_cache(name):
+    """订阅地址变化/删除时清掉面板订阅缓存，避免旧节点继续被用"""
+    try:
+        os.remove(sub_cache_path(name))
+    except OSError:
+        pass
+    try:
+        from .groups import PROV
+        PROV.update(t=0, data=None)
+    except Exception:
+        pass
+
+
+def update_subs(names=None, d=None):
+    """并发更新订阅：每个订阅一个线程（单个订阅仍串行走 UA/代理/直连回退），整体耗时取决于最慢的一个。
+    同一个订阅正在被另一次更新下载（定时 / 自动 / 手动 / 编辑订阅同时触发，或上次超时的线程还没结束）时
+    不再起第二个下载线程：等那一次的结果（以前两个线程同时拉同一个订阅、先后覆盖同一个缓存文件）"""
+    d = d or load()
+    gh = d.get("gh_proxy") or ""
+    subs = [s for s in d["subs"] if not names or s["name"] in names]
+    ok, bad = [], []
+    res_lock = threading.Lock()
+    t0 = int(time.time())
+
+    def one(s):
+        try:
+            before = _cached_names(s["name"])
+            n, msg = fetch_sub(s, gh)
+            if before and before == _cached_names(s["name"]):
+                msg += "（节点与上次相同）"
+            with res_lock:
+                ok.append(f"{s['name']}：{msg}")
+        except Exception as e:
+            with res_lock:
+                bad.append(f"{s['name']}：{e}")
+        finally:
+            with _SUBDL_LOCK:
+                if _SUBDL.get(s["name"]) is threading.current_thread():
+                    _SUBDL.pop(s["name"], None)
+
+    ths = []
+    with _SUBDL_LOCK:
+        for s in subs:
+            t = _SUBDL.get(s["name"])
+            if t is not None and t.is_alive():
+                ths.append((s, t, True))
+                continue
+            t = threading.Thread(target=one, args=(s,))
+            _SUBDL[s["name"]] = t
+            ths.append((s, t, False))
+    for s, t, shared in ths:
+        if not shared:
+            t.start()
+    end = time.time() + SUBS_WAIT  # 整体最多等 SUBS_WAIT 秒（以前逐个 join(180)，几个订阅都卡住时要等 N×180 秒）
+    for _, t, _ in ths:
+        t.join(max(0.1, end - time.time()))
+    with res_lock:  # 超时还没结束的线程之后再写结果也不影响这里返回的快照
+        ok_out = list(ok)
+        bad_out = list(bad) + [f"{s['name']}：下载超时" for s, t, shared in ths if t.is_alive() and not shared]
+    for s, t, shared in ths:  # 等的是另一次更新的下载：按缓存是否刷新判断成败
+        if not shared:
+            continue
+        c = read_json(sub_cache_path(s["name"]), {}) or {}
+        if t.is_alive():
+            bad_out.append(f"{s['name']}：另一次更新正在下载这个订阅，还没结束")
+        elif int(c.get("updated") or 0) >= t0 - 1 and c.get("nodes"):
+            ok_out.append(f"{s['name']}：{len(c['nodes'])} 个节点（与同时进行的另一次更新合并）")
+        else:
+            bad_out.append(f"{s['name']}：同时进行的另一次更新没有成功")
+    # 只让缓存过期、保留旧名单：下次 provider_nodes 拿新名单与它比较，有变化才能推进 provider_rev()。
+    # 订阅更新出新地区后，/api/state 的策略组名单
+    # （策略下拉框、按设备分流目标）一直按旧缓存返回，直到下次改设置
+    PROV["t"] = 0
+    return ok_out, bad_out
+
+
+'''
+_SRC['shunt.panellogin'] = '''"""Xboard / V2Board 面板账号登录：用面板账号拉取订阅地址。
+
+- 两套面板同一套接口，不用区分（type 字段只做展示）：
+  POST {host}/api/v1/passport/auth/login，JSON {email, password} → data.auth_data（Xboard 回 status=success、auth_data 为「Bearer xxx」；
+  V2Board 没有 status、auth_data 是 JWT）
+  GET  {host}/api/v1/user/getSubscribe，头 Authorization: {auth_data}（原样）→ data.subscribe_url（绝对地址，直接用）
+  GET  {host}/api/v1/user/info → 流量 / 到期信息（尽力而为，拿不到不影响登录）
+- 密码绝不存储、不记日志；只存 token。
+- 面板绑定的订阅更新时：先用存的 token 重新调 getSubscribe 刷新订阅地址（token 可能轮换），再拉取；
+  401 / 带 token 的 403（过期）时保留旧节点并报「面板登录已过期，请重新登录」，不清空节点。
+- 面板 host 过 dl_check 做 SSRF 防护（与订阅下载同一口径）。
+"""
+import json, urllib.request, urllib.error
+
+from .base import dl_check
+from .data import update
+from .errlog import log_err
+from .subs import drop_sub_cache
+
+PANEL_TYPE = "Xboard / V2Board"
+
+
+class PanelExpiredError(Exception):
+    """面板登录已过期（token 失效，需重新登录）"""
+
+
+def _api(host, path, token=None, data=None, timeout=15):
+    """调面板 API，返回解析后的 JSON。401 直接抛 PanelExpiredError；其他失败按直连/代理换路重试一次后抛 IOError"""
+    from .notify import core_alive
+    from .sysopt import proxy_opener
+    url = host.rstrip("/") + path
+    dl_check(url)  # SSRF 防护：面板地址也必须是公网地址
+    last = None
+    for use_proxy in ((True, False) if core_alive() else (False, True)):
+        # 每次新建 Request：走代理失败后 urllib 已把代理地址写进 Request，复用会让「直连重试」仍然连到代理
+        body = json.dumps(data).encode() if data is not None else None
+        headers = {"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"}
+        if token:
+            headers["Authorization"] = auth_header(token)
+        req = urllib.request.Request(url, data=body, headers=headers, method="POST" if data is not None else "GET")
+        try:
+            with proxy_opener(use_proxy).open(req, timeout=timeout) as r:
+                return json.loads(r.read().decode("utf-8", "ignore") or "{}")
+        except urllib.error.HTTPError as e:
+            msg = _err_message(e)
+            # 401 / 带 token 的 403：Xboard / V2Board 的用户接口登录失效时回 403「未登录或登陆已过期」（以前只认 401，过期当成网络错误）
+            if e.code == 401 or (token and e.code == 403):
+                raise PanelExpiredError("面板登录已过期，请重新登录")
+            if msg and e.code < 502:  # 面板明确回了错误原因（密码错误、账号被封、密码错误次数过多……）：直接报，不再换路重试
+                raise IOError(msg[:150])
+            last = e
+        except Exception as e:
+            last = e
+    raise IOError(f"请求面板失败：{last}"[:150])
+
+
+def auth_header(token):
+    """Authorization 头：Xboard 的 auth_data 已是「Bearer xxx」原样发送；V2Board 的 auth_data 是 JWT，中间件直接解密头的值，
+    不能再加 Bearer 前缀（以前一律加「Bearer 」，V2Board 每个用户接口都 403）"""
+    return str(token or "").strip()
+
+
+def _err_message(e):
+    """面板错误响应里的 message（Xboard {"status":"fail","message":…}、V2Board abort(500, …) 的 {"message":…}）"""
+    try:
+        j = json.loads(e.read().decode("utf-8", "ignore") or "{}")
+    except Exception:
+        return ""
+    m = j.get("message") if isinstance(j, dict) else ""
+    return str(m).strip() if isinstance(m, str) else ""
+
+
+def get_subscribe_url(host, token):
+    """调 getSubscribe 拿订阅地址（绝对地址，直接用，不要自己拼）"""
+    j = _api(host, "/api/v1/user/getSubscribe", token=token)
+    url = ((j.get("data") or {}).get("subscribe_url") or "").strip()
+    if not url.startswith("http"):
+        raise ValueError("面板没有返回有效的订阅地址")
+    return url
+
+
+def get_user_info(host, token):
+    """流量 / 到期信息（尽力而为）：返回 {} 也不影响登录"""
+    try:
+        d = _api(host, "/api/v1/user/info", token=token).get("data") or {}
+    except Exception:
+        return {}
+    return {k: d[k] for k in ("transfer_enable", "u", "d", "expired_at", "plan_id", "money") if k in d}
+
+
+def panel_login(host, email, password):
+    """登录面板账号。返回 (订阅地址, 面板信息 dict)。密码只用来登录，不存储、不记日志"""
+    host = (host or "").strip().rstrip("/")
+    if not host.startswith(("http://", "https://")):
+        raise ValueError("面板地址应以 http:// 或 https:// 开头")
+    if not email or not password:
+        raise ValueError("请填写邮箱和密码")
+    j = _api(host, "/api/v1/passport/auth/login", data={"email": email, "password": password})
+    # Xboard 回 {"status":"success","data":{…}}；V2Board 只回 {"data":{…}}，没有 status（以前要求 status=success，V2Board 一律「登录失败」）
+    data = j.get("data") if isinstance(j, dict) else None
+    if str(j.get("status") or "success") != "success" or not isinstance(data, dict):
+        raise ValueError(str(j.get("message") or "登录失败")[:120])
+    token = str(data.get("auth_data") or "").strip()
+    if not token:
+        raise ValueError("登录成功但没有返回 token")
+    url = get_subscribe_url(host, token)
+    return url, {"host": host, "token": token, "type": PANEL_TYPE, "info": get_user_info(host, token)}
+
+
+def refresh_subscribe_url(s):
+    """刷新面板绑定订阅的地址：token 可能轮换，先用存的 token 重新调 getSubscribe。
+    返回 True（地址变了）/ False（没变）。登录过期抛 PanelExpiredError；其他网络错误只记日志、沿用旧地址"""
+    panel = s.get("panel") or {}
+    token, host = panel.get("token"), panel.get("host")
+    if not token or not host:
+        return False
+    try:
+        url = get_subscribe_url(host, token)
+    except PanelExpiredError:
+        raise
+    except Exception as e:
+        log_err("面板订阅刷新", e)
+        return False
+    if url and url != s.get("url"):
+        name = s["name"]
+
+        def fn(d):
+            for x in d["subs"]:
+                if x["name"] == name:
+                    x["url"] = url
+        update(fn)
+        drop_sub_cache(name)  # 缓存按旧链接存着，换地址后不能再用
+        s["url"] = url
+        return True
+    return False
+'''
+_SRC['shunt.panel_update'] = '''"""面板在线更新"""
+import hashlib, os, re, shlex, shutil, time, urllib.request, urllib.error
+
+from .errlog import log_err
+from .base import BASE, PANEL_VERSION, UA, UPD_STATE, dl_check, local_file, read_full, upd_begin, upd_busy_msg
+from .core_update import gh_api, GhRateLimit, open_url
+from .sysopt import proxy_opener, sh
+from .https import restart_self
+from .update_guard import start_update_guard
+PANEL_RAW = os.environ.get("PANEL_RAW", "https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt")
+CHANNELS = ("stable", "preview", "honk")  # 更新通道：正式版 / 预览版（<分支>-preview）/ honk 实验版（<分支>-honk）
+CHANNEL = {"v": "stable"}  # panel_raw() 不带参数时的默认通道（兼容旧调用）；self_update 按参数传通道，不再改这个全局值（以前出错后会一直停在预览）
+SUMS_FILE = "SHA256SUMS"  # v9.2.2：tools/publish.sh 在发布分支里生成的 SHA-256 清单，GitHub API 限流 / 不通时用它校验
+RAW_HOST = "https://raw.githubusercontent.com/"
+PU_MAX = 4 << 20  # 单个面板文件的上限（server.py 约 1 MB）
+
+
+def pu_read(r, limit):
+    """读完整个响应：连接中途断开（没收满 Content-Length）或超过上限时抛 IOError。
+    v9.2.4：以前 r.read(limit) 遇到这两种情况都静默返回前半截，「未校验」更新时半截的脚本 / 图标照样被装上"""
+    data = read_full(r, limit + 1)
+    if len(data) > limit:
+        raise IOError(f"文件超过 {limit >> 20} MB 上限")
+    return data
+
+
+def panel_raw(channel=None):
+    """某个通道的面板文件地址（分支目录）：预览版是正式版分支名加 -preview（已经以 -preview 结尾时不再重复加）"""
+    ch = CHANNEL["v"] if channel is None else channel
+    base = PANEL_RAW.strip().rstrip("/")
+    if ch == "preview" and not base.endswith("-preview"):
+        base += "-preview"
+    elif ch == "honk" and not base.endswith("-honk"):
+        base += "-honk"
+    return base
+
+
+def raw_parts(raw):
+    """拆出 (加速前缀, 仓库, 分支)：PANEL_RAW 可以是 https://ghfast.top/https://raw.githubusercontent.com/o/r/br 这种带加速前缀的写法；
+    不是 raw.githubusercontent.com 地址（自建镜像等）时返回 ("", "", "")"""
+    m = re.match(r"^(.*?)https://raw\\.githubusercontent\\.com/([\\w.\\-]+/[\\w.\\-]+)/(.+?)/*$", raw or "")
+    if not m:
+        return "", "", ""
+    return m.group(1), m.group(2), m.group(3)
+
+
+UPD_FILES = ["server.py", "index.html", "selftest.sh", "init.d/shunt", "init.d/shunt-core", "systemd/shunt-core.sh"]
+UPD_LIST = "update-files.txt"  # 仓库里的部署文件清单：以后增减文件只改清单，不用再改更新程序
+
+
+def remote_file_list(gh, commit, shas, algo="git", raw=None):
+    """读取仓库里的部署文件清单（必须通过校验：GitHub 的 blob SHA1 或 SHA256SUMS）；没有或拿不到校验值时用内置列表"""
+    if not shas or UPD_LIST not in shas:
+        return list(UPD_FILES)
+    raw = fetch_raw(UPD_LIST, gh, commit, shas[UPD_LIST], algo=algo, raw=raw).decode("utf-8", "replace")
+    out = []
+    for ln in raw.splitlines():
+        f = ln.split("#", 1)[0].strip()
+        if not f:
+            continue
+        if not re.fullmatch(r"[\\w.\\-]+(/[\\w.\\-]+)*", f) or ".." in f.split("/") or f.startswith("."):
+            raise ValueError(f"部署清单里有不安全的路径：{f}")
+        if f not in shas:
+            raise ValueError(f"部署清单里的 {f} 在仓库中不存在" + ("（SHA256SUMS 里没有它）" if algo == "sha256" else ""))
+        out.append(f)
+    for need in ("server.py", "index.html"):
+        if need not in out:
+            raise ValueError(f"部署清单缺少 {need}")
+    return out
+
+
+def unverified_list(gh, raw):
+    """拿不到任何校验值时的文件清单：照样读分支里的 update-files.txt（只从 GitHub 直接下载），路径安全检查不变；读不到再用内置列表"""
+    try:
+        txt = fetch_raw(UPD_LIST, gh, None, None, raw=raw).decode("utf-8", "replace")
+    except Exception:
+        return list(UPD_FILES)
+    out = []
+    for ln in txt.splitlines():
+        f = ln.split("#", 1)[0].strip()
+        if f and re.fullmatch(r"[\\w.\\-]+(/[\\w.\\-]+)*", f) and ".." not in f.split("/") and not f.startswith(".") and f not in out:
+            out.append(f)
+    return out if "server.py" in out and "index.html" in out else list(UPD_FILES)
+
+
+def pu_is_404(e):
+    """每条线路都是 404（不是网络不通）才算「不存在」"""
+    parts = [x for x in re.split(r"[；;]", str(e)) if x.strip()]
+    return bool(parts) and all("404" in x for x in parts)
+
+
+def pu_net_reason(what, e):
+    """把 open_url 的「线路: 错误；线路: 错误」整理成一句话，代理 / 直连分别说明"""
+    if isinstance(e, GhRateLimit):
+        return str(e)
+    t = str(e).strip()
+    return f"{what}失败（{t[:300]}）" if t else f"{what}失败"
+
+
+def panel_manifest(channel=None, errs=None):
+    """经 GitHub API 取分支最新提交和文件校验值：返回 (commit, {路径: git blob sha1})；失败返回 (None, {})，原因追加到 errs"""
+    raw = panel_raw(channel)
+    _, repo, br = raw_parts(raw)
+    if not repo:
+        if errs is not None:
+            errs.append(f"更新地址 PANEL_RAW（{raw}）不是 raw.githubusercontent.com 地址，无法向 GitHub 取校验值")
+        return None, {}
+    try:
+        c = gh_api(f"/repos/{repo}/commits/{br}")
+        t = gh_api(f"/repos/{repo}/git/trees/{c['commit']['tree']['sha']}?recursive=1", cache=True)  # 树按哈希寻址、内容不变，可以缓存
+        return c["sha"], {x["path"]: x["sha"] for x in t.get("tree", []) if x.get("type") == "blob"}
+    except Exception as e:
+        if errs is not None:
+            if pu_is_404(e):
+                errs.append(f"GitHub 上没有分支 {repo}@{br}（API 返回 404）")
+            else:
+                errs.append(pu_net_reason("GitHub API 访问", e))
+        if not isinstance(e, (GhRateLimit, IOError)):  # 限流、网络不通不是面板故障，不记入内部错误
+            log_err("获取面板校验值", e)
+        return None, {}
+
+
+def pu_get(url, timeout=20):
+    """直接从 GitHub 取（经 honk 分流，再直连；绝不走第三方加速镜像：提交号和校验清单必须来自 GitHub 本身）"""
+    with open_url(url + ("&" if "?" in url else "?") + "t=" + str(int(time.time())), "", timeout=timeout) as r:
+        return pu_read(r, 1 << 20)
+
+
+def atom_head(repo, br):
+    """不用 API 取分支最新提交：github.com/<仓库>/commits/<分支>.atom（不占 API 额度）"""
+    feed = pu_get(f"https://github.com/{repo}/commits/{br}.atom", timeout=15).decode("utf-8", "replace")
+    m = re.search(r"Grit::Commit/([0-9a-f]{40})\\b", feed) or re.search(r"/commit/([0-9a-f]{40})\\b", feed)
+    if not m:
+        raise ValueError("提交记录里没有提交号")
+    return m.group(1)
+
+
+def parse_sums(text):
+    """解析 sha256sum 格式（「哈希  路径」，路径前可带 * 或 ./）"""
+    out = {}
+    for ln in text.splitlines():
+        m = re.match(r"^([0-9a-fA-F]{64})\\s+\\*?(?:\\./)?(\\S+)\\s*$", ln)
+        if m:
+            out[m.group(2)] = m.group(1).lower()
+    return out
+
+
+def sums_manifest(channel=None, errs=None):
+    """GitHub API 限流 / 不通时的校验来源：从 commits.atom 取最新提交，再取同一提交里的 SHA256SUMS；
+    atom 也取不到时退一步取分支当前的 SHA256SUMS（文件按分支下载，发布中途被换掉会校验失败而不是装上混合版本）。
+    返回 (commit 或 "", {路径: sha256})；拿不到返回 (None, {})"""
+    raw = panel_raw(channel)
+    _, repo, br = raw_parts(raw)
+    if not repo:
+        return None, {}
+    commit = ""
+    try:
+        commit = atom_head(repo, br)
+    except Exception as e:
+        if errs is not None:
+            errs.append(f"GitHub 上没有分支 {repo}@{br}（提交记录 404）" if pu_is_404(e) else pu_net_reason("读取提交记录（commits.atom）", e))
+    try:
+        sums = parse_sums(pu_get(f"{RAW_HOST}{repo}/{commit or br}/{SUMS_FILE}").decode("utf-8", "replace"))
+    except Exception as e:
+        if errs is not None:
+            errs.append(f"分支里还没有 {SUMS_FILE}（9.2.2 之前的发布没有）" if pu_is_404(e) else pu_net_reason(f"下载 {SUMS_FILE}", e))
+        return None, {}
+    if not sums or UPD_LIST not in sums or "server.py" not in sums:
+        if errs is not None:
+            errs.append(f"{SUMS_FILE} 内容不完整")
+        return None, {}
+    return commit, sums
+
+
+def panel_source(channel, errs):
+    """决定这次更新从哪里取、怎么校验：GitHub API（blob SHA1）→ commits.atom + SHA256SUMS → 不校验（只从 GitHub 直接下载、不走加速镜像）"""
+    commit, shas = panel_manifest(channel, errs)
+    if commit:
+        return commit, shas, "git"
+    commit, sums = sums_manifest(channel, errs)
+    if sums:
+        return commit, sums, "sha256"
+    return "", {}, ""
+
+
+def git_blob_sha(data):
+    return hashlib.sha1(b"blob %d\\0" % len(data) + data).hexdigest()
+
+
+def fetch_raw(f, gh, commit=None, sha=None, algo="git", raw=None):
+    """下载面板文件。有校验值（GitHub 的 blob SHA1 或 SHA256SUMS 里的 SHA-256）时可以走加速镜像，下载后逐个比对；没有校验值时不走镜像"""
+    raw = raw or panel_raw()
+    pre, repo, br = raw_parts(raw)
+    if repo:
+        base = RAW_HOST + repo + "/" + (commit or br)
+        if pre and sha and not gh:
+            gh = pre  # PANEL_RAW 自带加速前缀：有校验值时照样用它加速
+        if pre and not sha:
+            base = raw if not commit else base  # 不校验时按用户给的地址原样下载（以前的行为）
+    else:
+        base = raw
+    url = base + "/" + f
+    if not sha:
+        gh = ""
+    tries = [(gh.rstrip("/") + "/" + url, False)] if gh else []
+    tries += [(url, True), (url, False)]  # 先经 honk 分流，再直连
+    errs = []
+    for u, use_proxy in tries:
+        try:
+            dl_check(u, via_proxy=use_proxy)  # SSRF 防护：直连时校验 DNS，走代理时由代理解析（字面内网 IP 永远拦截）
+            req = urllib.request.Request(u + ("&" if "?" in u else "?") + "t=" + str(int(time.time())), headers={"User-Agent": UA})
+            with proxy_opener(use_proxy).open(req, timeout=20) as r:
+                data = pu_read(r, PU_MAX)
+            if sha:
+                got = hashlib.sha256(data).hexdigest() if algo == "sha256" else git_blob_sha(data)
+                if got != sha.lower():
+                    src = "SHA256SUMS" if algo == "sha256" else "GitHub 上的"
+                    raise ValueError(f"文件校验失败（与 {src} 不一致，可能被加速镜像篡改或发布中途更换）")
+            return data
+        except Exception as e:
+            errs.append(f"{u.split('/')[2]}{'(代理)' if use_proxy else '(直连)'}: {str(e)[:120]}")
+    raise IOError(f"下载 {f} 失败：" + "；".join(errs))  # 每条线路的失败原因都列出，便于判断是代理还是直连的问题
+
+
+def self_rollback():
+    """把 .backup 里的文件（上次更新前的版本）全部放回去"""
+    bak = os.path.join(BASE, ".backup")
+    if not os.path.isfile(os.path.join(bak, "server.py")):
+        return False, "没有可回滚的备份"
+    if not upd_begin("panel"):
+        return False, upd_busy_msg()
+    try:
+        for root, _, names in os.walk(bak):
+            for n in names:
+                src = os.path.join(root, n)
+                shutil.copy2(src, local_file(os.path.relpath(src, bak)))
+        restart_self()
+    finally:
+        UPD_STATE["busy"] = False
+    return True, "已回滚到更新前的版本，面板正在重启"
+
+
+def _undo_replace(done, bak):
+    """面板更新替换到一半失败：已替换的文件从 .backup 放回，更新前没有的（新增的）删掉"""
+    for f in done:
+        dst, src = local_file(f), os.path.join(bak, f)
+        try:
+            if os.path.isfile(src):
+                shutil.copy2(src, dst + ".new")
+                os.replace(dst + ".new", dst)
+            else:  # 新增的文件：删掉
+                os.remove(dst)
+        except OSError as e:
+            log_err("面板更新失败后恢复 " + f, e)
+
+
+def remote_version(src):
+    m = re.search(rb'^PANEL_VERSION = "([^"]+)"', src, re.M)
+    return m.group(1).decode() if m else "?"
+
+
+def self_update(apply=False, gh="", channel="stable"):
+    """检查 / 应用 GitHub 上的新版面板：下载全部文件 → 校验 → 备份 → 替换 → 重启面板"""
+    # 只检查不替换时不占用忙标志；真正更新时与内核更新 / 切换 / 回滚互斥（内核替换到一半时重启面板会留下半截二进制）
+    if apply and not upd_begin("panel"):
+        return False, {"message": upd_busy_msg()}
+    ch = channel if channel in CHANNELS else "stable"
+    name = {"preview": "预览版", "honk": "honk 实验版"}.get(ch, "正式版")
+    raw = panel_raw(ch)
+    errs = []  # 校验来源拿不到的原因（限流 / 线路不通 / 分支不存在 / 地址不是 GitHub），出错或不校验时如实告诉用户
+    try:
+        files, changed = {}, []
+        commit, shas, algo = panel_source(ch, errs)
+        try:
+            flist = remote_file_list(gh, commit, shas, algo or "git", raw) if shas else unverified_list(gh, raw)
+            for f in flist:
+                data = fetch_raw(f, gh, commit, shas.get(f), algo or "git", raw)
+                files[f] = data
+                try:
+                    with open(local_file(f), "rb") as fh:
+                        same = fh.read() == data
+                except OSError:
+                    same = False
+                if not same:
+                    changed.append(f)
+        except Exception as e:
+            why = "；".join(errs)
+            if pu_is_404(e) and (not shas or any("没有分支" in x for x in errs)):
+                msg = f"{name}通道没有可用版本：{raw} 不存在（GitHub 返回 404）"
+            else:
+                msg = f"{name}更新失败：{str(e)[:400]}"
+            if why:
+                msg += "。校验来源：" + why
+            if ch == "preview":
+                msg += "。可稍后重试、切回正式版，或用一键安装命令（PANEL_BRANCH=<分支>-preview）直接装预览版"
+            elif ch == "honk":
+                msg += "。可稍后重试，或用 README-HONK.md 的一键安装命令重装 honk 实验版"
+            raise ValueError(msg) from e
+        verify = {"git": "github", "sha256": "sha256sums"}.get(algo, "none")
+        info = {"current": PANEL_VERSION, "remote": remote_version(files["server.py"]), "changed": changed,
+                "source": raw, "channel": ch, "verified": bool(shas), "verify": verify, "commit": (commit or "")[:10]}
+        if not shas:
+            info["warning"] = "未校验：" + ("；".join(errs) or "拿不到校验值") + "（文件只从 GitHub 直接下载，未走加速镜像）"
+        elif algo == "sha256":
+            info["note"] = "GitHub API 不可用（" + "；".join(errs) + "），已改用发布分支里的 SHA256SUMS 校验"
+        if not apply:
+            info["message"] = ("已是最新" if not changed else f"有 {len(changed)} 个文件可更新") + ("（未校验）" if not shas else "")
+            return True, info
+        if not changed:
+            info["message"] = "已是最新，无需更新"
+            return True, info
+        try:  # 校验：Python 语法、HTML 完整、shell 语法
+            compile(files["server.py"], "server.py", "exec")
+        except SyntaxError as e:
+            raise ValueError(f"新版 server.py 语法错误：{e}")
+        if b"</html>" not in files["index.html"] or b"<script>" not in files["index.html"]:
+            raise ValueError("新版 index.html 不完整")
+        tmpd = os.path.join(BASE, ".update")
+        shutil.rmtree(tmpd, ignore_errors=True)
+        for f, data in files.items():
+            os.makedirs(os.path.dirname(os.path.join(tmpd, f)), exist_ok=True)
+            with open(os.path.join(tmpd, f), "wb") as fh:
+                fh.write(data)
+            if f.endswith(".sh") or f.startswith("init.d/"):
+                code, out = sh("sh -n " + shlex.quote(os.path.join(tmpd, f)))  # f 来自远端清单：引用防注入
+                if code != 0:
+                    raise ValueError(f"新版 {f} 语法错误：{out[-200:]}")
+        bak = os.path.join(BASE, ".backup")
+        shutil.rmtree(bak, ignore_errors=True)
+        os.makedirs(bak)
+        for f in flist:
+            if os.path.isfile(local_file(f)):
+                os.makedirs(os.path.dirname(os.path.join(bak, f)), exist_ok=True)
+                shutil.copy2(local_file(f), os.path.join(bak, f))
+        # 版本备份：更新前自动打一个带版本号的 tar.gz（失败不阻断更新）
+        try:
+            from . import backup as backup_mod
+            ok, name = backup_mod.create()
+            if not ok:
+                log_err("面板在线更新", "更新前自动备份失败：%s" % name)
+        except Exception as e:
+            log_err("面板在线更新：更新前自动备份异常", e)
+        done = []
+        try:
+            for f in changed:
+                dst = local_file(f)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.copyfile(os.path.join(tmpd, f), dst + ".new")
+                os.chmod(dst + ".new", 0o755 if (f.endswith(".sh") or f.startswith("init.d/")) else 0o644)
+                os.replace(dst + ".new", dst)
+                done.append(f)
+        except Exception as e:
+            # 替换到一半失败（磁盘满、只读等）：已替换的文件放回旧版，不留下「新 server.py + 旧 index.html」这样的混合版本
+            try:
+                os.remove(local_file(f) + ".new")
+            except OSError:
+                pass
+            _undo_replace(done, bak)
+            raise ValueError(f"替换文件失败，已恢复原文件：{e}")
+        shutil.rmtree(tmpd, ignore_errors=True)
+        start_update_guard(flist)
+        restart_self()
+        info["message"] = (f"已更新 {len(changed)} 个文件（{'、'.join(changed)}）"
+                           + ({"git": "，已通过 GitHub 校验", "sha256": "，已通过 SHA256SUMS 校验"}.get(algo, "，「未校验」：" + "；".join(errs)))
+                           + "，面板正在重启；新版启动失败会在 90 秒内自动回滚")
+        return True, info
+    except Exception as e:
+        return False, {"message": str(e)}
+    finally:
+        if apply:
+            UPD_STATE["busy"] = False
+
+'''
+_SRC['shunt.backup'] = '''# SPDX-License-Identifier: GPL-3.0-or-later
+"""版本备份/恢复：把面板文件打包成带版本号的 tar.gz，支持一键回滚。"""
+import json
+import os
+import re
+import shutil
+import tempfile
+import time
+
+from .base import BASE, DATA_FILE, PANEL_VERSION
+
+# 备份目录：跟 data.json 同级
+BACKUP_DIR = os.path.join(os.path.dirname(os.path.abspath(DATA_FILE)), "backups")
+# 保留最近多少个备份
+KEEP_N = 10
+
+# 打包进备份的文件（相对于 BASE / DATA_FILE 所在目录）
+_FILES = [
+    ("base", "server.py"),
+    ("base", "index.html"),
+    ("base", "CHANGELOG.md"),
+]
+
+
+def _ensure_dir():
+    os.makedirs(BACKUP_DIR, mode=0o700, exist_ok=True)
+
+
+def _fix_perms():
+    """备份里有 data.json（订阅 URL、节点密码、TG token）：旧版按默认 umask 建成 644 的收紧为 600"""
+    try:
+        os.chmod(BACKUP_DIR, 0o700)
+        for fn in os.listdir(BACKUP_DIR):
+            fp = os.path.join(BACKUP_DIR, fn)
+            if fn.endswith(".tar.gz") and os.path.isfile(fp) and os.stat(fp).st_mode & 0o077:
+                os.chmod(fp, 0o600)
+    except OSError:
+        pass
+
+
+def _backup_name(version, ts=None):
+    ts = ts or time.strftime("%Y%m%d-%H%M%S")
+    # 版本号里的非法字符替换掉，保证文件名安全
+    safe_ver = re.sub(r"[^0-9A-Za-z.\\-]", "_", version or "unknown")
+    return "shunt-backup-v%s-%s.tar.gz" % (safe_ver, ts)
+
+
+def _parse_name(name):
+    """从文件名解析出 version。返回 version 或 None。"""
+    m = re.match(r"^shunt-backup-v(.+?)-(\\d{8}-\\d{6})(-\\d+)?\\.tar\\.gz$", name)
+    return m.group(1) if m else None
+
+
+def create(version=None, auto=False, keep=None):
+    """创建备份。返回 (ok, name_or_message)。
+
+    version: 打上的版本号，默认当前 PANEL_VERSION。
+    auto: 是否自动备份（更新前调用），失败不抛异常。
+    keep: 清理旧备份时必须保留的文件名（恢复时保住正要恢复的那个）。
+    """
+    version = version or PANEL_VERSION
+    try:
+        _ensure_dir()
+        name = _backup_name(version)
+        path = os.path.join(BACKUP_DIR, name)
+        # 同名极小概率冲突（同一秒两次），加后缀
+        i = 1
+        while os.path.exists(path):
+            name = _backup_name(version)[:-7] + "-%d.tar.gz" % i
+            path = os.path.join(BACKUP_DIR, name)
+            i += 1
+        # 一开始就以 600 创建（不经过默认 umask 的 644 窗口）；O_EXCL 防止同名覆盖
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            import tarfile  # 按需导入：只有备份 / 恢复用到
+            with os.fdopen(fd, "wb") as fo, tarfile.open(fileobj=fo, mode="w:gz") as tf:
+                for kind, rel in _FILES:
+                    src = os.path.join(BASE, rel) if kind == "base" else rel
+                    if os.path.isfile(src):
+                        tf.add(src, arcname=rel)
+                if os.path.isfile(DATA_FILE):
+                    tf.add(DATA_FILE, arcname="data.json")
+        except BaseException:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+            raise
+        cleanup(protect=keep)
+        return True, name
+    except Exception as e:
+        # 自动备份失败不阻断调用方
+        return False, str(e)
+
+
+def list():
+    """返回备份列表 [{name, version, size, mtime}]，按时间倒序。"""
+    _ensure_dir()
+    _fix_perms()
+    out = []
+    try:
+        for fn in os.listdir(BACKUP_DIR):
+            if not fn.endswith(".tar.gz"):
+                continue
+            ver = _parse_name(fn)
+            if not ver:
+                continue
+            fp = os.path.join(BACKUP_DIR, fn)
+            try:
+                st = os.stat(fp)
+            except OSError:
+                continue
+            out.append({"name": fn, "version": ver, "size": st.st_size,
+                        "mtime": int(st.st_mtime)})
+    except OSError:
+        pass
+    out.sort(key=lambda x: x["mtime"], reverse=True)
+    return out
+
+
+def delete(name):
+    """删除指定备份。返回 (ok, message)。"""
+    if not name or "/" in name or "\\\\" in name or ".." in name:
+        return False, "非法文件名"
+    if not _parse_name(name):
+        return False, "不是有效的备份文件"
+    fp = os.path.join(BACKUP_DIR, name)
+    if not os.path.isfile(fp):
+        return False, "备份不存在"
+    try:
+        os.unlink(fp)
+        return True, "已删除"
+    except OSError as e:
+        return False, str(e)
+
+
+def cleanup(keep=KEEP_N, protect=None):
+    """只保留最近 keep 个，删除最旧的（protect 指定的文件不删）。"""
+    allb = list()
+    items = [it for it in allb if it["name"] != protect]
+    for it in items[keep - (len(allb) - len(items)):]:
+        try:
+            os.unlink(os.path.join(BACKUP_DIR, it["name"]))
+        except OSError:
+            pass
+
+
+def restore(name, check_data=None, apply_data=None):
+    """恢复指定备份。返回 (ok, message)。
+
+    流程：解压到临时目录 → check_data 校验备份里的 data.json（不通过则什么都不改）→ 自动备份当前版本（防呆）
+    → 覆盖 server.py/index.html，data.json 交给 apply_data 写入（没给时原样覆盖）。恢复 server.py 后需重启面板进程才生效。
+    check_data(dict) 返回要写入的 dict，数据无效时抛 ValueError（提示直接给用户看）。
+    """
+    if not name or "/" in name or "\\\\" in name or ".." in name:
+        return False, "非法文件名"
+    if not _parse_name(name):
+        return False, "不是有效的备份文件"
+    fp = os.path.join(BACKUP_DIR, name)
+    if not os.path.isfile(fp):
+        return False, "备份不存在"
+    try:
+        import tarfile
+        with tarfile.open(fp, "r:gz") as tf:
+            members = tf.getmembers()
+            # 安全检查：不允许绝对路径、..、symlink/hardlink
+            for m in members:
+                if m.name.startswith("/") or ".." in m.name:
+                    return False, "备份文件内容非法"
+                if m.issym() or m.islnk():
+                    return False, "备份文件含非法链接"
+            # 解压到唯一临时目录再搬，避免半截覆盖和并发冲突
+            tmpd = tempfile.mkdtemp(prefix="restore_", dir=BACKUP_DIR)
+            try:
+                try:
+                    tf.extractall(tmpd, filter="data")
+                except TypeError:  # Python 3.12 / 3.11.4 之前没有 filter 参数；成员上面已逐个检查过
+                    tf.extractall(tmpd)
+                src_data = os.path.join(tmpd, "data.json")
+                new_data = None
+                if os.path.isfile(src_data) and check_data is not None:
+                    # 与「恢复设置」相同的校验：形状不对 / 生成不了配置的数据不写进 data.json，当前数据保持不变
+                    try:
+                        with open(src_data, encoding="utf-8") as f:
+                            raw = json.load(f)
+                        new_data = check_data(raw)
+                    except ValueError as e:
+                        return False, "备份里的设置无效，未恢复（当前设置未改动）：%s" % e
+                # 防呆：先备份当前。已有 10 个备份时新备份会挤掉最旧的一个——恰好是要恢复的这个时以前会把它删掉
+                ok, cur = create(keep=name)
+                if not ok:
+                    return False, "备份当前版本失败，中止恢复：%s" % cur
+                # 搬文件
+                for rel in ("server.py", "index.html", "CHANGELOG.md"):
+                    src = os.path.join(tmpd, rel)
+                    if os.path.isfile(src):
+                        dst = os.path.join(BASE, rel)
+                        shutil.copyfile(src, dst + ".new")
+                        os.chmod(dst + ".new", 0o644)
+                        os.replace(dst + ".new", dst)
+                if new_data is not None and apply_data is not None:
+                    apply_data(new_data)
+                elif os.path.isfile(src_data):
+                    shutil.copyfile(src_data, DATA_FILE + ".new")
+                    os.chmod(DATA_FILE + ".new", 0o600)
+                    os.replace(DATA_FILE + ".new", DATA_FILE)
+            finally:
+                shutil.rmtree(tmpd, ignore_errors=True)
+        return True, "已恢复到 %s（已自动备份当前版本 %s）。" % (name, cur)
+    except Exception as e:
+        return False, "恢复失败：%s" % e
+'''
+_SRC['shunt.health'] = '''"""节点健康检查：定时测速，连续失败的节点标红/自动隐藏。"""
+import json
+import threading
+import time
+from urllib.parse import quote
+
+from .base import BUILTIN_POLICIES, G_MANUAL, HC
+from .corehttp import core, core_json
+from .data import load, update
+from .nodeprobe import fill_absent, manual_nodes
+
+HEALTH_STATE = {"running": False, "last_run": 0, "total": 0, "checked": 0}
+
+DEFAULT_CFG = {"enabled": False, "time": "03:00", "warn_days": 3, "hide_days": 7}
+
+
+def health_cfg(d=None):
+    """读取健康检查配置（data.json 的 health_cfg 字段）"""
+    d = d or load()
+    cfg = dict(DEFAULT_CFG)
+    cfg.update(d.get("health_cfg") or {})
+    return cfg
+
+
+def save_health_cfg(cfg):
+    """与其他写入共用 data.update()（全局锁内读-改-写、原子落盘），不会和同时保存的设置互相覆盖"""
+    update(lambda d: d.update(health_cfg=dict(cfg)))
+
+
+def _today():
+    return time.strftime("%Y-%m-%d")
+
+
+def record_one(rec, ok, latency=0):
+    """更新单个节点的健康记录。成功：清零并取消隐藏；失败：按天去重计数。"""
+    today = _today()
+    if ok:
+        rec["fail_days"] = 0
+        rec["fail_dates"] = []
+        rec["hidden"] = False
+        rec["last_ok"] = int(time.time())
+        if latency:
+            rec["latency"] = latency
+    else:
+        dates = rec.get("fail_dates") or []
+        if today not in dates:
+            dates.append(today)
+            # 只保留最近 30 天的记录
+            dates = sorted(dates)[-30:]
+        rec["fail_dates"] = dates
+        rec["fail_days"] = len(dates)
+        rec["last_fail"] = int(time.time())
+    return rec
+
+
+def node_level(rec, cfg=None):
+    """节点健康等级：ok / warn / bad / hidden"""
+    cfg = cfg or DEFAULT_CFG
+    if rec.get("hidden"):
+        return "hidden"
+    fail_days = rec.get("fail_days", 0)
+    if fail_days >= cfg.get("hide_days", 7):
+        return "hidden"
+    if fail_days >= cfg.get("warn_days", 3):
+        return "bad"
+    if fail_days > 0:
+        return "warn"
+    return "ok"
+
+
+def apply_results(results, d=None, universe=None):
+    """合并一次全量测速结果：{node_name: latency_ms(0=失败)}。
+    universe：当前全部节点名；给出时只删除不在其中的节点记录（失败节点保留并计数），
+    不给时按 results 的键清理（兼容旧调用）。
+    d 给出时只在这份数据上合并（不落盘）；否则在 data.update() 的锁内读-改-写 data.json"""
+    out = {}
+
+    def merge(dd):
+        cfg = health_cfg(dd)
+        health = dd.get("health") or {}
+        for name, latency in results.items():
+            rec = health.get(name) or {"fail_days": 0, "fail_dates": [], "hidden": False}
+            record_one(rec, latency > 0, latency)
+            # 自动隐藏达到阈值的节点
+            if rec["fail_days"] >= cfg.get("hide_days", 7):
+                rec["hidden"] = True
+            health[name] = rec
+        # 清理已删除节点的记录
+        all_nodes = set(results.keys()) if universe is None else set(universe) | set(results.keys())
+        for name in list(health.keys()):
+            if name not in all_nodes:
+                del health[name]
+        dd["health"] = health
+        out["health"] = health
+
+    if d is not None:
+        merge(d)
+    else:
+        update(merge)
+    return out["health"]
+
+
+def merge_delay(members, code, data):
+    """把 /group/…/delay 的应答整理成 {节点: 延迟(0=失败或缺席)}。
+    clash API 只返回测速成功的节点，失败的直接缺席；全部失败时可能返回 504 或空对象。
+    全集取自组的 all 成员；缺席可能只是没轮到测，调用方要用 nodeprobe.fill_absent 补测"""
+    ok = data if code == 200 and isinstance(data, dict) else {}
+    nodes = [n for n in (members or list(ok)) if isinstance(n, str) and n not in BUILTIN_POLICIES]
+    results = {}
+    for n in nodes:
+        v = ok.get(n)
+        results[n] = v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0
+    return results
+
+
+def unhide(name):
+    """手动取消隐藏节点，清零计数重新评估"""
+    found = []
+
+    def fn(d):
+        health = d.get("health") or {}
+        rec = health.get(name)
+        if rec:
+            rec["hidden"] = False
+            rec["fail_days"] = 0
+            rec["fail_dates"] = []
+            d["health"] = health
+            found.append(True)
+    if name not in (load().get("health") or {}):
+        return False
+    update(fn)
+    return bool(found)
+
+
+def get_records(d=None):
+    """返回所有节点的健康记录"""
+    d = d or load()
+    return d.get("health") or {}
+
+
+HEALTH_PROBE_BUDGET = 240  # 逐个补测的时间上限（每天一次的后台检查，比告警复核宽松；需小于 base.MASS_MAX_AGE）
+
+
+def run_check():
+    """执行一次全量健康检查：经核心 delay 接口批量测速"""
+    HEALTH_STATE["running"] = True
+    HEALTH_STATE["checked"] = 0
+    try:
+        # 用「🖐️ 手动选择」组测速（含全部节点），不影响 url-test 组的固定选择
+        pg = core_json("/proxies/" + quote(G_MANUAL))
+        if not pg:
+            return False, "手动选择组不存在"
+        members = manual_nodes(pg)
+        code, raw = core("GET", f"/group/{quote(G_MANUAL)}/delay?url={quote(HC)}&timeout=5000", timeout=180)
+        if code not in (200, 504):  # 504：全部节点超时，按全部失败记录
+            return False, f"测速接口返回 {code}"
+        data = {}
+        if code == 200:
+            try:
+                data = json.loads(raw)
+            except Exception:
+                return False, "测速结果解析失败"
+        results = merge_delay(members, code, data)
+        if not results:
+            return False, "手动选择组里没有节点"
+        universe = list(results)
+        HEALTH_STATE["total"] = len(results)
+        undecided = 0
+        if code == 200:
+            # 整组测速没轮到测的节点不在结果里：缺席不等于失败，逐个补测；
+            # 补测也没有结论的节点（核心重载中、预算内没测完）本轮不记录，免得把可用节点记一天失败
+            fails = sum(1 for v in results.values() if not v)
+            HEALTH_STATE["checked"] = len(results) - fails
+            base_n = HEALTH_STATE["checked"]
+            results = fill_absent(results, HEALTH_PROBE_BUDGET, progress=lambda k: HEALTH_STATE.update(checked=base_n + k))
+            undecided = len(universe) - len(results)
+            if not results:
+                return False, "核心没有返回测速结果，本次未记录"
+        HEALTH_STATE["checked"] = len(universe)
+        apply_results(results, universe=universe)
+        HEALTH_STATE["last_run"] = int(time.time())
+        ok_count = sum(1 for v in results.values() if v > 0)
+        if undecided:
+            return True, f"检查完成：{ok_count}/{len(universe)} 个节点正常，{undecided} 个未测出结果（本次不记录）"
+        return True, f"检查完成：{ok_count}/{len(results)} 个节点正常"
+    finally:
+        HEALTH_STATE["running"] = False
+
+
+_BG_LOCK = threading.Lock()
+
+
+def run_check_bg():
+    """后台线程执行检查，API 立即返回。
+    「查看 running → 起线程 → 线程里才置 running」之间有空档：连点两下会同时跑两次全量测速（路由器上并发翻倍、
+    health 记录被两次合并）。现在在锁内先置位"""
+    with _BG_LOCK:
+        if HEALTH_STATE["running"]:
+            return False
+        HEALTH_STATE["running"] = True
+
+    def job():
+        try:
+            run_check()
+        except Exception as e:
+            from .errlog import log_err
+            log_err("节点健康检查", e, tb=True)
+        finally:
+            HEALTH_STATE["running"] = False
+    try:
+        threading.Thread(target=job, daemon=True).start()
+    except Exception:
+        HEALTH_STATE["running"] = False
+        raise
+    return True
+'''
+_SRC['shunt.core_update'] = '''"""honk-core 更新 + GitHub 下载工具（面板更新 / honk 下载共用）。
+
+honk 专用版：只保留 honk-core 的下载更新（honk.honk_install）与 GitHub API 工具，
+其他核心的下载 / 切换 / 回滚逻辑已删除。
+"""
+import hashlib, json, os, re, shutil, shlex, threading, time, urllib.request, urllib.error
+from collections import deque
+from urllib.parse import quote, unquote
+
+from .errlog import log_err
+from .base import CORE_UPD, CORE_LOG, UA, dl_check, upd_begin, upd_busy_msg
+from .data import load
+from .sysopt import proxy_opener, sh, svc_restart
+from .notify import WD, core_alive, notify
+
+MANUAL_NOTE = "核心已手动停止，没有替你启动；下次启动核心时使用新程序"
+
+
+def open_url(url, gh, timeout=20, headers=None):
+    """GitHub 下载：先走加速地址，再直连（本机流量由 honk eBPF 按规则分流）。headers 只加在 GitHub 自己的地址上（Token 绝不发给加速镜像）"""
+    tries = [(gh.rstrip("/") + "/" + url, False)] if gh else []
+    tries += [(url, True), (url, False)]
+    errs = []
+    for u, use_proxy in tries:
+        eff_proxy = False
+        try:
+            eff_proxy = use_proxy and core_alive()
+            dl_check(u, via_proxy=eff_proxy)  # SSRF 防护：直连时校验 DNS，走代理时由代理解析（字面内网 IP 永远拦截）
+            hd = {"User-Agent": UA}
+            if headers and u == url:
+                hd.update(headers)
+            req = urllib.request.Request(u, headers=hd)
+            return proxy_opener(eff_proxy).open(req, timeout=timeout)
+        except Exception as e:
+            route = "(代理)" if eff_proxy else ("(核心未运行，直连)" if use_proxy else "(直连)")  # 每条线路标清楚，便于判断是代理还是直连不通
+            errs.append(f"{u.split('/')[2]}{route}: {gh_err_text(e)[:160]}")
+    raise IOError("；".join(errs))  # 每种方式的错误都保留：只看最后一次直连的错误容易误判原因
+
+
+def gh_err_text(e):
+    """HTTP 错误的文字：GitHub API 限流时 403 的原因短语不一定写 rate limit（HTTP/2 没有原因短语、新版返回 429），
+    按 x-ratelimit-remaining: 0 / 429 认出来，并带上恢复时间（x-ratelimit-reset），gh_get 据此算准限流时长"""
+    if isinstance(e, urllib.error.HTTPError) and e.code in (403, 429):
+        h = e.headers or {}
+        if e.code == 429 or str(h.get("x-ratelimit-remaining", "")).strip() == "0":
+            reset = str(h.get("x-ratelimit-reset", "")).strip()
+            return f"HTTP Error {e.code}: rate limit exceeded" + (f" (reset={reset})" if reset.isdigit() else "")
+    return str(e)
+
+
+class GhRateLimit(IOError):
+    """GitHub API 限流：未登录每个出口 IP 每小时 60 次，家宽 CGNAT / 机场共享出口很容易被别人用完。
+    这不是面板故障，校验值拿不到时更新照样进行（只是不走加速镜像），所以不记入「面板内部错误」"""
+
+
+GH_RL = {"until": 0}
+GH_RL_WAIT = 900  # 限流后 15 分钟内不再请求 GitHub API（再请求只会继续 403）
+GH_CACHE = {}  # url -> (时间, 结果)：版本列表 5 分钟内重复查询直接用上次的结果
+GH_CACHE_TTL = 300
+GH_CACHE_MAX = 64
+_GH_LOCK = threading.Lock()
+GH_TOKEN_HINT = "；可在「设置 → 备份与更新 → 面板更新」填 GitHub Token（每小时 5000 次）"
+
+
+def gh_token():
+    """可选的 GitHub Token（设置里填写，或环境变量 SHUNT_GH_TOKEN）：只发给 api.github.com，额度从每 IP 60 次 / 小时变成 5000 次"""
+    t = os.environ.get("SHUNT_GH_TOKEN", "")
+    if not t:
+        try:
+            t = load().get("gh_token") or ""
+        except Exception:
+            t = ""
+    return t.strip() if isinstance(t, str) else ""
+
+
+def _rl_msg(mins, tok):
+    return f"GitHub API 暂时限流（{'Token 额度已用完' if tok else '未登录每个 IP 每小时 60 次'}），约 {mins} 分钟后恢复" + ("" if tok else GH_TOKEN_HINT)
+
+
+def _cache_get(key, ttl=GH_CACHE_TTL):
+    with _GH_LOCK:
+        hit = GH_CACHE.get(key)
+    return hit[1] if hit and time.time() - hit[0] < ttl else None
+
+
+def _cache_put(key, val):
+    with _GH_LOCK:
+        if len(GH_CACHE) >= GH_CACHE_MAX:
+            for k in sorted(GH_CACHE, key=lambda k: GH_CACHE[k][0])[:GH_CACHE_MAX // 2]:
+                GH_CACHE.pop(k, None)
+        GH_CACHE[key] = (time.time(), val)
+
+
+def gh_get(url, timeout=15, cache=True, opener=None):
+    """GET 一个 GitHub API 地址（完整 URL）并解析 JSON：可选缓存 5 分钟、限流后 15 分钟内不再请求、有 Token 时带上。
+    opener 默认 open_url（测试 / 调用方可以换成自己模块里的 open_url）"""
+    if cache:
+        hit = _cache_get(url)
+        if hit is not None:
+            return hit
+    tok = gh_token()
+    if time.time() < GH_RL["until"]:
+        raise GhRateLimit(_rl_msg(max(1, int(GH_RL["until"] - time.time()) // 60 + 1), tok))
+    kw = {"headers": {"Authorization": "Bearer " + tok, "Accept": "application/vnd.github+json"}} if tok else {}
+    try:
+        with (opener or open_url)(url, "", timeout=timeout, **kw) as r:
+            j = json.loads(r.read(8 << 20))
+    except IOError as e:
+        low = str(e).lower()
+        if "rate limit" in low or "http error 429" in low:
+            wait = GH_RL_WAIT
+            resets = [int(x) for x in re.findall(r"reset=(\\d+)", low)]
+            if resets:  # GitHub 给了恢复时间：按它算（至少 1 分钟、最多 1 小时），提示的分钟数也准
+                wait = min(3600, max(60, min(resets) - int(time.time())))
+            GH_RL["until"] = time.time() + wait
+            raise GhRateLimit(_rl_msg(max(1, (wait + 59) // 60), tok)) from e
+        if tok and "http error 401" in low:
+            raise IOError("GitHub Token 无效或已过期（HTTP 401），请在「面板更新」里重新填写或清空") from e
+        raise
+    if cache:
+        _cache_put(url, j)
+    return j
+
+
+def gh_api(path, timeout=15, cache=False):
+    """访问 GitHub API（绝不走第三方加速镜像：校验值必须来自 GitHub 本身）"""
+    return gh_get("https://api.github.com" + path, timeout=timeout, cache=cache)
+
+
+PRE_TAG = re.compile(r"-(alpha|beta|rc|pre)", re.I)
+
+
+def gh_atom_tags(repo_url, timeout=15, opener=None):
+    """不走 API 的版本列表：github.com/<仓库>/releases.atom（新 → 旧的版本标签，不受 API 每小时 60 次的限制）。
+    订阅源里看不出哪个是预发布，调用方按标签名里的 -alpha / -beta / -rc 判断"""
+    url = repo_url.rstrip("/") + ".atom"
+    hit = _cache_get(url)
+    if hit is not None:
+        return hit
+    with (opener or open_url)(url, "", timeout=timeout) as r:
+        txt = r.read(4 << 20).decode("utf-8", "ignore")
+    tags = []
+    for m in re.finditer(r"/releases/tag/([^\\"'<>\\s]+)", txt):
+        t = unquote(m.group(1))
+        if t not in tags:
+            tags.append(t)
+    if not tags:
+        raise IOError("GitHub 发布页里没有版本信息")
+    _cache_put(url, tags)
+    return tags
+
+
+def pick_tag(tags, want):
+    """want：stable 只要正式版、alpha 只要预发布、any 取最新一个；没有符合的返回空串"""
+    for t in tags:
+        pre = bool(PRE_TAG.search(t))
+        if want == "any" or pre == (want == "alpha"):
+            return t
+    return ""
+
+
+def _cached_digest(repo, tag, name):
+    """查版本列表时 API 已经带回了每个文件的 digest：直接从缓存里找，省一次 API 请求"""
+    pre = f"https://api.github.com/repos/{repo}/releases"
+    with _GH_LOCK:
+        vals = [v for k, (_, v) in GH_CACHE.items() if k.startswith(pre)]
+    for v in vals:
+        for rel in (v if isinstance(v, list) else [v]):
+            if isinstance(rel, dict) and rel.get("tag_name") == tag:
+                for a in rel.get("assets") or []:
+                    if isinstance(a, dict) and a.get("name") == name and str(a.get("digest") or "").startswith("sha256:"):
+                        return a["digest"][7:]
+    return ""
+
+
+def release_digest(repo_url, tag, name):
+    """GitHub Release 资产的 SHA256（GitHub 自动计算，API 的 digest 字段）；拿不到返回空串"""
+    m = re.match(r"https://github\\.com/([^/]+/[^/]+)/releases", repo_url)
+    if not m:
+        return ""
+    hit = _cached_digest(m.group(1), tag, name)
+    if hit:
+        return hit
+    try:
+        j = gh_api(f"/repos/{m.group(1)}/releases/tags/{quote(tag)}", cache=True)
+        for a in j.get("assets") or []:
+            if a.get("name") == name and str(a.get("digest") or "").startswith("sha256:"):
+                return a["digest"][7:]
+    except Exception as e:
+        if not isinstance(e, GhRateLimit):
+            log_err("获取内核校验值", e)
+    return ""
+
+
+class HashReader:
+    """边读边算 SHA256 的包装（流式解压时用）"""
+    def __init__(self, r, prog=None, total=0):
+        self.r, self.h, self.n, self.prog, self.total = r, hashlib.sha256(), 0, prog, total
+
+    def read(self, k=-1):
+        b = self.r.read(k)
+        self.h.update(b)
+        self.n += len(b)
+        if self.total and self.prog:
+            self.prog(min(1.0, self.n / self.total))
+        return b
+
+
+
+def _cu(stage, pct=None, msg=None):
+    CORE_UPD["stage"] = stage
+    if pct is not None:
+        CORE_UPD["pct"] = pct
+    CORE_UPD["log"].appendleft(f"{time.strftime('%H:%M:%S')} {msg or stage}")
+
+
+
+CORE_FAIL_LOG = os.path.join(os.path.dirname(CORE_LOG), "shunt-core-fail.log")
+
+
+def core_fail_log(n=3):
+    """新核心启动失败、准备回滚时调用：必须在回滚重启之前取日志（init.d 的 start_pre 会清空核心日志，以前回滚后再读只剩旧核心的启动日志）。
+    把核心日志末尾 60 行另存到 shunt-core-fail.log，报错行记入面板日志 / 诊断，返回最后 n 行报错（去掉颜色码）供提示用"""
+    raw = sh(f"tail -n 60 {shlex.quote(CORE_LOG)}")[1]
+    raw = re.sub(r"\\x1b\\[[0-9;]*m", "", raw)
+    try:
+        with open(CORE_FAIL_LOG, "w") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S") + " 核心启动失败时的日志\\n" + raw)
+    except OSError:
+        pass
+    errs = [l.strip() for l in raw.splitlines() if re.search(r"FATAL|ERROR|panic|level=(?:error|fatal)", l)]
+    msg = "\\n".join(errs[-n:])[-400:]
+    log_err("核心启动失败", msg or raw.strip()[-300:] or "核心日志为空（进程可能没能启动）")
+    return msg
+
+
+def copy_replace(src, dst):
+    """复制到临时文件再改名替换：dst 可能是正在运行（卡住 / 反复重启）的程序，直接覆盖写会因 ETXTBSY（Text file busy）失败，
+    回滚恰恰在新程序起不来时发生，以前这一步失败会让回滚落空"""
+    tmp = dst + ".rb"
+    shutil.copy2(src, tmp)
+    os.replace(tmp, dst)
+
+
+
+def honk_update_job(gh, force=False):
+    """honk-core 更新：下载 musl 静态版 → 校验当前配置 → 重启；失败恢复 .bak"""
+    from .honk import HONK_BIN, HONK_CONF, check_honk_config, honk_install, honk_version
+    try:
+        cur = honk_version()
+        _cu("获取版本", 3, "正在获取 honk-core 最新版本号")
+        nv, changed = honk_install(gh, force)
+        if not changed:
+            CORE_UPD.update(ok=True, message=f"已是最新版本 {nv}，无需更新")
+            return
+        _cu("校验", 70, f"用 honk-core {nv} 检查当前配置")
+        ok, err = check_honk_config(HONK_CONF)
+        if not ok:
+            if os.path.isfile(HONK_BIN + ".bak"):
+                copy_replace(HONK_BIN + ".bak", HONK_BIN)
+                raise ValueError("新版 honk-core 不兼容当前配置，已恢复原版本：" + err)
+            raise ValueError("新版 honk-core 不兼容当前配置（无旧版备份可恢复）：" + err)
+        if WD["manual_stop"]:
+            CORE_UPD.update(ok=True, message=f"honk-core 已从 {cur or '未安装'} 更新到 {nv}（{MANUAL_NOTE}）")
+            return
+        _cu("重启核心", 85, "正在重启核心")
+        svc_restart(timeout=90)
+        for _ in range(30):
+            time.sleep(1)
+            if core_alive():
+                break
+        else:
+            log = core_fail_log()
+            if os.path.isfile(HONK_BIN + ".bak"):
+                copy_replace(HONK_BIN + ".bak", HONK_BIN)
+                svc_restart(timeout=90)
+                raise ValueError(f"新版 honk-core {nv} 30 秒内未响应，已恢复原版本。" + ("报错：" + log if log else ""))
+            raise ValueError(f"新版 honk-core {nv} 30 秒内未响应（无旧版备份可恢复）。" + ("报错：" + log if log else ""))
+        CORE_UPD.update(ok=True, message=f"honk-core 已从 {cur or '未安装'} 更新到 {nv}")
+        notify(f"⬆️ honk-core 内核已更新：{cur or '未安装'} → {nv}")
+    except Exception as e:
+        CORE_UPD.update(ok=False, message=str(e))
+    finally:
+        CORE_UPD["pct"] = 100
+        _cu("完成" if CORE_UPD["ok"] else "失败", 100, CORE_UPD["message"])
+        CORE_UPD["busy"] = False
+
+
+def core_job_start(fn, *args):
+    if not upd_begin("core"):  # 锁内检查并置忙：与面板更新、其他内核任务互斥
+        return False, upd_busy_msg()
+    CORE_UPD.update(stage="开始", pct=0, ok=None, message="", t=int(time.time()))
+    CORE_UPD["log"].clear()
+    threading.Thread(target=fn, args=args, daemon=True).start()
+    return True, "已开始"
+
+
+def core_upd_status():
+    return {k: (list(v) if isinstance(v, deque) else v) for k, v in CORE_UPD.items()}
+
+'''
 _SRC['shunt.notify'] = '''"""Telegram 通知"""
 import json, os, signal, socket, threading, time, urllib.request, urllib.error
 from collections import deque
 from urllib.parse import quote
 
-from .base import CORE_UPD, G_MANUAL, HC, MIHOMO_LOG, NOTIFY_FILE, PANEL_DIR, TPROXY_SH, WD_HOLD, mass_testing
+from .base import CORE_UPD, G_MANUAL, HC, CORE_LOG, NOTIFY_FILE, PANEL_DIR, SVC, WD_HOLD, mass_testing
 from .data import load, read_json, write_json
 from .corehttp import core, core_json
 from .nodeprobe import confirm_all_down, manual_nodes
-from .sb_common import CORE_PID, CORES, active_core
+from .core_common import CORE_PID
 from .sysopt import SVC_OP, proxy_opener, sh, svc_restart
 def tg_send(text, d=None):
     d = d or load()
@@ -12353,8 +7724,7 @@ def core_alive(timeout=5):
 
 def core_alive_confirmed(retries=2, gap=3):
     """看门狗用：一次 /version 超时不算无响应，再隔几秒复查，连续都失败才判定故障。
-    小路由上 sing-box 加载大规则集、重载配置或 GC 时会短暂卡几秒；以前一次超时就重启，
-    重启若被强制结束（kill），sing-box 的 Fake-IP 映射全部丢失，客户端随后大量「missing fakeip record」"""
+    小路由上 honk 加载大 GEO 数据、重载配置时控制接口会短暂卡几秒；一次超时就重启会误杀"""
     if core_alive():
         return True
     for _ in range(retries):
@@ -12405,7 +7775,7 @@ def core_hang_dump(why):
         return False
     def tail(n):
         try:
-            with open(MIHOMO_LOG, "rb") as f:
+            with open(CORE_LOG, "rb") as f:
                 f.seek(0, 2)
                 end = f.tell()
                 f.seek(max(0, end - n))
@@ -12428,7 +7798,7 @@ def core_hang_dump(why):
     dump = b""
     if end > off:
         try:
-            with open(MIHOMO_LOG, "rb") as f:
+            with open(CORE_LOG, "rb") as f:
                 f.seek(off)
                 dump = f.read(448 * 1024)
         except OSError:
@@ -12447,15 +7817,14 @@ def core_hang_dump(why):
 def core_last_error():
     """核心日志末尾 16KB 里最后一条 FATAL / ERROR / panic，写进看门狗事件，便于事后查原因"""
     try:
-        with open(MIHOMO_LOG, "rb") as f:
+        with open(CORE_LOG, "rb") as f:
             f.seek(0, 2)
             f.seek(max(0, f.tell() - 16 * 1024))
             lines = f.read().decode("utf-8", "ignore").splitlines()
     except OSError:
         return ""
     for line in reversed(lines):
-        if ("FATAL" in line or " ERROR " in line or "panic:" in line or "level=error" in line or "level=fatal" in line) \\
-                and "missing fakeip record" not in line:
+        if "FATAL" in line or " ERROR " in line or "panic:" in line or "level=error" in line or "level=fatal" in line:
             return line.strip()[-160:]
     return ""
 
@@ -12469,17 +7838,12 @@ def watchdog_tick():
     WD["last_check"] = int(time.time())
     if not d.get("watchdog", True):
         WD["status"] = "off"
-        # 以前：看门狗撤规则直连（tp_off）期间关掉看门狗，tp_off 再也没人清，局域网一直直连、之后保存设置也不再重载透明代理规则。
-        # 现在核心在跑时补开规则并清标志（核心没响应时保持直连，不把流量导向卡死的核心）
         if WD["tp_off"] and not WD["manual_stop"] and core_alive():
             WD["tp_off"] = False
-            if d.get("proxy_mode") != "off":
-                sh(TPROXY_SH + " apply")
         return
     if mass_testing():  # 全节点测速进行中：核心高负载，/version 可能超时，暂停故障判定
         return
-    redirecting = d["proxy_mode"] != "off"  # TProxy 或 TUN（TUN 模式下 tproxy.sh 仍负责 DNS 重定向）
-    cname = CORES.get(active_core(d), "mihomo")
+    cname = "honk"
     if core_alive_confirmed():
         # 核心在跑（开机自启、SSH 手动 start）：「手动停止」已过时，恢复看门狗。
         # 只在没人控制服务时清（拿不到锁说明正在停止 / 启动，不能清）
@@ -12490,16 +7854,11 @@ def watchdog_tick():
             finally:
                 SVC_OP.release()
         if WD["status"] in ("restarting", "direct"):
-            msg = f"{cname} 核心已恢复"
-            if WD["tp_off"] and redirecting:
-                code, out = sh(TPROXY_SH + " apply")
-                msg += "，透明代理已重新开启" if code == 0 else "，但重新开启透明代理失败：" + out[-120:]
+            msg = f"{cname} 核心已恢复，eBPF 分流重新生效"
             WD["tp_off"] = False
             wd_event(msg, kind="recover")
-        elif WD["tp_off"]:  # 撤规则直连期间核心被手动停止、又由用户启动（status 已不是 direct）：补开规则并清标志，
-            WD["tp_off"] = False  # 否则 tp_off 一直留着，之后保存设置时面板永远不再重载透明代理规则
-            if redirecting:
-                sh(TPROXY_SH + " apply")
+        elif WD["tp_off"]:
+            WD["tp_off"] = False
         WD["status"] = "ok"
         # 看门狗重启后核心要稳定运行 WD_STABLE 秒才把失败计数清零：以前一响应就清零，核心起来几十秒就崩溃（OOM、
         # 坏节点触发 panic）时会无限「重启 → 恢复 → 再崩」，每轮都推一条 Telegram；现在连续崩溃照样累计，第 3 次起改为直连 + 每 5 分钟重试
@@ -12509,8 +7868,7 @@ def watchdog_tick():
     if WD["manual_stop"]:
         WD["status"] = "stopped"
         return
-    # core_alive_confirmed 最长要二十多秒，这期间可能开始了热重载（SIGHUP，设置 WD_HOLD）/ 内核更新 / 用户点了停止：
-    # 只在 tick 开头查一次的话，会把重载中短暂不通的核心当成卡死，SIGQUIT 杀掉（Fake-IP 映射来不及写进 cache.db）再重启
+    # core_alive_confirmed 最长要二十多秒，这期间可能开始了重载（设置 WD_HOLD）/ 内核更新 / 用户点了停止
     if _wd_yield():
         return
     # 拿服务锁再动手（重启、SIGQUIT 现场、撤透明代理）：拿不到说明面板 / 定时任务正在启停核心，这一轮跳过
@@ -12530,8 +7888,7 @@ def _wd_yield():
 
 
 def _wd_fail(d, cname):
-    """确认核心无响应后的处理（调用方已持有 SVC_OP）：前 2 次自动重启，之后撤透明代理直连，每 5 分钟再试一次"""
-    redirecting = d["proxy_mode"] != "off"
+    """确认核心无响应后的处理（调用方已持有 SVC_OP）：前 2 次自动重启，之后停掉核心让局域网直连，每 5 分钟再试一次"""
     WD["fails"] += 1
     if WD["fails"] <= 2:
         WD["status"] = "restarting"
@@ -12549,21 +7906,13 @@ def _wd_fail(d, cname):
         return
     if WD["status"] != "direct":
         WD["status"] = "direct"
-        if redirecting:
-            # 以前只 stop：核心崩溃 / 被 KILL 时 TUN 的 auto-route 策略路由（2022 表，strict_route 的 unreachable）留着，
-            # 说是「局域网直连」实际照样断网。现在顺带清残留（leftovers 只在没有核心进程时才动）
-            sh(TPROXY_SH + " stop leftovers")
-            WD["tp_off"] = True
-        wd_event(f"{cname} 核心重启 2 次仍无响应，已关闭透明代理，局域网暂时直连上网", kind="direct")
+        # 停掉卡死的核心：eBPF 程序随进程退出摘除，局域网恢复直连，不把流量导向死核心
+        sh(SVC + " stop", timeout=60)
+        WD["tp_off"] = True
+        wd_event(f"{cname} 核心重启 2 次仍无响应，已停掉核心，局域网暂时直连上网", kind="direct")
     elif WD["fails"] % 10 == 0:  # 直连状态下每 5 分钟再尝试拉起一次
         WD["last_restart"] = time.time()
         svc_restart(timeout=60, why="看门狗重启核心", cancel=lambda: WD["manual_stop"])
-        if redirecting:
-            # rc 的 start_post 不管核心是否真的起来都会重新挂上规则（command_background 下启动总算成功）：
-            # 一律撤掉，局域网保持直连；核心若已恢复，下一轮确认后再重新开启
-            # TUN 模式下核心一启动就接管路由，无法“暂不接管”，下一轮检查会正常恢复
-            sh(TPROXY_SH + " stop leftovers")  # 核心没起来又崩溃时清掉它留下的 TUN 策略路由（有核心进程时不动）
-            WD["tp_off"] = True
 
 
 def load_notified():
@@ -12578,12 +7927,12 @@ def check_nodes():
     d = load()
     if d.get("mode") == "direct" or not (d.get("tg_token") and d.get("tg_chat")):
         return  # 没配置 Telegram 时不必每 10 分钟测一遍全部节点
-    # 用「🖐️ 手动选择」（select，含全部节点）测速：对 url-test 组调用 /group/…/delay 会被 mihomo 清除用户的📌固定选择
+    # 用「🖐️ 手动选择」（select，含全部节点）测速
     pg = core_json("/proxies/" + quote(G_MANUAL))
     if not pg:
         return
     code, raw = core("GET", f"/group/{quote(G_MANUAL)}/delay?url={quote(HC)}&timeout=5000", timeout=30)
-    # 只有 200（逐个节点的结果）和 504（mihomo：全部节点超时）是测速结论；502 等是核心没应答（重载 / 重启中、请求超时），
+    # 只有 200（逐个节点的结果）和 504（全部节点超时）是测速结论；502 等是核心没应答（重载 / 重启中、请求超时），
     # 以前也当成「全部超时」，会误发一条「所有节点均测速超时」，下一轮又发「已恢复」
     if code not in (200, 504):
         return
@@ -12598,7 +7947,7 @@ def check_nodes():
     all_down = not any(v for k, v in res.items() if (not keep or k in keep) and isinstance(v, int) and v > 0)
     st = load_notified()
     if all_down and not st.get("allnodes") and code == 200:
-        # 200 却没有一个可用节点：sing-box 全部超时就是这样（也可能只是没轮到测），逐个节点复核后再告警
+        # 200 却没有一个可用节点（也可能只是没轮到测），逐个节点复核后再告警
         all_down = confirm_all_down(members, NODE_CONFIRM_BUDGET)
         if all_down is None:
             return
@@ -12606,1004 +7955,6 @@ def check_nodes():
         st["allnodes"] = all_down
         write_json(NOTIFY_FILE, st)
         notify("⚠️ 节点选择中的所有节点均测速超时，请检查订阅或网络" if all_down else "✅ 节点已恢复可用")
-'''
-_SRC['shunt.warp'] = '''"""Cloudflare WARP（WireGuard）：注册 / 导入账号、生成 WireGuard 节点、本地优选端点 IP（预览版功能）
-
-- 账号保存在 data.json 的 warp：{private_key, peer_public_key, v4, v6, reserved, endpoint, name, ...}
-- 节点以普通手动节点的形式放进 d["nodes"]（mihomo 的 wireguard 写法；sing-box 由 sb_nodes 转成 endpoints），
-  可以和其他手动节点一样加入策略组
-- 优选：对端点 IP:端口发真正的 WireGuard 握手（Noise IK，用本账号的密钥），收到握手应答算通，统计延迟和丢包。
-  核心在 TUN 模式时，测速包打 fwmark 并临时加一条「fwmark → main 表」的策略路由绕过 TUN，测完删掉；
-  TProxy 只拦局域网经过本机转发的流量（prerouting），本机自己发的包本来就直连
-"""
-import base64, hashlib, hmac, ipaddress, json, os, random, socket, struct, threading, time, urllib.request
-
-from .errlog import log_err
-from .sysopt import proxy_opener, sh
-
-WARP_PEER = "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo="  # Cloudflare WARP 服务端公钥（所有端点相同）
-WARP_ENDPOINT = "162.159.192.1:2408"
-WARP_API = "https://api.cloudflareclient.com/v0a2158/reg"
-WARP_RANGES = ["162.159.192.0/24", "162.159.193.0/24", "162.159.195.0/24", "188.114.96.0/24", "188.114.97.0/24",
-               "188.114.98.0/24", "188.114.99.0/24"]
-WARP_PORTS = [2408, 500, 1701, 4500, 854, 859, 864, 878, 880, 890, 891, 894, 903, 908, 928, 934, 939, 942, 943, 945, 946,
-              955, 968, 987, 988, 1002, 1010, 1014, 1018, 1070, 1074, 1180, 1387, 1843, 2371, 2506, 3138, 3476, 3581, 3854,
-              4177, 4198, 4233, 5279, 5956, 7103, 7152, 7156, 7281, 7559, 8319, 8742, 8854, 8886]
-BYPASS_MARK = 0x5a17   # 优选测速包的 fwmark
-BYPASS_PREF = 8990     # 排在核心 TUN 的策略路由（9000 起）之前
-SCAN = {"running": False, "done": 0, "total": 0, "results": [], "mode": "", "msg": "", "t": 0}
-_SCAN_LOCK = threading.Lock()
-
-# ---------------------------------------------------------------- X25519（RFC 7748）
-_P = 2 ** 255 - 19
-
-
-def _x25519(k, u):
-    k = bytearray(k)
-    k[0] &= 248
-    k[31] = (k[31] & 127) | 64
-    k = int.from_bytes(k, "little")
-    x1 = int.from_bytes(u, "little") & ((1 << 255) - 1)
-    x2, z2, x3, z3, swap = 1, 0, x1, 1, 0
-    for t in range(254, -1, -1):
-        kt = (k >> t) & 1
-        swap ^= kt
-        if swap:
-            x2, x3, z2, z3 = x3, x2, z3, z2
-        swap = kt
-        a, b = (x2 + z2) % _P, (x2 - z2) % _P
-        aa, bb = a * a % _P, b * b % _P
-        e = (aa - bb) % _P
-        c, d = (x3 + z3) % _P, (x3 - z3) % _P
-        da, cb = d * a % _P, c * b % _P
-        x3, z3 = (da + cb) ** 2 % _P, x1 * (da - cb) ** 2 % _P
-        x2, z2 = aa * bb % _P, e * (aa + 121665 * e) % _P
-    if swap:
-        x2, z2 = x3, z3
-    return (x2 * pow(z2, _P - 2, _P) % _P).to_bytes(32, "little")
-
-
-def pubkey(priv):
-    return _x25519(priv, (9).to_bytes(32, "little"))
-
-
-def keypair():
-    priv = bytearray(os.urandom(32))
-    priv[0] &= 248
-    priv[31] = (priv[31] & 127) | 64
-    return bytes(priv), pubkey(bytes(priv))
-
-
-# ---------------------------------------------------------------- ChaCha20-Poly1305（RFC 8439，只做加密）
-def _rotl(v, c):
-    return ((v << c) & 0xffffffff) | (v >> (32 - c))
-
-
-def _chacha_block(key, counter, nonce):
-    s = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574] + list(struct.unpack("<8I", key)) + [counter] + list(struct.unpack("<3I", nonce))
-    x = s[:]
-    for _ in range(10):
-        for a, b, c, d in ((0, 4, 8, 12), (1, 5, 9, 13), (2, 6, 10, 14), (3, 7, 11, 15),
-                           (0, 5, 10, 15), (1, 6, 11, 12), (2, 7, 8, 13), (3, 4, 9, 14)):
-            x[a] = (x[a] + x[b]) & 0xffffffff
-            x[d] = _rotl(x[d] ^ x[a], 16)
-            x[c] = (x[c] + x[d]) & 0xffffffff
-            x[b] = _rotl(x[b] ^ x[c], 12)
-            x[a] = (x[a] + x[b]) & 0xffffffff
-            x[d] = _rotl(x[d] ^ x[a], 8)
-            x[c] = (x[c] + x[d]) & 0xffffffff
-            x[b] = _rotl(x[b] ^ x[c], 7)
-    return struct.pack("<16I", *((x[i] + s[i]) & 0xffffffff for i in range(16)))
-
-
-def _chacha20(key, counter, nonce, data):
-    out = bytearray()
-    for i in range(0, len(data), 64):
-        ks = _chacha_block(key, counter + i // 64, nonce)
-        out += bytes(a ^ b for a, b in zip(data[i:i + 64], ks))
-    return bytes(out)
-
-
-def _poly1305(key, msg):
-    r = int.from_bytes(key[:16], "little") & 0x0ffffffc0ffffffc0ffffffc0fffffff
-    s = int.from_bytes(key[16:], "little")
-    p, acc = (1 << 130) - 5, 0
-    for i in range(0, len(msg), 16):
-        acc = (acc + int.from_bytes(msg[i:i + 16] + b"\\x01", "little")) * r % p
-    return ((acc + s) & ((1 << 128) - 1)).to_bytes(16, "little")
-
-
-def aead_seal(key, counter, plain, aad):
-    nonce = b"\\0\\0\\0\\0" + struct.pack("<Q", counter)
-    otk = _chacha_block(key, 0, nonce)[:32]
-    ct = _chacha20(key, 1, nonce, plain)
-    pad = lambda b: b + b"\\0" * (-len(b) % 16)
-    tag = _poly1305(otk, pad(aad) + pad(ct) + struct.pack("<QQ", len(aad), len(ct)))
-    return ct + tag
-
-
-# ---------------------------------------------------------------- WireGuard 握手发起包（Noise_IKpsk2）
-_CONSTRUCTION = b"Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s"
-_IDENTIFIER = b"WireGuard v1 zx2c4 Jason@zx2c4.com"
-
-
-def _h(*parts):
-    return hashlib.blake2s(b"".join(parts)).digest()
-
-
-def _hmac(k, d):
-    return hmac.new(k, d, hashlib.blake2s).digest()
-
-
-def _kdf(c, inp, n):
-    t0 = _hmac(c, inp)
-    t1 = _hmac(t0, b"\\x01")
-    if n == 1:
-        return t1,
-    return t1, _hmac(t0, t1 + b"\\x02")
-
-
-class Initiator:
-    """预先算好与本账号相关的部分（静态 DH），每次只算临时密钥：纯 Python 的 X25519 在路由器上要几十毫秒"""
-
-    def __init__(self, priv, peer_pub, reserved=(0, 0, 0)):
-        self.priv, self.peer = priv, peer_pub
-        self.pub = pubkey(priv)
-        self.ss = _x25519(priv, peer_pub)
-        self.reserved = bytes(int(x) & 255 for x in (list(reserved) + [0, 0, 0])[:3])
-        self.mac1_key = _h(b"mac1----", peer_pub)
-        c = _h(_CONSTRUCTION)
-        self.c0, self.h0 = c, _h(_h(c, _IDENTIFIER), peer_pub)
-
-    def packet(self):
-        sender = random.getrandbits(32)
-        e_priv, e_pub = keypair()
-        c = _kdf(self.c0, e_pub, 1)[0]
-        h = _h(self.h0, e_pub)
-        c, k = _kdf(c, _x25519(e_priv, self.peer), 2)
-        enc_static = aead_seal(k, 0, self.pub, h)
-        h = _h(h, enc_static)
-        c, k = _kdf(c, self.ss, 2)
-        now = time.time()
-        ts = struct.pack(">QI", int(now) + 2 ** 62 + 10, int((now % 1) * 1e9))
-        enc_ts = aead_seal(k, 0, ts, h)
-        msg = b"\\x01" + self.reserved + struct.pack("<I", sender) + e_pub + enc_static + enc_ts
-        mac1 = hashlib.blake2s(msg, key=self.mac1_key, digest_size=16).digest()
-        return sender, msg + mac1 + b"\\0" * 16
-
-
-# ---------------------------------------------------------------- 账号与节点
-def b64(b):
-    return base64.b64encode(b).decode()
-
-
-def _b64key(s, what):
-    try:
-        b = base64.b64decode(str(s or "").strip(), validate=True)
-    except Exception:
-        b = b""
-    if len(b) != 32:
-        raise ValueError(f"{what}格式不对（应为 44 个字符的 base64 WireGuard 密钥）")
-    return b
-
-
-def split_ep(ep):
-    """「IP:端口」/「[IPv6]:端口」/「域名:端口」→ (主机, 端口)"""
-    ep = str(ep or "").strip()
-    if ep.startswith("["):
-        host, _, port = ep[1:].partition("]:")
-    else:
-        host, _, port = ep.rpartition(":")
-    try:
-        port = int(port)
-    except ValueError:
-        port = 0
-    if not host or not 1 <= port <= 65535 or any(c in host for c in " /\\\\@,"):
-        raise ValueError(f"端点格式不对：{ep}（应为 IP:端口，如 {WARP_ENDPOINT}）")
-    return host, port
-
-
-def join_ep(host, port):
-    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
-
-
-def parse_reserved(v):
-    if isinstance(v, list) and len(v) == 3:
-        return [int(x) & 255 for x in v]
-    s = str(v or "").strip()
-    if not s:
-        return [0, 0, 0]
-    if "," in s:
-        try:
-            r = [int(x) for x in s.split(",")]
-        except ValueError:
-            raise ValueError("reserved 应为 3 个 0–255 的数字，如 12,34,56")
-        if len(r) != 3 or not all(0 <= x <= 255 for x in r):
-            raise ValueError("reserved 应为 3 个 0–255 的数字，如 12,34,56")
-        return r
-    try:  # WARP 注册返回的 client_id（base64，3 字节）
-        b = base64.b64decode(s, validate=True)
-    except Exception:
-        b = b""
-    if len(b) != 3:
-        raise ValueError("reserved 应为 3 个数字（如 12,34,56）或 client_id（4 个字符的 base64）")
-    return list(b)
-
-
-def clean_cfg(b):
-    """校验导入 / 修改的 WARP 账号；返回规范化后的 warp 设置"""
-    name = str(b.get("name") or "WARP").strip()[:40] or "WARP"
-    if any(c in name for c in ",:#\\n\\r\\"'"):
-        raise ValueError("节点名称不能包含逗号、冒号、# 或引号")
-    priv = _b64key(b.get("private_key"), "私钥")
-    peer = _b64key(b.get("peer_public_key") or WARP_PEER, "对端公钥")
-    v4 = str(b.get("v4") or "172.16.0.2").strip().split("/")[0]
-    v6 = str(b.get("v6") or "").strip().split("/")[0]
-    try:
-        if ipaddress.ip_address(v4).version != 4 or (v6 and ipaddress.ip_address(v6).version != 6):
-            raise ValueError
-    except ValueError:
-        raise ValueError("本机地址格式不对：IPv4 如 172.16.0.2，IPv6 如 2606:4700:110:8a36::1（可空）")
-    host, port = split_ep(b.get("endpoint") or WARP_ENDPOINT)
-    try:
-        mtu = int(b.get("mtu") or 1280)
-    except (TypeError, ValueError):
-        mtu = 0
-    if not 1100 <= mtu <= 1500:
-        raise ValueError("MTU 应在 1100–1500 之间")
-    out = {"name": name, "private_key": b64(priv), "peer_public_key": b64(peer), "v4": v4, "v6": v6,
-           "reserved": parse_reserved(b.get("reserved")), "endpoint": join_ep(host, port), "mtu": mtu}
-    for k in ("account_id", "token", "license", "created"):
-        if b.get(k):
-            out[k] = str(b[k])[:200]
-    return out
-
-
-def node_proxy(w):
-    """mihomo 的 wireguard 节点（sing-box 由 sb_nodes.sb_outbound 转换成 endpoints）"""
-    host, port = split_ep(w["endpoint"])
-    p = {"name": w["name"], "type": "wireguard", "server": host, "port": port, "ip": w["v4"],
-         "private-key": w["private_key"], "public-key": w["peer_public_key"], "reserved": list(w["reserved"]),
-         "udp": True, "mtu": int(w.get("mtu") or 1280), "remote-dns-resolve": False}
-    if w.get("v6"):
-        p["ipv6"] = w["v6"]
-    return p
-
-
-def sync_node(d, old_name=None):
-    """把 d["warp"] 写成手动节点（同名的替换，改名时替换旧名字的那个）"""
-    w = d.get("warp")
-    names = {old_name, (w or {}).get("name")} - {None}
-    d["nodes"] = [n for n in d.get("nodes") or [] if (n.get("proxy") or {}).get("name") not in names]
-    if w:
-        d["nodes"].append({"link": "", "proxy": node_proxy(w), "warp": True})
-
-
-def register(via_proxy=None):
-    """向 Cloudflare 注册一个免费 WARP 账号（先经核心代理，失败再直连）"""
-    priv, pub = keypair()
-    body = json.dumps({"key": b64(pub), "install_id": "", "fcm_token": "", "tos": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
-                       "model": "PC", "serial_number": "", "locale": "zh_CN"}).encode()
-    errs = []
-    for proxy in ((via_proxy,) if via_proxy is not None else (True, False)):
-        req = urllib.request.Request(WARP_API, data=body, method="POST", headers={
-            "Content-Type": "application/json; charset=UTF-8", "User-Agent": "okhttp/3.12.1", "CF-Client-Version": "a-6.30-3596"})
-        try:
-            with proxy_opener(proxy).open(req, timeout=20) as r:
-                j = json.loads(r.read(1 << 20))
-            cfg = j.get("config") or {}
-            peer = (cfg.get("peers") or [{}])[0]
-            addr = (cfg.get("interface") or {}).get("addresses") or {}
-            return clean_cfg({"private_key": b64(priv), "peer_public_key": peer.get("public_key") or WARP_PEER,
-                              "v4": addr.get("v4"), "v6": addr.get("v6"), "reserved": cfg.get("client_id") or "",
-                              "endpoint": WARP_ENDPOINT, "account_id": j.get("id"), "token": j.get("token"),
-                              "license": (j.get("account") or {}).get("license"), "created": time.strftime("%Y-%m-%d %H:%M")})
-        except Exception as e:
-            errs.append(("经代理" if proxy else "直连") + "：" + str(e)[:150])
-    raise IOError("注册 WARP 失败：" + "；".join(errs))
-
-
-# ---------------------------------------------------------------- 本地优选（测速走直连）
-def _default_dev():
-    code, out = sh("ip -4 route show default table main 2>/dev/null | head -n 1", timeout=5)
-    p = out.split()
-    return p[p.index("dev") + 1] if "dev" in p and p.index("dev") + 1 < len(p) else ""
-
-
-class Bypass:
-    """TUN 模式下让测速包绕过核心：打 fwmark + 临时策略路由「fwmark → main 表」，退出时删掉。
-    TProxy / 未开代理时什么都不做（本机自己发出的包不经过 prerouting，本来就直连）"""
-
-    def __init__(self, mode):
-        self.mode, self.added = mode, False
-
-    def __enter__(self):
-        if self.mode == "tun":
-            for v in ("-4", "-6"):
-                sh(f"ip {v} rule del fwmark {BYPASS_MARK} lookup main pref {BYPASS_PREF} 2>/dev/null", timeout=5)
-            code, out = sh(f"ip -4 rule add fwmark {BYPASS_MARK} lookup main pref {BYPASS_PREF}", timeout=5)
-            sh(f"ip -6 rule add fwmark {BYPASS_MARK} lookup main pref {BYPASS_PREF} 2>/dev/null", timeout=5)  # IPv6 端点；没开 IPv6 时失败无妨
-            self.added = code == 0
-            if not self.added:
-                log_err("WARP 优选", "添加直连策略路由失败：" + out[-120:])
-        return self
-
-    def __exit__(self, *a):
-        if self.added:
-            for v in ("-4", "-6"):
-                sh(f"ip {v} rule del fwmark {BYPASS_MARK} lookup main pref {BYPASS_PREF} 2>/dev/null", timeout=5)
-        return False
-
-
-def bypass_active():
-    code, out = sh("ip -4 rule show 2>/dev/null; ip -6 rule show 2>/dev/null", timeout=5)
-    return f"fwmark {hex(BYPASS_MARK)}" in out or f"fwmark {BYPASS_MARK}" in out
-
-
-def probe(ini, host, port, tries=3, timeout=1.0, mark=False, dev=""):
-    """发 tries 次握手，返回 (平均延迟 ms 或 0, 丢包率 0–1)"""
-    fam = socket.AF_INET6 if ":" in host else socket.AF_INET
-    rtts = []
-    s = socket.socket(fam, socket.SOCK_DGRAM)
-    try:
-        if mark:
-            try:
-                s.setsockopt(socket.SOL_SOCKET, 36, BYPASS_MARK)  # SO_MARK
-            except OSError:
-                pass
-            if dev:
-                try:
-                    s.setsockopt(socket.SOL_SOCKET, 25, dev.encode())  # SO_BINDTODEVICE：再保险，直接从物理网卡发
-                except OSError:
-                    pass
-        s.settimeout(timeout)
-        for _ in range(tries):
-            sender, pkt = ini.packet()
-            t0 = time.perf_counter()
-            try:
-                s.sendto(pkt, (host, port))
-                while True:
-                    data, _ = s.recvfrom(256)
-                    # 握手应答：type 2、92 字节、receiver 是我们的 sender
-                    if len(data) == 92 and data[0] == 2 and struct.unpack("<I", data[8:12])[0] == sender:
-                        rtts.append((time.perf_counter() - t0) * 1000)
-                        break
-            except (socket.timeout, OSError):
-                pass
-    finally:
-        s.close()
-    return (round(sum(rtts) / len(rtts), 1) if rtts else 0), round(1 - len(rtts) / tries, 2)
-
-
-def candidates(n=80, ports=None, extra=()):
-    """随机抽 n 个「IP:端口」：IP 来自 WARP 网段，端口优先 2408"""
-    ports = ports or WARP_PORTS
-    ips = [str(ip) for r in WARP_RANGES for ip in list(ipaddress.ip_network(r).hosts())]
-    out = list(dict.fromkeys(extra))
-    rnd = random.Random()
-    while len(out) < n:
-        p = 2408 if rnd.random() < 0.4 else rnd.choice(ports)
-        out.append(join_ep(rnd.choice(ips), p))
-        out = list(dict.fromkeys(out))
-    return out[:max(n, len(extra))]
-
-
-def proxy_state(d, core_ok):
-    """(mode, 说明)：mode 为 tun 时测速要绕过核心"""
-    pm = d.get("proxy_mode") or "off"
-    if not core_ok or pm == "off":
-        return "direct", "未开启透明代理（或核心未运行）：直接测本地线路"
-    if pm == "tun":
-        return "tun", "检测到 TUN 代理模式：测速包已用 fwmark 临时绕过 TUN 直连，测完自动恢复"
-    return "tproxy", "检测到 TProxy 代理模式：TProxy 只接管局域网转发流量，本机发出的测速包本来就直连"
-
-
-def scan(d, core_ok, n=80, tries=3, eps=None):
-    """后台优选：结果写入 SCAN（按丢包、延迟排序）"""
-    w = d.get("warp")
-    if not w:
-        return False, "还没有 WARP 账号，先注册或导入"
-    with _SCAN_LOCK:
-        if SCAN["running"]:
-            return False, "优选正在进行"
-        SCAN.update(running=True, done=0, results=[], t=time.time())
-    try:
-        # 握手包的 reserved 填 0：实测带账号 client_id 的握手 Cloudflare 不回应（数据包才需要 reserved）
-        ini = Initiator(_b64key(w["private_key"], "私钥"), _b64key(w["peer_public_key"], "对端公钥"))
-        lst = [e for e in (eps or []) if e] or candidates(n, extra=[w["endpoint"]])
-        lst = [split_ep(e) for e in lst][:300]
-    except ValueError as e:
-        SCAN["running"] = False
-        return False, str(e)
-    mode, msg = proxy_state(d, core_ok)
-    SCAN.update(total=len(lst), mode=mode, msg=msg)
-
-    def run():
-        res = []
-        try:
-            dev = _default_dev() if mode == "tun" else ""
-            with Bypass(mode) as bp:
-                def one(hp):
-                    rtt, loss = probe(ini, hp[0], hp[1], tries, mark=mode == "tun", dev=dev)
-                    with _SCAN_LOCK:
-                        SCAN["done"] += 1
-                    return {"endpoint": join_ep(*hp), "delay": rtt, "loss": loss}
-                from concurrent.futures import ThreadPoolExecutor  # 按需导入：只有扫描端点时用到
-                with ThreadPoolExecutor(16) as ex:
-                    res = list(ex.map(one, lst))
-                SCAN["bypass"] = bool(bp.added) if mode == "tun" else None
-            ok = sorted((r for r in res if r["delay"]), key=lambda r: (r["loss"], r["delay"]))
-            SCAN["results"] = ok[:30]
-            note = msg  # 内层函数给 msg 赋值会把它变成局部变量，读外层 msg 时 UnboundLocalError（以前非 TUN 优选测完总显示「优选失败」）
-            if mode == "tun" and not SCAN.get("bypass"):
-                note = "TUN 模式下没能加直连策略路由（需要 root），测速包可能经过了核心，结果仅供参考"
-            SCAN["msg"] = note + f"。共测 {len(res)} 个，{len(ok)} 个可用" + ("" if ok else "（全部不通：本地 UDP 被限制，或账号已失效）")
-        except Exception as e:
-            log_err("WARP 优选", e)
-            SCAN["msg"] = "优选失败：" + str(e)[:200]
-        finally:
-            SCAN["running"] = False
-            SCAN["restored"] = not bypass_active()
-    threading.Thread(target=run, daemon=True).start()
-    return True, f"开始优选 {len(lst)} 个端点"
-
-
-def view(d):
-    """给前端的状态（私钥打码）"""
-    w = d.get("warp")
-    if not w:
-        return {"account": None}
-    a = {k: w.get(k) for k in ("name", "v4", "v6", "reserved", "endpoint", "mtu", "created", "license", "peer_public_key")}
-    a["private_key"] = w["private_key"][:4] + "…" + w["private_key"][-4:]
-    a["registered"] = bool(w.get("account_id"))
-    a["in_nodes"] = any((n.get("proxy") or {}).get("name") == w["name"] for n in d.get("nodes") or [])
-    return {"account": a}
-
-
-# ---------------------------------------------------------------- 接口（webapi 里的 /api/warp 调这里）
-def api_get():
-    from .data import load
-    return 200, dict(view(load()), scan={k: SCAN.get(k) for k in ("running", "done", "total", "results", "mode", "msg", "bypass", "restored")})
-
-
-def api_post(b):
-    """action: register | import | edit（手动修改）| delete | endpoint | scan | node（重新写入节点）"""
-    from .data import load, update
-    from .core import reload_core
-    from .notify import core_alive
-    act = b.get("action")
-    d = load()
-    w = d.get("warp")
-    if act == "scan":
-        eps = b.get("endpoints")
-        eps = [str(x) for x in eps] if isinstance(eps, list) else [x for x in str(eps or "").replace(",", "\\n").split() if x]
-        try:
-            n = max(10, min(int(b.get("count") or 80), 300))
-        except (TypeError, ValueError):
-            n = 80
-        ok, msg = scan(d, core_alive(), n=n, eps=eps)
-        return (200 if ok else 409), {"message": msg}
-    if act in ("register", "import"):
-        try:
-            nw = register() if act == "register" else clean_cfg(b)
-        except ValueError as e:
-            return 400, {"message": str(e)}
-        except IOError as e:
-            return 502, {"message": str(e)}
-        taken = {(n.get("proxy") or {}).get("name") for n in d.get("nodes") or [] if not n.get("warp")}
-        if nw["name"] in taken:
-            return 400, {"message": f"已有同名节点「{nw['name']}」，换个名称"}
-        old = (w or {}).get("name")
-        prev = update(lambda d: (d.__setitem__("warp", nw), sync_node(d, old)))
-        ok, msg = reload_core(prev)
-        return (200 if ok else 500), {"message": ("已" + ("注册" if act == "register" else "导入") + f" WARP 账号，节点「{nw['name']}」已加入手动节点，可在策略组里使用") if ok else msg}
-    if not w:
-        return 400, {"message": "还没有 WARP 账号，先注册或导入"}
-    if act == "delete":
-        def rm(d):
-            d.pop("warp", None)
-            sync_node(d, w["name"])
-        prev = update(rm)
-        ok, msg = reload_core(prev)
-        return (200 if ok else 500), {"message": "已删除 WARP 账号和节点" if ok else msg}
-    if act == "endpoint":
-        try:
-            host, port = split_ep(b.get("endpoint"))
-        except ValueError as e:
-            return 400, {"message": str(e)}
-        ep = join_ep(host, port)
-
-        def fn(d):
-            d["warp"]["endpoint"] = ep
-            sync_node(d)
-        prev = update(fn)
-        ok, msg = reload_core(prev)
-        return (200 if ok else 500), {"message": f"WARP 端点已换成 {ep}，配置已重新加载" if ok else msg}
-    if act == "edit":  # 手动修改：没填的字段保留原值，私钥留空表示不改
-        cur = dict(w)
-        for k in ("name", "endpoint", "private_key", "peer_public_key", "v4", "v6", "reserved", "mtu"):
-            v = b.get(k)
-            if k in b and v is not None and (str(v).strip() or k == "v6"):
-                cur[k] = v.strip() if isinstance(v, str) else v
-        try:
-            nw = clean_cfg(cur)
-        except (ValueError, TypeError) as e:
-            return 400, {"message": str(e) if isinstance(e, ValueError) else "参数格式不对"}
-        taken = {(n.get("proxy") or {}).get("name") for n in d.get("nodes") or [] if not n.get("warp")}
-        if nw["name"] in taken:
-            return 400, {"message": f"已有同名节点「{nw['name']}」，换个名称"}
-        if all(nw.get(k) == w.get(k) for k in nw) and set(nw) == set(w):
-            return 200, {"message": "配置没有变化"}
-        def fe(d):
-            d["warp"] = nw
-            sync_node(d, w["name"])
-            if nw["name"] != w["name"] and d.get("landings"):  # 改名：以 WARP 为前置的 SOCKS5 落地跟着改
-                from .landing import sync_nodes
-                for x in d["landings"]:
-                    if x.get("via") == w["name"]:
-                        x["via"] = nw["name"]
-                sync_nodes(d)
-        prev = update(fe)
-        ok, msg = reload_core(prev)  # 核心不认新配置时 reload_core 自动换回 prev
-        if not ok:
-            return 500, {"message": "修改后的配置没能加载，已保留原配置：" + str(msg)}
-        return 200, {"message": f"WARP 配置已保存，节点「{nw['name']}」已重新生成并加载"}
-    if act == "node":
-        prev = update(lambda d: sync_node(d))
-        ok, msg = reload_core(prev)
-        return (200 if ok else 500), {"message": "WARP 节点已重新写入" if ok else msg}
-    return 400, {"message": "未知操作"}
-'''
-_SRC['shunt.landing'] = '''"""链式代理 / 落地：指定国家的出口 IP（住宅 / 静态 IP 等）。
-
-每个落地是一个 socks5 / http / https 手动节点（v9.2.0 起支持 http / https 出口；没写类型的旧数据都是 socks5），
-可选「前置节点」（默认 WARP，也可选其它手动节点、地区竞技组、自定义策略组或直连），
-mihomo 用 dialer-proxy、sing-box 用 detour 做链式代理：设备 → 前置节点 → SOCKS5 落地 → 目标网站。
-落地节点和 WARP 一样直接进 🚀 节点选择 / 🖐️ 手动选择 / 各分流组，不进地区竞技和全局自动。
-检测：每个落地在本机 127.0.0.1:<LD_PORT0+序号> 开一个只走该落地的 mixed 入站，curl 经它查出口 IP / 国家 / 延迟。
-"""
-import json, re, shlex, time, urllib.parse
-
-from .sb_yaml import text_lines
-from .sysopt import sh
-
-LD_PORT0 = 17900  # 检测入站端口起点（只监听 127.0.0.1）
-LD_MAX = 50
-DIRECT = "DIRECT"
-_NAME_BAD = re.compile(r"[,:#\\n\\r\\"']")
-
-
-KINDS = ("socks5", "http", "https")  # 出口协议；socks5 不写进数据（旧数据与旧配置完全不变）
-_SCHEMES = {"socks5": "socks5", "socks5h": "socks5", "socks": "socks5", "http": "http", "https": "https"}
-
-
-def parse_line(line, kind="socks5"):
-    """socks5:// / http:// / https://user:pass@host:port#名称 / host:port:user:pass / host:port → dict；空行返回 None。
-    不带协议头的按 kind（表单里选的出口类型）"""
-    s = str(line or "").strip()
-    if not s or s.startswith("//"):
-        return None
-    name = ""
-    if "://" in s:
-        u = urllib.parse.urlsplit(s)
-        kind = _SCHEMES.get(u.scheme.lower())
-        if not kind:
-            raise ValueError(f"只支持 socks5 / http / https 链接：{s[:60]}")
-        try:
-            host, port = u.hostname or "", u.port or 0
-        except ValueError:
-            host, port = "", 0
-        user, pw = urllib.parse.unquote(u.username or ""), urllib.parse.unquote(u.password or "")
-        name = urllib.parse.unquote(u.fragment or "")
-    else:
-        parts = s.split(":")
-        if len(parts) not in (2, 4):
-            raise ValueError(f"格式不对：{s[:60]}（应为 socks5://用户:密码@地址:端口 或 地址:端口:用户:密码）")
-        host, port = parts[0], parts[1]
-        user, pw = (parts[2], parts[3]) if len(parts) == 4 else ("", "")
-    out = {"name": name, "server": host, "port": port, "username": user, "password": pw}
-    if kind != "socks5":
-        out["type"] = kind
-    return out
-
-
-def clean(b, taken=()):
-    """校验一个落地；返回规范化后的 dict"""
-    host = str(b.get("server") or "").strip().strip("[]")
-    if not host or len(host) > 253 or any(c in host for c in " /\\\\@,#"):
-        raise ValueError("落地地址不对")
-    try:
-        port = int(b.get("port") or 0)
-    except (TypeError, ValueError):
-        port = 0
-    if not 1 <= port <= 65535:
-        raise ValueError(f"落地 {host} 的端口不对")
-    name = str(b.get("name") or "").strip()[:40] or f"落地-{host}"
-    if _NAME_BAD.search(name):
-        raise ValueError("落地名称不能包含逗号、冒号、# 或引号")
-    if name in taken:
-        raise ValueError(f"已有同名节点「{name}」，换个名称")
-    via = str(b.get("via") or "").strip() or DIRECT
-    kind = str(b.get("type") or "socks5").strip().lower()
-    if kind not in KINDS:
-        raise ValueError("出口类型只能是 socks5 / http / https")
-    out = {"name": name, "server": host, "port": port, "username": str(b.get("username") or "")[:200],
-           "password": str(b.get("password") or "")[:200], "via": via[:80]}
-    if kind != "socks5":  # socks5 不写类型：旧数据、旧配置逐字节不变
-        out["type"] = kind
-        if kind == "https":
-            sni = str(b.get("sni") or "").strip()[:253]
-            if sni and any(c in sni for c in " /\\\\@,#"):
-                raise ValueError("SNI 不对")
-            if sni:
-                out["sni"] = sni
-            if b.get("insecure"):
-                out["insecure"] = True
-    return out
-
-
-def node_proxy(x):
-    kind = x.get("type") or "socks5"
-    if kind == "socks5":
-        p = {"name": x["name"], "type": "socks5", "server": x["server"], "port": x["port"], "udp": True}
-    else:  # http / https 出口（HTTP CONNECT 只有 TCP，不写 udp）
-        p = {"name": x["name"], "type": "http", "server": x["server"], "port": x["port"]}
-        if kind == "https":
-            p["tls"] = True
-            if x.get("sni"):
-                p["sni"] = x["sni"]
-            if x.get("insecure"):
-                p["skip-cert-verify"] = True
-    if x.get("username"):
-        p["username"], p["password"] = x["username"], x.get("password") or ""
-    if x.get("via") and x["via"] != DIRECT:
-        p["dialer-proxy"] = x["via"]
-    return p
-
-
-def sync_nodes(d):
-    """把 d["landings"] 写成手动节点（先删掉旧的落地节点）"""
-    d["nodes"] = [n for n in d.get("nodes") or [] if not n.get("landing")]
-    for x in d.get("landings") or []:
-        d["nodes"].append({"link": "", "proxy": node_proxy(x), "landing": True})
-
-
-def chain_names(d):
-    """WARP 与落地节点名：直接进节点选择，不进地区竞技 / 全局自动"""
-    return [n["proxy"]["name"] for n in d.get("nodes") or [] if n.get("warp") or n.get("landing")]
-
-
-def fix_dialers(proxies, valid):
-    """前置节点已不存在（节点被删 / 改名）时去掉 dialer-proxy，免得整份配置加载失败"""
-    for p in proxies:
-        if p.get("dialer-proxy") and p["dialer-proxy"] not in valid:
-            p.pop("dialer-proxy")
-
-
-def listeners(d):
-    """[(落地节点名, 检测端口)]"""
-    return [(x["name"], LD_PORT0 + i) for i, x in enumerate((d.get("landings") or [])[:LD_MAX])]
-
-
-def via_options(d, cfg=None):
-    """可选的前置：直连、WARP 等非落地手动节点、地区竞技组、全局自动"""
-    out = [DIRECT] + [n["proxy"]["name"] for n in d.get("nodes") or [] if not n.get("landing")]
-    if cfg:
-        from .base import G_AUTO
-        race = ("url-test", "smart", "load-balance", "fallback")
-        out += [g["name"] for g in cfg.get("proxy-groups") or [] if g.get("type") in race and g["name"] not in out]
-        if G_AUTO not in out and any(g["name"] == G_AUTO for g in cfg.get("proxy-groups") or []):
-            out.append(G_AUTO)
-    lands = {x.get("name") for x in d.get("landings") or []}
-    for g in d.get("custom_groups") or []:  # 自定义策略组也能做前置（成员里有链式代理的会成环，不列出）
-        n = (g or {}).get("name")
-        if n and n not in out and not lands & set(g.get("proxies") or []):
-            out.append(n)
-    return out
-
-
-def default_via(d):
-    """新落地的默认前置：旧数据里的 WARP 节点还在时用它，否则直连（正式版删了 WARP 页，残留的 warp 键不能指向已删节点）"""
-    w = d.get("warp")
-    name = w.get("name") if isinstance(w, dict) else ""
-    if name and any((n.get("proxy") or {}).get("name") == name and not n.get("landing") for n in d.get("nodes") or []):
-        return name
-    return DIRECT
-
-
-# ---------------------------------------------------------------- 检测
-TEST_URL = "http://ip-api.com/json/?fields=status,query,country,countryCode,city&lang=zh-CN"
-
-
-def check_one(port, timeout=12):
-    t0 = time.time()
-    rc, out = sh(f"curl -s -m {int(timeout)} -x socks5h://127.0.0.1:{int(port)} {shlex.quote(TEST_URL)}", timeout=timeout + 3)
-    ms = int((time.time() - t0) * 1000)
-    try:
-        j = json.loads(out)
-    except ValueError:
-        j = {}
-    if rc != 0 or j.get("status") != "success":
-        return {"ok": False, "error": "连不上（检查落地地址 / 账号，或前置节点是否可用）" if rc else "出口查询失败"}
-    rc2, o2 = sh(f"curl -s -o /dev/null -m 8 -w '%{{time_total}}' -x socks5h://127.0.0.1:{int(port)} http://www.gstatic.com/generate_204", timeout=11)
-    try:
-        delay = int(float(o2) * 1000) if rc2 == 0 else ms
-    except ValueError:
-        delay = ms
-    return {"ok": True, "ip": j.get("query"), "country": j.get("country"), "cc": j.get("countryCode"), "city": j.get("city"), "delay": delay}
-
-
-def check(d, names=None):
-    ls = [(n, p) for n, p in listeners(d) if not names or n in names]
-    from concurrent.futures import ThreadPoolExecutor  # 按需导入：只有检测落地节点时用到
-    with ThreadPoolExecutor(max_workers=8) as ex:
-        res = list(ex.map(lambda np: check_one(np[1]), ls))
-    return {n: r for (n, _), r in zip(ls, res)}
-
-
-# ---------------------------------------------------------------- 接口（/api/landing）
-def view(d):
-    out = []
-    for x in d.get("landings") or []:
-        y = {k: x.get(k) for k in ("name", "server", "port", "username", "via")}
-        y["type"] = x.get("type") or "socks5"
-        if x.get("sni"):
-            y["sni"] = x["sni"]
-        y["insecure"] = bool(x.get("insecure"))
-        y["has_password"] = bool(x.get("password"))
-        out.append(y)
-    return out
-
-
-def api_get():
-    from .data import load
-    from .mihomo import build_config
-    d = load()
-    try:
-        opts = via_options(d, build_config(d))
-    except Exception:
-        opts = via_options(d)
-    return 200, {"landings": view(d), "via_options": opts, "default_via": default_via(d)}
-
-
-def _others(d, skip=()):
-    return {(n.get("proxy") or {}).get("name") for n in d.get("nodes") or [] if not n.get("landing")} | set(skip)
-
-
-def api_post(b):
-    """action: add（text 批量 / 单个字段）| edit（old_name + 字段）| delete（name）| check（names 可空）"""
-    from .data import load, update
-    from .core import reload_core
-    act = b.get("action")
-    d = load()
-    cur = list(d.get("landings") or [])
-    if act == "check":
-        if not cur:
-            return 400, {"message": "还没有落地"}
-        from .notify import core_alive
-        if not core_alive():
-            return 409, {"message": "核心没在运行，先启动核心再检测"}
-        names = b.get("names") if isinstance(b.get("names"), list) else None
-        return 200, {"results": check(d, names)}
-    try:
-        if act == "add":
-            via = str(b.get("via") or "").strip() or default_via(d)
-            items = []
-            kind = str(b.get("type") or "socks5")
-            if str(b.get("text") or "").strip():
-                for line in text_lines(str(b["text"])):
-                    x = parse_line(line, kind)
-                    if x:
-                        if kind == "https" and x.get("type") == "https":
-                            x.update(sni=b.get("sni"), insecure=b.get("insecure"))
-                        items.append(x)
-            else:
-                items.append(dict({k: b.get(k) for k in ("name", "server", "port", "username", "password", "sni", "insecure")}, type=kind))
-            if not items:
-                return 400, {"message": "没有可添加的落地"}
-            taken = _others(d) | {x["name"] for x in cur}
-            new = []
-            for x in items:
-                x["via"] = via
-                if not x.get("name"):  # 批量导入没写名称：落地-地址，重复时加序号
-                    base, i = f"落地-{str(x.get('server') or '').strip('[]')}", 2
-                    x["name"] = base
-                    while x["name"] in taken:
-                        x["name"], i = f"{base}-{i}", i + 1
-                y = clean(x, taken)
-                taken.add(y["name"])
-                new.append(y)
-            if len(cur) + len(new) > LD_MAX:
-                return 400, {"message": f"落地最多 {LD_MAX} 个"}
-            nl = cur + new
-            msg = f"已添加 {len(new)} 个落地，已加入节点选择和各分流组"
-        elif act == "edit":
-            old = str(b.get("old_name") or "")
-            i = next((k for k, x in enumerate(cur) if x["name"] == old), -1)
-            if i < 0:
-                return 404, {"message": "找不到这个落地"}
-            x = dict(cur[i])
-            for k in ("name", "server", "port", "username", "via", "type"):
-                if b.get(k) not in (None, ""):
-                    x[k] = b[k]
-            for k in ("sni", "insecure"):
-                if k in b:
-                    x[k] = b[k]
-            if "username" in b and not str(b.get("username") or "").strip():
-                x["username"], x["password"] = "", ""
-            elif str(b.get("password") or ""):
-                x["password"] = b["password"]
-            y = clean(x, _others(d) | {z["name"] for k, z in enumerate(cur) if k != i})
-            nl = cur[:i] + [y] + cur[i + 1:]
-            msg = f"落地「{y['name']}」已保存"
-        elif act == "delete":
-            name = str(b.get("name") or "")
-            nl = [x for x in cur if x["name"] != name]
-            if len(nl) == len(cur):
-                return 404, {"message": "找不到这个落地"}
-            msg = f"已删除落地「{name}」"
-        else:
-            return 400, {"message": "未知操作"}
-    except ValueError as e:
-        return 400, {"message": str(e)}
-    names = {y["name"] for y in nl}
-    cg = {g.get("name"): set(g.get("proxies") or []) for g in d.get("custom_groups") or [] if isinstance(g, dict)}
-    for y in nl:
-        if y["via"] in names:
-            return 400, {"message": f"落地「{y['name']}」的前置不能是落地节点"}
-        if y["via"] in cg and cg[y["via"]] & names:  # 前置组里有链式代理节点：链路成环，内核加载失败
-            return 400, {"message": f"链式代理「{y['name']}」的前置组「{y['via']}」里含有链式代理节点，会形成环路"}
-    prev = update(lambda d: (d.__setitem__("landings", nl), sync_nodes(d)))
-    ok, m = reload_core(prev)
-    return (200 if ok else 500), {"message": msg if ok else m}
-'''
-_SRC['shunt.failover'] = '''"""主备故障转移（v9.2.0）：故障转移组勾了「主备优先」后，成员顺序就是优先级——主用不通才切到备用，主用恢复再切回。
-
-- mihomo：本来就是 fallback 组（按成员顺序取第一个健康的），内核自己做，这里什么都不做。
-- sing-box：没有 fallback 出站。以前故障转移组一律降级成 urltest（按延迟选，没有主备之分）。勾了「主备优先」的组
-  生成 selector（默认选第一个成员），由本模块按组的测速间隔经 clash_api 依次探测成员（GET /proxies/<成员>/delay），
-  选第一个通的，和当前选中的不一样才 PUT /proxies/<组> 切换。selector 切换不重启内核、不打断已建立的连接
-  （interrupt_exist_connections: false），之后的新连接走新成员。
-  探测按顺序、找到第一个通的就停：主用正常时每轮只测主用一个，开销和 urltest 差不多。全部不通时保持当前选择。
-"""
-import json, threading, time, urllib.parse
-
-from .errlog import log_err
-
-MIN_IV = 30
-_FO_STATE = {}  # 组名 → {"t": 上次检查, "now": 当前选中, "alive": 选中的成员, "tested": {成员: 毫秒 / 0}, "switched": 时间}
-_FO_LOCK = threading.Lock()
-
-
-def plan(d=None):
-    """[(组名, [成员...], 测速地址, 间隔秒)]：只在 sing-box 下、按正在运行的配置文件里真实存在的 selector 来"""
-    from .data import load, read_json
-    from .groups import gcfg, prio_groups
-    from .sb_common import SB_CONF, active_core
-    d = d or load()
-    if active_core(d) != "singbox":
-        return []
-    prio = prio_groups(d)
-    if not prio:
-        return []
-    cfg = read_json(SB_CONF, None) or {}
-    outs = {o.get("tag"): o for o in cfg.get("outbounds") or [] if isinstance(o, dict)}
-    gc = gcfg(d)
-    out = []
-    for g in d.get("custom_groups") or []:
-        n = g.get("name")
-        o = outs.get(n)
-        if n not in prio or not o or o.get("type") != "selector":
-            continue
-        iv = max(int(g.get("interval") or gc.get("interval") or 60), MIN_IV)
-        out.append((n, list(o.get("outbounds") or []), g.get("url") or gc.get("url"), iv))
-    return out
-
-
-def fo_probe(member, url, timeout_ms=5000):
-    """经 clash_api 测一个成员的延迟；不通返回 0"""
-    from .corehttp import core
-    q = urllib.parse.urlencode({"url": url or "https://www.gstatic.com/generate_204", "timeout": int(timeout_ms)})
-    code, body = core("GET", f"/proxies/{urllib.parse.quote(member, safe='')}/delay?{q}", timeout=timeout_ms / 1000 + 3)
-    if code != 200:
-        return 0
-    try:
-        return int(json.loads(body).get("delay") or 0)
-    except (ValueError, TypeError, AttributeError):
-        return 0
-
-
-def current(name):
-    from .corehttp import core_json
-    j = core_json(f"/proxies/{urllib.parse.quote(name, safe='')}", timeout=5) or {}
-    return j.get("now") or ""
-
-
-def check_group(name, members, url):
-    """按顺序探测，切到第一个通的成员。返回 (是否切换, 选中的成员或 "")"""
-    from .corehttp import core
-    tested, pick = {}, ""
-    for m in members:
-        ms = fo_probe(m, url)
-        tested[m] = ms
-        if ms > 0:
-            pick = m
-            break
-    now = current(name)
-    switched = False
-    if pick and now and pick != now:
-        code, _ = core("PUT", f"/proxies/{urllib.parse.quote(name, safe='')}", {"name": pick}, timeout=5)
-        switched = code < 300
-        if switched:
-            print(time.strftime("%F %T"), f"[failover] {name}：{now} → {pick}" + ("（主用恢复，切回）" if members and pick == members[0] else "（前面的成员不通）"), flush=True)
-            now = pick
-    with _FO_LOCK:
-        st = _FO_STATE.setdefault(name, {})
-        st.update(t=time.time(), now=now, alive=pick, tested=tested)
-        if switched:
-            st["switched"] = time.time()
-    return switched, pick
-
-
-def tick(d=None):
-    """检查到期的组；返回检查过的组名"""
-    from .notify import core_alive
-    from .base import mass_testing
-    groups = plan(d)
-    if not groups or mass_testing() or not core_alive(timeout=3):
-        return []
-    done = []
-    now = time.time()
-    for name, members, url, iv in groups:
-        last = (_FO_STATE.get(name) or {}).get("t") or 0
-        if now - last < iv:
-            continue
-        try:
-            check_group(name, members, url)
-            done.append(name)
-        except Exception as e:
-            log_err("故障转移组探测：" + name, e)
-    return done
-
-
-def fo_loop():
-    time.sleep(20)
-    while True:
-        try:
-            tick()
-        except Exception as e:
-            log_err("故障转移组", e)
-        time.sleep(10)
-
-
-def fo_status():
-    with _FO_LOCK:
-        return {k: dict(v) for k, v in _FO_STATE.items()}
-
-
-def fo_api_get():
-    from .data import load
-    from .sb_common import active_core
-    d = load()
-    groups = plan(d)
-    st = fo_status()
-    return 200, {"core": active_core(d), "groups": [dict(st.get(n) or {}, name=n, members=m, interval=iv) for n, m, _, iv in groups]}
-
-
-def fo_api_post(b):
-    """立即检查一个组（name）或全部"""
-    want = str((b or {}).get("name") or "")
-    groups = [g for g in plan() if not want or g[0] == want]
-    if not groups:
-        return 404, {"message": "没有需要面板切换的主备组（mihomo 下由内核自己切换）"}
-    from .notify import core_alive
-    if not core_alive(timeout=3):
-        return 409, {"message": "核心没在运行"}
-    res = {}
-    for name, members, url, _ in groups:
-        sw, pick = check_group(name, members, url)
-        res[name] = {"switched": sw, "now": pick}
-    return 200, {"results": res, "message": "已检查 " + "、".join(res)}
 '''
 _SRC['shunt.gguard'] = '''"""Google 专用组（预览）：Google / YouTube / Gemini / Play 只走名字里不带中国 / 中转等字样的节点。
 
@@ -13634,25 +7985,18 @@ def enabled(d):
 
 def orig_names(d):
     """订阅节点名集合；有订阅还不知道节点时返回 None"""
-    from .groups import provider_nodes, sb_sub_cache
-    from .sb_common import active_core
+    from .groups import sub_cache
     out = set()
     for s in d.get("subs") or []:
-        if active_core(d) in ("singbox", "honk"):
-            c = sb_sub_cache(s["name"])
-            if not c.get("nodes"):
-                return None
-            out |= {str(p.get("name") or "") for p in c["nodes"]}
-        else:
-            pn = provider_nodes()
-            if s["name"] not in pn:
-                return None
-            out |= set(pn[s["name"]] or [])
+        c = sub_cache(s["name"])
+        if not c.get("nodes"):
+            return None
+        out |= {str(p.get("name") or "") for p in c["nodes"]}
     return out
 
 
 def groups(d, pool, warpn, use, with_src, gopts, race, rx, regions, alias=None):
-    """返回组列表；pool 为手动节点（不含 WARP / 落地）；orig 为订阅节点名集合（None = 不知道）。
+    """返回组列表；pool 为手动节点；orig 为订阅节点名集合（None = 不知道）。
     日本 / 美国组只在确实有可用节点时生成（空组在内核里等于直连，Google 直连必然失败）。
     alias：{地区名或 None（自动）: 已有的同成员竞技组名}（v9.2.31）。这个地区里没有一个节点带中国 / 中转字样时，
     🛡️ Google 日本 和 🇯🇵 日本竞技 成员完全一样，以前两个自动测速组各测一遍同一批节点、各自切换；
@@ -13771,8 +8115,7 @@ from .base import G_MANUAL, G_SEL, SIDE_GROUPS, NOTIFY_FILE, PANEL_DIR, UA, WD_I
 from .data import load, read_json, write_json
 from .core import refresh_regions
 from .corehttp import core, core_json
-from .sb_common import active_core
-from .sb_config import sb_fake_providers
+from .groups import fake_providers
 from .sysopt import proxy_opener
 from .nodeprobe import fill_group
 from .notify import WD, check_nodes, core_alive, load_notified, notify, watchdog_tick
@@ -13851,7 +8194,7 @@ def fix_lb_sel(px=None):
     return fixed
 
 
-RETEST_BUDGET = 90  # 重载后补测（sing-box 逐个补测缺席节点）的时间上限
+RETEST_BUDGET = 90  # 重载后逐个补测缺席节点的时间上限
 
 
 def _hist_last(p):
@@ -13904,8 +8247,8 @@ _DELAY_LOCK = threading.Lock()
 
 
 def fix_global():
-    """mihomo 的「全局」模式走内置 GLOBAL 组，它默认选第一项 DIRECT（全局模式反而不走代理）：没选过代理时指向「🚀 节点选择」"""
-    if active_core() in ("singbox", "honk"):  # sing-box / honk 的 Global 已直接指向节点选择
+    """honk 的 Global 已直接指向节点选择，无需修正"""
+    if True:
         return
     g = core_json("/proxies/GLOBAL", timeout=5) or {}
     if g.get("now") in (None, "", "DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE") and G_SEL in (g.get("all") or []):
@@ -14041,7 +8384,7 @@ def bg_type(head):
 
 
 def proxies_merged():
-    """/proxies + 订阅节点（mihomo 在 /providers/proxies，sing-box 由面板拼出）合并成一份，并补上缓存的延迟"""
+    """/proxies + 订阅节点（面板按订阅缓存拼出）合并成一份，并补上缓存的延迟"""
     a = core_json("/proxies", timeout=8)
     if a is None:
         return None
@@ -14067,16 +8410,15 @@ def proxies_merged():
 
 
 def prov_json(px=None):
-    """订阅节点（mihomo /providers/proxies 格式）；sing-box 由面板按缓存拼出同样的结构。
-    px：调用方刚取到的 /proxies（sing-box 拼结构时复用，不再为同一个请求向核心再要一次几百 KB 的 /proxies）"""
-    if active_core() in ("singbox", "honk"):
-        return sb_fake_providers(load(), px)
+    """订阅节点（/providers/proxies 格式）：honk 无 provider 接口，由面板按订阅缓存拼出。
+    px：调用方刚取到的 /proxies（复用，不再重复请求）"""
+    return fake_providers(load(), px)
     return core_json("/providers/proxies") or {}
 
 
 def px_slim(px):
     """/api/px 应答瘦身：每个节点 / 策略组的 history 与各测速地址的 extra.history 只留最后一条（前端只用最后一条）。
-    mihomo 每个地址保留最近 10 条记录，500 个节点、2 个测速地址时应答约 1.2 MB（压缩后 34 KB，压缩本身在路由器上也要几十毫秒）；
+    每个地址保留最近 10 条记录时应答可能上 MB；
     瘦身后约 1/5。原地修改：px 是本次请求新解析出来的"""
     for p in px.values():
         if not isinstance(p, dict):
@@ -14601,55 +8943,36 @@ def status():
             "duration": DURATION, "live": {"mbps": JOB["mbps"], "ms": JOB["ms"], "mb": round(JOB["bytes"] / 1e6, 1), "src": JOB["src"]},
             "last": {k: last.get(k) for k in KINDS}, "hist": h[::-1]}
 '''
-_SRC['shunt.bwtest'] = '''"""带宽择优：按节点实测下载带宽选优（不只是看延迟）。
+_SRC['shunt.bwtest'] = '''"""带宽择优（honk 专用版：不支持）。
 
-- 默认关闭（与健康检查一样），设置里开开关 + 周期（默认 2 小时）+ 每轮上限。
-- 每轮先经核心 delay 接口拿延迟（与健康检查同一口径），只测延迟正常的节点；再为每个节点另起一个
-  测试用核心实例（面板已有的内核二进制 + 最小配置：仅该节点 + 一个 select 组），经它的 mixed 端口下载
-  Cloudflare 测速文件（单连接、10 秒或 32MB，先到先停），测完立即杀掉实例。不动线上核心、不切换用户
-  正在用的策略组选择。单个节点失败不中断整批。
-- 选优：先排除故障 / 超时节点，再按「延迟修正后的带宽」打分（mbps × 300/(300+delay_ms)，延迟越高折扣
-  越大），把最高分节点设为「🚀 带宽择优」组的选中（走核心 API，不重启核心）。
-- 结果写 bw_hist.json（每节点 {mbps, delay, t}，最近一次为准）。
+旧实现靠另起一个测试核心实例 + mixed 端口逐节点下载测速；honk 是 eBPF 透明代理，
+没有 mixed 入站口，也不能在不打扰线上分流的前提下隔离测单个节点。
+保留配置/历史读取接口供旧前端展示，运行明确返回不支持。
 """
-import base64, json, os, re, shutil, socket, subprocess, threading, time, urllib.error, urllib.request
-from urllib.parse import quote, unquote
+import os
 
-from .base import CONF_DIR, G_BW, G_MANUAL, HC, PANEL_DIR
-from .corehttp import core, core_json
-from .data import load, read_json, safe, update, write_json
-from .errlog import log_err
-from .health import merge_delay
-from .groups import bw_resolve
-from .mihomo import mh_bin
-from .nodeprobe import fill_absent, manual_nodes, probe_nodes
-from .sb_common import SB_BIN, active_core
-from .sb_nodes import sb_outbound
+from .base import PANEL_DIR
+from .data import load, read_json, update
 
 HIST_FILE = os.path.join(PANEL_DIR, "bw_hist.json")
-RATE_LIMIT_MSG = "测速地址限流（429），请稍后再测"
-MH_TEST_NAME = "bwtest-node"  # mihomo 测试实例里节点统一叫这个名字（核心里的名字可能为空、带首尾空格）
-DL_URL = "https://speed.cloudflare.com/__down?bytes=50000000"
-DL_TIMEOUT = 10   # 每节点最多下载 10 秒
-DL_MAX = 32 << 20  # 或 32MB，先到先停
 DEFAULT_CFG = {"enabled": False, "interval": 7200, "limit": 10, "nodes": []}
-BW_STATE = {"running": False, "current": "", "done": 0, "total": 0, "last_run": 0, "best": "", "error": "",
-            "last_error": None,  # 最近一次单节点失败：{node, stage, msg, t}；stage：binary/instance/download/error
-            "last_try": 0}  # 最近一次开始测试的时间（成功失败都算），定时触发据此限制失败后的重试频率
-RETRY_MIN = 600  # 一轮没测出结果（节点全不通、核心没起来等）后，定时任务至少隔这么久再试
-_BG_LOCK = threading.Lock()
+UNSUPPORTED = "honk 专用版不支持带宽择优（无 mixed 入站口，无法隔离测单个节点）；请用延迟测速 + urltest 自动选优"
+BW_STATE = {"running": False, "current": "", "done": 0, "total": 0, "last_run": 0, "best": "",
+            "error": UNSUPPORTED, "last_error": None, "last_try": 0}
 
 
 def bw_cfg(d=None):
-    """读取带宽择优配置（data.json 的 bw_cfg 字段）"""
     d = d or load()
     cfg = dict(DEFAULT_CFG)
     cfg.update(d.get("bw_cfg") or {})
+    cfg["enabled"] = False
     return cfg
 
 
 def save_bw_cfg(cfg):
-    return update(lambda d: d.update(bw_cfg=dict(cfg)))  # 返回旧数据，供 nodes 变化时重载失败回滚
+    cfg = dict(cfg or {})
+    cfg["enabled"] = False
+    return update(lambda d: d.update(bw_cfg=cfg))
 
 
 def hist():
@@ -14657,476 +8980,37 @@ def hist():
     return h if isinstance(h, dict) else {}
 
 
-def _save_hist(h):
-    try:
-        write_json(HIST_FILE, h)
-    except OSError as e:
-        log_err("带宽择优", e)
-
-
 def score(mbps, delay):
-    """延迟修正后的带宽分：延迟越高折扣越大（300ms 时打五折）"""
     try:
         return (mbps or 0) * 300.0 / (300.0 + max(0, delay or 0))
     except (TypeError, ValueError):
         return 0
 
 
-def _free_port():
-    s = socket.socket()
-    try:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-    finally:
-        s.close()
-
-
-def _sub_skipped(s):
-    """订阅生成 mihomo provider 时按 filter / exclude-filter（含用户删除的节点）去掉的节点名判定函数，与 mihomo.build_config 同一口径"""
-    from .base import DEFAULT_EXCLUDE
-    from .groups import names_rx, rx, rx_or, sub_removed
-    def parts(pat):  # 反引号分隔的多条正则（mihomo 写法）：命中任一条即算命中；无效的正则忽略
-        return [r for r in (rx(x) for x in str(pat).split("`") if x) if r is not None] if pat else []
-
-    def hit(rs, n):
-        return any(r.search(n) for r in rs)
-    inc = parts(s.get("filter"))
-    exc = s.get("exclude", DEFAULT_EXCLUDE)
-    gone = sub_removed(s)
-    if gone:
-        exc = rx_or(exc, names_rx(gone))
-    exc = parts(exc)
-    return lambda n: bool((inc and not hit(inc, n)) or (exc and hit(exc, n)))
-
-
-def _node_proxies(d):
-    """全部节点的代理配置 {节点名: proxy 字典}：手动节点 + 订阅节点。
-    订阅节点按当前内核取：sing-box 读面板缓存，mihomo 读 provider 缓存文件；另一份作兜底（刚切内核、缓存还没建好时）"""
-    out = {}
-    for n in d.get("nodes") or []:
-        p = n.get("proxy") or {}
-        if isinstance(p, dict) and p.get("name"):
-            out[p["name"]] = p
-    subs = [s for s in d.get("subs") or [] if isinstance(s, dict) and s.get("name")]
-    primary_sb = active_core(d) in ("singbox", "honk")
-
-    def from_sb_cache(names):
-        from .groups import sb_sub_cache, sb_sub_outbounds
-        if primary_sb:
-            # sing-box 核心里订阅节点的 tag 是全局去重后的名字（与手动节点 / 其他订阅同名时叫「名 (2)」，
-            # 用户删除的节点不占名）：按 sb_sub_outbounds 同一口径取，不然「名 (2)」对不上被当成没有配置跳过，
-            # 「名」还可能对到另一个订阅的同名节点上（测的不是核心里那个节点）
-            for lst in sb_sub_outbounds(d).values():
-                for tag, p in lst:
-                    if isinstance(p, dict) and tag not in out:
-                        out[tag] = p
-            return
-        for name in names:
-            for p in (sb_sub_cache(name).get("nodes") or []):
-                if isinstance(p, dict) and p.get("name") and p["name"] not in out:
-                    out[p["name"]] = p
-
-    def from_mh_cache(names):
-        for name in names:
-            try:
-                with open(os.path.join(CONF_DIR, "providers", safe(name) + ".yaml"), encoding="utf-8", errors="ignore") as f:
-                    pairs, bad = mh_sub_nodes(f.read())
-            except (OSError, ValueError):
-                continue
-            if primary_sb:  # 只是兜底：不去核心核对
-                core_names = None
-            else:
-                pj = None if os.environ.get("PANEL_OFFLINE") else core_json("/providers/proxies/" + quote(name, safe=""), timeout=5)
-                core_names = {str(x.get("name")) for x in (pj or {}).get("proxies") or [] if isinstance(x, dict)} if pj else None
-            miss = list(bad)
-            skip = _sub_skipped(by_name.get(name) or {})
-            for mname, p in pairs:
-                if core_names is not None and mname not in core_names:
-                    if not skip(mname):  # 被订阅的筛选 / 排除正则或用户删除去掉的节点本来就不在核心里，不算对不上
-                        miss.append(mname)
-                    continue
-                if mname not in out:
-                    out[mname] = p
-            if miss and not primary_sb:
-                log_err("带宽择优", f"订阅「{name}」有 {len(miss)} 个节点与核心里的名字对不上，不测带宽："
-                        + "、".join(repr(x) for x in miss[:5]) + (" 等" if len(miss) > 5 else ""))
-
-    names = [s["name"] for s in subs]
-    by_name = {s["name"]: s for s in subs}
-    (from_sb_cache if primary_sb else from_mh_cache)(names)
-    # 另一份缓存只补主来源里没有的节点（同名节点以主来源的为准，避免旧缓存的旧参数覆盖新的）
-    (from_mh_cache if primary_sb else from_sb_cache)(names)
-    return out
-
-
-def _mh_link_name(line):
-    """分享链接在 mihomo 里的原始名字（与 mihomo convert 一致）：vmess 取 JSON 的 ps，其余取 # 后面百分号解码的部分；
-    不去首尾空格、不把「+」当空格，没有名字就是空串"""
-    if line[:8].lower() == "vmess://":
-        try:
-            raw = line[8:].split("#", 1)[0].strip()
-            j = json.loads(base64.b64decode(raw.replace("-", "+").replace("_", "/") + "=" * (-len(raw) % 4)).decode("utf-8", "ignore"))
-            if isinstance(j, dict):
-                return str(j.get("ps") or "")
-        except Exception:
-            pass
-    if line[:6].lower() == "ssr://":  # ssr 的名字在 base64 内容的 remarks 参数里（也是 base64）
-        try:
-            from .links import b64d
-            body = b64d(line[6:].split("#", 1)[0])
-            m = re.search(r"[?&]remarks=([^&]*)", body)
-            return b64d(m.group(1)) if m else ""
-        except Exception:
-            return ""
-    return unquote(line.split("#", 1)[1]) if "#" in line else ""
-
-
-def mh_sub_nodes(text):
-    """mihomo 订阅缓存（providers/<订阅>.yaml，核心下载的原始内容）→ ([(核心里的节点名, 面板解析的 proxy)], [对不上的条目])。
-    节点名按 mihomo 的规则算，才能对上核心 /proxies 和整组测速返回的名字：
-    - Clash YAML：名字原样（不去首尾空格），同名只认第一个，name 不是文本的条目核心会丢掉；
-    - 分享链接：名字见 _mh_link_name，重名依次加「-01」「-02」…（每条链接都占计数，包括解析失败的）。"""
-    from .sb_subs import parse_sub_text, sub_yaml
-    from .links import b64d, parse_link
-    from .sb_yaml import text_lines
-    t = text.strip().lstrip("\\ufeff")
-    pairs, bad = [], []
-    if t.startswith("{"):  # sing-box JSON：mihomo 读不了，只能按面板的名字
-        nodes, _ = parse_sub_text(t)
-        return [(p["name"], p) for p in nodes if isinstance(p, dict) and p.get("name")], bad
-    if re.search(r"(?m)^[\\"']?(proxies|proxy-providers)[\\"']?\\s*:", t):
-        seen = set()
-        for i, p in enumerate(sub_yaml(t).get("proxies") or [], 1):
-            if not isinstance(p, dict) or not p.get("type"):
-                continue
-            n = p.get("name")
-            if not isinstance(n, str) or not n:
-                bad.append(f"第 {i} 个节点（名字 {n!r}）")
-                continue
-            if n in seen:
-                continue
-            seen.add(n)
-            pairs.append((n, dict(p)))
-        return pairs, bad
-    body = t
-    if "://" not in t:
-        try:
-            body = b64d(re.sub(r"\\s+", "", t))
-        except Exception:
-            body = ""
-    used = {}
-    for line in [x.strip() for x in text_lines(body) if re.match(r"^\\s*[A-Za-z][\\w+.\\-]*://", x)]:
-        n = _mh_link_name(line)
-        if n in used:  # mihomo uniqueName：「名-01」「名-02」…
-            used[n] += 1
-            n = "%s-%02d" % (n, used[n])
-        else:
-            used[n] = 0
-        try:
-            p = parse_link(line)
-        except Exception:
-            continue
-        pairs.append((n, p))
-    return pairs, bad
-
-
-def _delays(pool=None):
-    """经核心 delay 接口批量测延迟（与健康检查同一口径，只取结果不记录）。返回 ({节点: 延迟}, 错误)。
-    pool 指定时只逐个测池内节点（probe_nodes，与健康检查同一口径，省时间）；否则整组测手动选择组。"""
-    if pool is not None:
-        if not pool:
-            return {}, ""
-        if active_core() in ("singbox", "honk"):
-            res = probe_nodes(list(pool), budget=90)
-            return {n: v for n, v in res.items() if v}, ""
-        # mihomo：/proxies/<名>（probe_nodes 逐个测用的接口）只认顶层代理和策略组，订阅（proxy-provider）节点一律 404，
-        # 结果是「没有结论」被丢掉，指定节点里只剩手动节点能测。改成整组测速（与不指定时同一口径），再按指定的节点过滤
-        res, err = _delays(None)
-        if res is None:
-            return None, err
-        want = set(pool)
-        return {n: v for n, v in res.items() if n in want and v}, ""
-    pg = core_json("/proxies/" + quote(G_MANUAL))
-    if not pg:
-        return None, "核心未运行或手动选择组不存在"
-    members = manual_nodes(pg)
-    code, raw = core("GET", f"/group/{quote(G_MANUAL)}/delay?url={quote(HC)}&timeout=5000", timeout=180)
-    if code not in (200, 504):  # 504：mihomo 全部节点超时，按全部失败处理
-        return None, f"测速接口返回 {code}"
-    data = {}
-    if code == 200:
-        try:
-            data = json.loads(raw)
-        except Exception:
-            return None, "测速结果解析失败"
-    results = merge_delay(members, code, data)
-    if not results:
-        return None, "手动选择组里没有节点"
-    if code == 200 and active_core() in ("singbox", "honk"):
-        # sing-box 整组测速同时只测 10 个：缺席不等于失败，逐个补测；仍无结论的本轮不测带宽
-        results = fill_absent(results, 120)
-    return results, ""
-
-
-def _wait_port(port, timeout=10, proc=None):
-    end = time.time() + timeout
-    while time.time() < end:
-        if proc is not None and proc.poll() is not None:
-            return False  # 实例已退出（配置错误等）：不必等满超时
-        try:
-            with socket.create_connection(("127.0.0.1", port), timeout=1):
-                return True
-        except OSError:
-            time.sleep(0.2)
-    return False
-
-
-def _last_err_line(path):
-    """测试实例日志里最后一条 FATAL / ERROR（去掉颜色码），截 150 字"""
-    try:
-        with open(path, encoding="utf-8", errors="ignore") as f:
-            lines = [re.sub(r"\\x1b\\[[0-9;]*m", "", x).strip() for x in f.read().splitlines()]
-    except OSError:
-        return ""
-    lines = [x for x in lines if x]
-    bad = [x for x in lines if re.search(r"FATAL|ERROR|level=(fatal|error)", x)]
-    last = (bad or lines or [""])[-1]
-    m = re.search(r'msg="(.*)"', last)  # mihomo：time=… level=fatal msg="…"，只要 msg
-    return (m.group(1) if m else last)[-150:]
-
-
-class RateLimited(Exception):
-    """测速地址返回 429：同一出口再测只会继续 429，本轮提前结束"""
-
-
-def _download(port):
-    """经测试实例的 mixed 端口下载测速文件：单连接、DL_TIMEOUT 秒或 DL_MAX 字节，先到先停。返回 Mbps（0 = 没收到数据）"""
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler(
-        {"http": f"http://127.0.0.1:{port}", "https": f"http://127.0.0.1:{port}"}))
-    req = urllib.request.Request(DL_URL, headers={"User-Agent": "Mozilla/5.0"})
-    t0, n = time.time(), 0
-    with opener.open(req, timeout=DL_TIMEOUT + 5) as r:
-        while time.time() - t0 < DL_TIMEOUT and n < DL_MAX:
-            b = r.read(1 << 16)
-            if not b:
-                break
-            n += len(b)
-    dt = max(time.time() - t0, 0.001)
-    return round(n * 8 / dt / 1e6, 1) if n > 0 else 0.0
-
-
-def _fail(name, stage, msg):
-    """单节点失败：记诊断日志（同文案 10 分钟只记一次）+ 最近一次失败原因（供 /api/bwtest 返回）。"""
-    log_err("带宽择优", msg)
-    BW_STATE["last_error"] = {"node": name, "stage": stage, "msg": msg, "t": int(time.time())}
-
-
-def _test_node(name, proxy):
-    """另起一个测试用核心实例测单个节点：最小配置（仅该节点 + 一个 select 组），测完立即杀掉。
-    失败返回 None（调用方不中断整批），失败阶段记到 BW_STATE["last_error"]。"""
-    kind = active_core()
-    bin_path = mh_bin(kind) if kind in ("mihomo", "smart") else SB_BIN
-    if not os.path.isfile(bin_path):
-        _fail(name, "binary", f"核心程序不存在：{bin_path}")
-        return None
-    port = _free_port()
-    tmp = os.path.join(PANEL_DIR, f"bwtest-{os.getpid()}")
-    os.makedirs(tmp, exist_ok=True)
-    proc = None
-    try:
-        p = dict(proxy)
-        p.pop("dialer-proxy", None)  # 落地前置节点在测试实例里不存在，留着会让配置加载失败
-        if kind == "singbox":
-            # sing-box 1.14 已移除 legacy DNS 格式 {"tag","address"}：旧写法配置加载即 FATAL，实例起不来。
-            # 新格式 {"type":"udp","server":...}，不写 detour 就是直连（detour 指 direct 出站反而启动即报错）。
-            o = sb_outbound(p, name)
-            o.pop("detour", None)  # 订阅 JSON 节点的 detour（direct / 同订阅的前置节点）在测试实例里不存在，留着启动即 FATAL
-            cfg = {"log": {"level": "warning"},
-                   "dns": {"servers": [{"type": "udp", "tag": "dns-direct", "server": "223.5.5.5"}]},
-                   "inbounds": [{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": port}],
-                   "outbounds": [{"type": "selector", "tag": G_BW, "outbounds": [name]}],
-                   "route": {"rules": [], "final": G_BW}}
-            if o.get("type") == "wireguard":  # sing-box 1.11 起 WireGuard 是 endpoint（与 build_singbox 一致），写进 outbounds 解析即失败
-                cfg["endpoints"] = [o]
-            else:
-                cfg["outbounds"].insert(0, o)
-            cfg_path = os.path.join(tmp, "config.json")
-            write_json(cfg_path, cfg)
-            cmd = [bin_path, "run", "-c", cfg_path, "-D", tmp]
-        else:
-            p["name"] = MH_TEST_NAME  # 核心里的名字可能为空或带首尾空格，测试实例里统一改名
-            cfg = {"mixed-port": port, "allow-lan": False, "mode": "rule", "log-level": "warning",
-                   "dns": {"enable": True, "nameserver": ["223.5.5.5"], "default-nameserver": ["223.5.5.5"]},
-                   "proxies": [p], "proxy-groups": [{"name": G_BW, "type": "select", "proxies": [MH_TEST_NAME]}],
-                   "rules": [f"MATCH,{G_BW}"]}
-            cfg_path = os.path.join(tmp, "config.yaml")
-            write_json(cfg_path, cfg)  # JSON 是 YAML 的子集，mihomo 可直接读取
-            cmd = [bin_path, "-d", tmp, "-f", cfg_path]
-        log_path = os.path.join(tmp, "core.log")
-        with open(log_path, "wb") as logf:
-            proc = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT)
-        if not _wait_port(port, 10, proc):
-            why = _last_err_line(log_path)
-            _fail(name, "instance", ("测试实例起不来：" + why) if why else "测试实例 10 秒内未启动（端口未监听）")
-            return None
-        try:
-            mbps = _download(port)
-        except urllib.error.HTTPError as e:
-            if e.code == 429:
-                _fail(name, "ratelimit", RATE_LIMIT_MSG)
-                raise RateLimited() from None
-            _fail(name, "download", f"下载失败：{e}"[:150])
-            return None
-        except Exception as e:
-            _fail(name, "download", f"下载失败：{e}"[:150])
-            return None
-        if not mbps:
-            _fail(name, "download", "下载 0 字节")
-            return None
-        return mbps
-    finally:
-        if proc is not None:
-            try:
-                proc.terminate()
-                proc.wait(timeout=5)
-            except Exception:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
-        shutil.rmtree(tmp, ignore_errors=True)
-
-
-def _apply_best(name):
-    """把最高分节点设为「🚀 带宽择优」组的选中（走核心 API，不重启核心）"""
-    code, _ = core("PUT", "/proxies/" + quote(G_BW, safe=""), {"name": name}, timeout=10)
-    if code not in (200, 204):
-        log_err("带宽择优", f"设置 {G_BW} 选中失败：HTTP {code}")
-
-
 def run_round():
-    """执行一轮带宽测试：延迟正常的节点按延迟从低到高取 limit 个，逐个测带宽，最高分设为带宽择优组选中。
-    返回 (成功?, 消息)。失败要隔离：单个节点失败不中断整批"""
-    BW_STATE.update(running=True, current="", done=0, total=0, error="", last_error=None, last_try=time.time())
-    try:
-        d = load()
-        cfg = bw_cfg(d)
-        # 指定节点时只测指定节点（过滤掉改名/删除/已不在订阅里的；全失效则不跑，给出可读提示）
-        pool = None
-        designated = [str(n).strip() for n in (cfg.get("nodes") or []) if str(n).strip()]
-        if designated:
-            pool = bw_resolve(d, designated)["display"]
-            if not pool:
-                BW_STATE["error"] = "指定的节点都已失效（改名/删除/不在订阅里），请重新选择"
-                return False, BW_STATE["error"]
-        delays, err = _delays(pool)
-        if delays is None:
-            BW_STATE["error"] = err or "测速失败"
-            return False, BW_STATE["error"]
-        proxies = _node_proxies(d)
-        nocfg = [n for n, v in delays.items() if v > 0 and n not in proxies]
-        if nocfg:  # 延迟正常但取不到节点配置：记一行诊断，不静默跳过
-            log_err("带宽择优", f"{len(nocfg)} 个节点取不到配置（订阅缓存里对不上核心的名字），本轮不测："
-                    + "、".join(repr(x) for x in nocfg[:5]) + (" 等" if len(nocfg) > 5 else ""))
-        cands = sorted(((n, v) for n, v in delays.items() if v > 0 and n in proxies), key=lambda x: x[1])
-        cands = cands[:max(1, int(cfg.get("limit") or DEFAULT_CFG["limit"]))]
-        BW_STATE["total"] = len(cands)
-        if not cands:
-            BW_STATE["error"] = "没有延迟正常的节点可测（节点可能都不通，或节点配置取不到）"
-            return False, BW_STATE["error"]
-        h = hist()
-        results = {}
-        limited = False
-        for name, delay in cands:
-            BW_STATE["current"] = name
-            try:
-                mbps = _test_node(name, proxies[name])
-            except RateLimited:
-                limited = True  # 同一出口继续测只会一直 429：本轮到此为止，不再对后续节点逐个失败
-                break
-            except Exception as e:
-                log_err("带宽择优", e)
-                BW_STATE["last_error"] = {"node": name, "stage": "error", "msg": str(e)[:150],
-                                          "t": int(time.time())}
-                mbps = None
-            if mbps:
-                h[name] = {"mbps": mbps, "delay": delay, "t": int(time.time())}
-                results[name] = (mbps, delay)
-            BW_STATE["done"] += 1
-        _save_hist(h)
-        BW_STATE["last_run"] = int(time.time())
-        if limited:
-            BW_STATE["last_error"] = {"node": BW_STATE["current"], "stage": "ratelimit", "msg": RATE_LIMIT_MSG,
-                                      "t": int(time.time())}
-        if not results:
-            BW_STATE["error"] = RATE_LIMIT_MSG if limited else "没有节点测出带宽（测试实例起不来或下载失败）"
-            return False, BW_STATE["error"]
-        best = max(results, key=lambda n: score(results[n][0], results[n][1]))
-        BW_STATE["best"] = best
-        _apply_best(best)
-        msg = f"已测 {len(results)}/{len(cands)} 个节点，带宽最优：{best}（{results[best][0]} Mbps，延迟 {results[best][1]} ms）"
-        if limited:
-            BW_STATE["error"] = RATE_LIMIT_MSG
-            msg += "；" + RATE_LIMIT_MSG + "，本轮提前结束"
-        return True, msg
-    finally:
-        BW_STATE.update(running=False, current="")
+    return False, UNSUPPORTED
 
 
 def run_round_bg():
-    """后台线程跑一轮，API 立即返回。已在跑时不重复开始，返回 False"""
-    with _BG_LOCK:
-        if BW_STATE["running"]:
-            return False
-        BW_STATE["running"] = True
-
-    def job():
-        try:
-            run_round()
-        except Exception as e:
-            log_err("带宽择优", e, tb=True)
-            BW_STATE["error"] = str(e)[:120]
-        finally:
-            BW_STATE["running"] = False
-    try:
-        threading.Thread(target=job, daemon=True).start()
-    except Exception:
-        BW_STATE["running"] = False
-        raise
-    return True
+    BW_STATE["error"] = UNSUPPORTED
+    return False
 
 
 def bw_tick(d=None):
-    """定时任务循环调用：启用且到周期时在后台跑一轮"""
-    d = d or load()
-    cfg = bw_cfg(d)
-    if not cfg.get("enabled") or BW_STATE["running"]:
-        return
-    # v9.2.16：一轮在测带宽前就失败（节点全部超时、核心没在跑、指定节点都失效）时 last_run 不更新，
-    # 以前定时循环每 20 秒就重来一轮，每轮都对「🖐️ 手动选择」全部节点测一次延迟。现在失败后至少隔 RETRY_MIN 再试
-    if time.time() - (BW_STATE.get("last_try") or 0) < RETRY_MIN:
-        return
-    h = hist()
-    last = BW_STATE["last_run"] or max([r.get("t", 0) for r in h.values()] or [0])
-    if time.time() - last >= max(600, int(cfg.get("interval") or DEFAULT_CFG["interval"])):
-        run_round_bg()
+    return None
 
 
 def status():
     h = hist()
-    best = BW_STATE["best"]
-    if not best and h:
-        best = max(h, key=lambda n: score(h[n].get("mbps") or 0, h[n].get("delay") or 0))
-    return {"cfg": bw_cfg(), "running": BW_STATE["running"], "current": BW_STATE["current"],
-            "done": BW_STATE["done"], "total": BW_STATE["total"],
-            "last_run": BW_STATE["last_run"] or max([r.get("t", 0) for r in h.values()] or [0]),
-            "best": best, "error": BW_STATE["error"], "last_error": BW_STATE["last_error"], "results": h}
+    return {"cfg": bw_cfg(), "running": False, "current": "", "done": 0, "total": 0,
+            "last_run": max([r.get("t", 0) for r in h.values() if isinstance(r, dict)] or [0]),
+            "best": "", "error": UNSUPPORTED, "last_error": None, "results": h,
+            "unsupported": UNSUPPORTED}
 '''
 _SRC['shunt.ruletest'] = '''"""规则测试"""
 import ipaddress, json, re, socket, threading, time, urllib.request
 from urllib.parse import quote
 
-from .base import MIXED
 from .corehttp import core_json
 from .logstream import core_stream
 
@@ -15159,8 +9043,8 @@ def chain_of(name, proxies):
 
 
 def live_rule(host):
-    """经 mixed 端口对目标发起 CONNECT，同时监听核心日志：
-    优先从 /connections 读取命中规则与链路；节点不通时从日志里的 "dial X (match Rule/payload)" 读取"""
+    """直接对目标发起 TCP 连接（honk eBPF 拦截后按规则分流），同时从 /connections
+    按源端口捕获命中规则与链路。honk 无 mixed 入站口，不再用 CONNECT"""
     logs, stop = [], {}
 
     def reader():
@@ -15171,43 +9055,18 @@ def live_rule(host):
     threading.Thread(target=reader, daemon=True).start()
     time.sleep(0.3)
     s = None
-    try:  # 连不上 mixed 端口（核心没在跑 / 端口被占）也要走 finally 停掉日志线程：以前每测一次就泄漏一个永远挂着的日志连接
-        s = socket.create_connection(("127.0.0.1", MIXED), timeout=8)
-        hp = f"[{host}]:443" if ":" in host else f"{host}:443"
+    try:
+        s = socket.create_connection((host, 443), timeout=8)
         port = str(s.getsockname()[1])
-        s.sendall(f"CONNECT {hp} HTTP/1.1\\r\\nHost: {hp}\\r\\n\\r\\n".encode())
-        try:
-            first = s.recv(256).decode("latin1").split("\\r\\n")[0]
-        except socket.timeout:
-            first = "(等待超时)"
-        src = re.compile(r"(?:127\\.0\\.0\\.1|\\[?::1\\]?):" + port + r"\\b")
         for _ in range(10):
             c = core_json("/connections") or {}
             for x in c.get("connections") or []:
                 m = x.get("metadata") or {}
-                if str(m.get("sourcePort")) == port and m.get("sourceIP") in ("127.0.0.1", "::1"):
+                if str(m.get("sourcePort")) == port:
                     return {"method": "live", "rule": x.get("rule"), "payload": x.get("rulePayload", ""),
-                            "chain": list(reversed(x.get("chains") or [])), "note": "连接已建立"}
-            for line in list(logs):
-                try:
-                    msg = json.loads(line).get("payload", "")
-                except Exception:
-                    continue
-                if not src.search(msg):
-                    continue
-                m = re.search(r"dial (.+?) \\(match (\\w+)/(.*?)\\) .*? error: (.*)", msg)
-                if m:
-                    proxies = (core_json("/proxies") or {}).get("proxies") or {}
-                    return {"method": "live", "rule": m.group(2), "payload": m.group(3),
-                            "chain": chain_of(m.group(1), proxies), "note": "节点连接失败：" + m.group(4)[:200]}
-                m = re.search(r"match (\\w+)\\((.*?)\\) using (.+)$", msg)
-                if m:
-                    proxies = (core_json("/proxies") or {}).get("proxies") or {}
-                    pol = m.group(3).split("[")[0].strip()
-                    return {"method": "live", "rule": m.group(1), "payload": m.group(2),
-                            "chain": chain_of(pol, proxies), "note": "连接已结束"}
+                            "chain": list(reversed(x.get("chains") or [])), "note": "连接已建立（honk eBPF 分流）"}
             time.sleep(0.3)
-        return {"error": "未捕获到连接（" + first + "）"}
+        return {"error": "未在 /connections 捕获到连接（honk 可能未运行或连接太快结束）"}
     finally:
         if s is not None:
             s.close()
@@ -15228,13 +9087,8 @@ def static_rule(host):
         if ips is None:
             if is_ip(host):
                 ips = [ipaddress.ip_address(host)]
-            else:  # 经 mihomo 的 DNS 解析（按 nameserver-policy 分流），不用本机系统 DNS，避免把国外域名泄露给本机上游
-                ips = []
-                for qt in ("A", "AAAA"):
-                    j = core_json(f"/dns/query?name={quote(host)}&type={qt}", timeout=8) or {}
-                    for a in j.get("Answer") or []:
-                        if a.get("type") in (1, 28) and is_ip(str(a.get("data"))):
-                            ips.append(ipaddress.ip_address(a["data"]))
+            else:  # 经 honk DNS 路由解析（53 端口查询被 eBPF 拦截分流）
+                ips = [ipaddress.ip_address(x) for x in _dns_lookup(host)]
         return ips
 
     for r in rules:
@@ -15300,19 +9154,17 @@ def rule_test(target):
 
 
 def _dns_lookup(host):
-    """经核心 /dns/query 解析（与 static_rule 同一口径：按 nameserver-policy 分流，不用本机系统 DNS）。
-    核心没跑时返回空列表，不抛异常"""
-    ips = []
-    for qt in ("A", "AAAA"):
-        j = core_json(f"/dns/query?name={quote(host)}&type={qt}", timeout=8) or {}
-        for a in j.get("Answer") or []:
-            if a.get("type") in (1, 28) and is_ip(str(a.get("data"))):
-                ips.append(str(a["data"]))
-    return ips
+    """经 honk DNS 路由解析 A 记录。核心没跑时返回空列表，不抛异常"""
+    try:
+        from .dnsleak import dns_probe_ip
+        return dns_probe_ip(host)[1]
+    except Exception:
+        return []
 
 
 def _fetch(url, proxy, timeout=10):
-    """经代理 / 直连 GET 一次：返回 {ok, status, ms} 或 {ok: False, error, ms}"""
+    """GET 一次（honk 无 mixed 口，proxy/direct 都由 eBPF 按规则分流，结果相同）：
+    返回 {ok, status, ms} 或 {ok: False, error, ms}"""
     from .sysopt import proxy_opener
     t0 = time.time()
     try:
@@ -15325,7 +9177,7 @@ def _fetch(url, proxy, timeout=10):
 
 
 def _exit_ip():
-    """经代理查出口 IP（轻量回显）。拿不到时返回空串，不影响其他结果"""
+    """查出口 IP（经 honk 分流）。拿不到时返回空串，不影响其他结果"""
     try:
         from .sysopt import proxy_opener
         with proxy_opener(True).open(IP_ECHO, timeout=8) as r:
@@ -15336,7 +9188,7 @@ def _exit_ip():
 
 
 def route_verify(target):
-    """真实路由验证：命中规则 / 策略链（复用 rule_test）+ 真实请求（代理 vs 直连）+ DNS 解析 + 出口 IP。
+    """真实路由验证：命中规则 / 策略链（复用 rule_test）+ 真实请求 + DNS 解析 + 出口 IP。honk 下 proxy/direct 两次请求都走 eBPF 分流，结果一致。
     核心没跑、目标不通时返回可读的错误，不抛 500"""
     host = clean_target(target)
     if not host:
@@ -15361,7 +9213,7 @@ TICKETS = {}  # 日志流（EventSource 无法带请求头）用的一次性票�
 
 
 def core_stream(path, sink, stop, idle=None):
-    """以原始 socket 读取 mihomo 的 chunked JSON 行流，逐行回调 sink；stop 被置位或连接断开时结束。
+    """以原始 socket 读取 honk 的 chunked JSON 行流，逐行回调 sink；stop 被置位或连接断开时结束。
     idle: 超过该秒数没有数据视为断线（/traffic /memory 每秒推送，可用来发现半开连接）"""
     d = load()
     s = socket.create_connection((CTRL_HOST, CTRL_PORT), timeout=10)
@@ -15382,7 +9234,7 @@ def core_stream(path, sink, stop, idle=None):
             if h.lower().startswith(b"transfer-encoding:") and b"chunked" in h.lower():
                 chunked = True
         if " 200" not in status:
-            raise IOError("mihomo 返回 " + status.strip())
+            raise IOError("honk 返回 " + status.strip())
         buf = b""
         while not stop.get("stop"):
             if chunked:
@@ -15427,23 +9279,18 @@ from collections import deque
 from urllib.parse import quote
 
 from .errlog import log_err
-from .base import AB_DIR, AB_VIDEO_ALLOW, AB_STATS_FILE, CONF_DIR, FAKEIP_NETS, UA, dl_check, read_full, udp_dns_query
+from .base import AB_DIR, AB_VIDEO_ALLOW, AB_STATS_FILE, FAKEIP_NETS, UA, dl_check, read_full, udp_dns_query
 from .data import _atomic_write, load, read_json, write_json
-from .mihomo import build_config
 from .core import reload_core
-from .corehttp import core
-from .sb_common import active_core
 from .notify import core_alive
-from .sb_config import sb_sync_assets
 from .sysopt import proxy_opener
 from .ruletest import clean_target
 from .logstream import core_stream
-from .ruleutil import DOMAIN_RX, adblock_providers, idna_domain, strip_comment
-from .sb_yaml import text_lines, trim_line
-# 订阅 AdGuard/ABP（||domain^、@@||domain^）、hosts（0.0.0.0 domain）与纯域名列表，转换为 mihomo
-# behavior=domain / format=text 的本地 rule-provider 文件：
+from .ruleutil import DOMAIN_RX, idna_domain, strip_comment
+from .yaml_lite import text_lines, trim_line
+# 订阅 AdGuard/ABP（||domain^、@@||domain^）、hosts（0.0.0.0 domain）与纯域名列表，解析成本地域名文件：
 #   ||a.com^ → "+.a.com"（含子域）；hosts / 纯域名 → "a.com"（仅该域名，与 AdGuard Home 语义一致）
-# 规则：AND,((RULE-SET,ad-xxx),(NOT,((RULE-SET,ad-allow)))),REJECT  —— 白名单优先，且被放行的域名继续走正常分流
+# honk 生成配置时把这些域名内联成 domain()/qname() 规则，白名单优先于黑名单
 CLASH_RX = re.compile(r"^(domain|domain-suffix),([^,\\s]+)(?:,.*)?$")
 # ||a.com^ 拦截 a.com 及子域；|a.com^（AdGuard DNS 语法）只拦截 a.com 本身
 ABP_RX = re.compile(r"^(@@)?(\\|\\|?)([^\\^/|$]+)\\^\\|?(?:\\$(.*))?$")
@@ -15700,7 +9547,7 @@ def _ab_compose(d):
     ab = d["adblock"]
     bs, be, _, _, _ = parse_filter("\\n".join(ab.get("black") or []), plain_suffix=True)
     write_lines(os.path.join(AB_DIR, "custom.txt"), domain_lines(bs, be)[0])
-    for key, fn in AB_SCOPED_BLACK:  # 分范围的自定义黑名单：空的写成空文件，adblock_providers 不会引用
+    for key, fn in AB_SCOPED_BLACK:  # 分范围的自定义黑名单
         bs, be, _, _, _ = parse_filter("\\n".join(ab.get(key) or []), plain_suffix=True)
         write_lines(os.path.join(AB_DIR, fn), domain_lines(bs, be)[0])
     ws, we, was, wae, _ = parse_filter("\\n".join(ab.get("white") or []), plain_suffix=True)
@@ -15717,7 +9564,7 @@ def _ab_compose(d):
             _read_domains(os.path.join(AB_DIR, l["id"] + ".imp.txt"), bsuf, bex)
     write_lines(os.path.join(AB_DIR, "allow.txt"), domain_lines(suffix, exact)[0])
     write_lines(os.path.join(AB_DIR, "important.txt"), domain_lines(bsuf, bex)[0])
-    # 没有 $important 拦截时放行名单没用：写成空文件，adblock_providers 不引用（免得多一个规则集）
+    # 没有 $important 拦截时放行名单没用：写成空文件
     write_lines(os.path.join(AB_DIR, "allow-important.txt"), domain_lines(isuf, iex)[0] if bsuf or bex else [])
 
 
@@ -15737,30 +9584,8 @@ def ab_builtin_refresh(d):
     return True
 
 
-def config_text(d):
-    return json.dumps(build_config(d), ensure_ascii=False, indent=2)
-
-
 def ab_apply():
-    """列表文件变化后让核心生效：配置结构没变时只刷新对应 rule-provider，否则走完整的校验 + 重载"""
-    d = load()
-    if active_core(d) == "honk":  # honk 广告拦截走 category-ads-all + 自定义黑白名单，改完直接重载
-        AB_CACHE.clear()
-        return reload_core()
-    if active_core(d) == "singbox":  # 广告列表转换成 sing-box 规则集后重载
-        sb_sync_assets(d)
-        AB_CACHE.clear()
-        return reload_core()
-    try:
-        with open(os.path.join(CONF_DIR, "config.yaml")) as f:
-            same = f.read() == config_text(d)
-    except OSError:
-        same = False
-    if same:
-        for name in adblock_providers(d)[0]:
-            core("PUT", "/providers/rules/" + quote(name, safe=""), timeout=60)
-        AB_CACHE.clear()
-        return True, "规则已刷新"
+    """列表文件变化后让 honk 生效：重新生成 config.dae（列表域名内联其中）并重载"""
     AB_CACHE.clear()
     return reload_core()
 
@@ -15959,9 +9784,9 @@ def is_fake_ip(host):
 
 
 class AdStats:
-    """订阅 mihomo info 日志，统计命中广告规则 (REJECT) 的连接；另按小时统计全部连接请求数、拦截数和 DNS 解析耗时（概览「域名过滤」）"""
-    RX = re.compile(r"--> (\\S+?):\\d+ match .*?RuleSet[,(](ad-[0-9a-z]+)\\).* using REJECT")
-    RX_ALL = re.compile(r"--> \\S+ (?:match|doesn't match)")
+    """订阅 honk info 日志，统计命中广告拦截 (block/reject) 的连接；另按小时统计请求数、拦截数和 DNS 解析耗时（概览「域名过滤」）"""
+    RX = re.compile(r"([a-z0-9_\\-]+(?:\\.[a-z0-9_\\-]+)+).*?\\b(?:block|reject)\\b", re.I)
+    RX_ALL = re.compile(r"\\b(?:match|routing|outbound|dial)\\b", re.I)
     REQ_BATCH = 100  # req 计数攒批：攒够这么多行或持锁时一次性合并，减少逐行加锁
 
     def __init__(self):
@@ -15971,10 +9796,22 @@ class AdStats:
         self.data.setdefault("hours", {})
         self.data.setdefault("dns5", {})
         self.dns_recent = deque(self.data.get("dns_recent") or [], maxlen=60)  # 最近 60 次原始耗时，刚启动时画曲线用
-        # 最近 100 条 DNS 查询结果（sing-box debug 日志）：c 缓存命中 / u 上游应答 / n 查无此名 / f 其他失败
+        # 最近 100 条 DNS 查询结果：c 缓存命中 / u 上游应答 / n 查无此名 / f 其他失败
         self.dnsq = deque(str(self.data.get("dnsq") or "")[-100:], maxlen=100)
         self.saved = time.time()
         self._req_batch = 0  # 未持锁攒批的 req 增量（sink 系单线程调用，无竞争）
+
+    def flush(self):
+        """统计落盘（sink 里每 60 秒、关机时调用）"""
+        with self.lock:
+            self._merge_req_locked()
+            self.data["dns_recent"] = list(self.dns_recent)
+            self.data["dnsq"] = "".join(self.dnsq)
+            try:
+                write_json(AB_STATS_FILE, self.data)
+            except OSError:
+                pass
+            self.saved = time.time()
 
     def hour(self):
         return self.data["hours"].setdefault(time.strftime("%Y-%m-%d %H"), {"req": 0, "blk": 0, "dns": [0, 0]})
@@ -16013,161 +9850,34 @@ class AdStats:
                 b["top"] = dict(sorted(b["top"].items(), key=lambda x: -x[1])[:2000])
 
     def sink(self, line):
-        # 子串预过滤：两个正则都要求 payload 含 "-->"，绝大多数日志行直接跳过 json 解析
-        if "-->" not in line:
+        """honk info 日志：含 block/reject 且能提取域名的行记一次拦截（honk 日志不带列表名，统一记 custom）"""
+        low = line.lower()
+        if "block" not in low and "reject" not in low and "match" not in low:
             return
         try:
-            msg = json.loads(line).get("payload", "")
+            msg = json.loads(line).get("payload", line)
         except Exception:
-            return
+            msg = line
         if self.RX_ALL.search(msg):
             self._req_batch += 1
             if self._req_batch >= self.REQ_BATCH:
                 with self.lock:
                     self._merge_req_locked()
-        if "REJECT" in msg:
+        if "block" in msg.lower() or "reject" in msg.lower():
             m = self.RX.search(msg)
             if m:
-                self.hit(m.group(1), m.group(2))
+                self.hit(m.group(1), "ad-custom")
         if time.time() - self.saved > 60:
             self.flush()
-
-    SB_LINE = re.compile(r"^\\[(\\d+) \\d+ms\\] (.*)$")
-    SB_TO = re.compile(r"inbound/(\\w+)\\[([^\\]]+)\\]: inbound (?:packet )?connection to (\\S+?):\\d+$")
-    SB_SNIFF = re.compile(r"router: sniffed (?:packet )?protocol: \\w+, domain: (\\S+)")
-    SB_FAKE = re.compile(r"router: found fakeip domain: (\\S+)")
-    SB_REJ = re.compile(r"router: match\\[\\d+\\] .*?\\brule_set=(ad-[0-9a-z]+).*=> reject")
-    SB_QN = re.compile(r"dns: exchange (\\S+?)\\.? IN ")
-    SB_DQ = re.compile(r"^dns: (cached|exchanged) \\S+ ([A-Z]+) \\d+$")
-    SB_DREJ = re.compile(r"dns: match\\[\\d+\\] .*?\\brule_set=(ad-[0-9a-z]+).*=> (?:predefined|reject)")
-
-    def sink_sb(self, line):
-        """sing-box debug 日志：按连接 ID 记住目标域名，命中 ad- 规则集的 reject / DNS 拦截记为一次拦截"""
-        # 子串预过滤：各分支的 body 关键字，绝大多数 debug 行直接跳过 json 解析
-        if "inbound/" not in line and "sniffed" not in line and "reject" not in line and "dns: " not in line and "fakeip" not in line:
-            return
-        try:
-            msg = json.loads(line).get("payload", "")
-        except Exception:
-            return
-        m = self.SB_LINE.match(msg)
-        if not m:
-            return
-        cid, body = m.group(1), m.group(2)
-        hosts = self.__dict__.setdefault("_sb_hosts", {})
-        if len(hosts) > 5000:
-            hosts.clear()
-        m = self.SB_TO.search(body)
-        if m:
-            if m.group(2) != "dns-in":
-                hosts[cid] = m.group(3)
-                self._req_batch += 1
-                if self._req_batch >= self.REQ_BATCH:
-                    with self.lock:
-                        self._merge_req_locked()
-        elif "sniffed" in body:
-            m = self.SB_SNIFF.search(body)
-            if m:
-                hosts[cid] = m.group(1)
-        elif "found fakeip domain" in body:
-            # 透明代理进来的目标是 198.18.x.x，sing-box 按 Fake-IP 映射还原出域名再匹配规则；
-            # 以前只记了入站的 IP，嗅探不到域名（QUIC、非 TLS 等）时排行里就出现 198.18.0.11 这样的地址
-            m = self.SB_FAKE.search(body)
-            if m and (cid not in hosts or is_fake_ip(hosts[cid])):
-                hosts[cid] = m.group(1)
-        elif "=> reject" in body:
-            m = self.SB_REJ.search(body)
-            if m:
-                self.hit(hosts.pop(cid, "?"), m.group(1))
-        elif body.startswith("dns: "):
-            q = self.SB_DQ.match(body)
-            if q:  # 每次查询的汇总行「dns: cached|exchanged 域名 RCODE TTL」（逐条记录行带 IN，不匹配）
-                rc = q.group(2)
-                self.__dict__.setdefault("dnsq", deque(maxlen=100)).append("n" if rc == "NXDOMAIN" else "f" if rc != "NOERROR" else "c" if q.group(1) == "cached" else "u")
-                return
-            if body.startswith(("dns: exchange failed", "dns: lookup failed")):
-                self.__dict__.setdefault("dnsq", deque(maxlen=100)).append("f")
-            m = self.SB_QN.search(body)
-            if m:
-                hosts["q" + cid] = m.group(1)
-            else:
-                m = self.SB_DREJ.search(body)
-                if m:
-                    self.hit(hosts.pop("q" + cid, "?"), m.group(1))
-        if time.time() - self.saved > 60:
-            self.flush()
-
-    def flush(self):
-        with self.lock:
-            self._merge_req_locked()
-            keep = sorted(self.data["days"])[-2:]
-            self.data["days"] = {k: self.data["days"][k] for k in keep}
-            hk = sorted(self.data["hours"])[-48:]
-            self.data["hours"] = {k: self.data["hours"][k] for k in hk}
-            dk = sorted(self.data["dns5"])[-288:]
-            self.data["dns5"] = {k: self.data["dns5"][k] for k in dk}
-            self.data["dns_recent"] = list(self.dns_recent)
-            self.data["dnsq"] = "".join(getattr(self, "dnsq", ()))
-            for b in self.data["days"].values():
-                b["top"] = dict(sorted(b["top"].items(), key=lambda x: -x[1])[:500])
-            write_json(AB_STATS_FILE, self.data)
-        self.saved = time.time()
-
-    def today(self):
-        with self.lock:
-            return int((self.data["days"].get(time.strftime("%Y-%m-%d")) or {}).get("count", 0))
-
-    def report(self):
-        with self.lock:
-            days = copy.deepcopy(self.data["days"])
-            hours = copy.deepcopy(self.data["hours"])
-            d5 = dict(self.data["dns5"])
-            recent = list(self.dns_recent)
-            dq = "".join(getattr(self, "dnsq", ()))
-        b = days.get(time.strftime("%Y-%m-%d"), {"count": 0, "top": {}, "lists": {}})
-        now = int(time.time() // 3600 * 3600)
-        h24 = []
-        for i in range(23, -1, -1):  # 最近 24 个小时段，缺的补 0
-            k = time.strftime("%Y-%m-%d %H", time.localtime(now - i * 3600))
-            e = hours.get(k) or {"req": 0, "blk": 0, "dns": [0, 0]}
-            h24.append({"h": k[-2:], "req": e["req"], "blk": e["blk"], "dns": round(e["dns"][0] / e["dns"][1], 1) if e["dns"][1] else None})
-        top = [(k, v) for k, v in b["top"].items() if k != "?" and not is_fake_ip(k)]  # 旧版本记下的 Fake-IP 也不显示
-        return {"today": b["count"], "top": sorted(top, key=lambda x: -x[1])[:20], "lists": b["lists"],
-                "days": [{"date": k, "count": days[k]["count"]} for k in sorted(days)], "hours": h24,
-                "dns": self.dns_report(d5, recent),
-                "dnsq": {"total": len(dq), "cached": dq.count("c"), "upstream": dq.count("u"), "nx": dq.count("n"), "fail": dq.count("f"),
-                         "core": active_core()}}
-
-    @staticmethod
-    def dns_report(d5, recent):
-        """解析耗时：24 小时 288 个 5 分钟段（null = 该段没采样）；有效段不足 2 个时（刚安装 / 刚重启）用最近的原始采样画曲线"""
-        now = int(time.time() // 300 * 300)
-        seg = []
-        for i in range(287, -1, -1):
-            t = time.localtime(now - i * 300)
-            b = d5.get(time.strftime("%Y-%m-%d %H:", t) + "%02d" % (t.tm_min // 5 * 5))
-            seg.append(round(b[0] / b[1], 1) if b and b[1] else None)
-        vals = [v for v in seg if v is not None]
-        tot = sum(b[0] for b in d5.values() if b[1])
-        cnt = sum(b[1] for b in d5.values() if b[1])
-        return {"avg": round(tot / cnt, 1) if cnt else None, "last": recent[-1] if recent else None, "samples": cnt,
-                "series": seg if len(vals) >= 2 else recent[-30:], "mode": "5min" if len(vals) >= 2 else "recent",
-                "core": active_core()}
 
     def dns_probe(self):
         """经核心解析器查随机子域名（绕过缓存）：国内域名走直连 DNS、国外域名走代理 DNS，记录平均耗时"""
-        sb = active_core() in ("singbox", "honk")  # sing-box / honk 的 Clash API 没有 /dns/query，改为直接向 dns-in(1053) 发 UDP 查询
         ms = []
         for base in ("baidu.com", "google.com"):
             name = "shunt-%s.%s" % (secrets.token_hex(4), base)
             st = time.time()
-            if sb:
-                # 查 TXT 而不是 A：fake-ip 模式下 A / AAAA 由 dns-fake 立即返回假地址，以前测出来恒为 1~2 ms，
-                # 还每分钟往 Fake-IP 映射表里塞两个随机域名；TXT 照常按国内 / 国外分流到真实上游
-                ok = udp_dns_query(name, 1053, timeout=8, qtype=16)
-            else:
-                code, _ = core("GET", f"/dns/query?name={name}&type=A", timeout=8)
-                ok = code == 200
+            # 向公网 DNS 地址发 TXT 查询，honk eBPF 拦截 53 后按国内/国外分流到真实上游
+            ok = udp_dns_query(name, 53, host="8.8.8.8", timeout=8, qtype=16)
             if ok:
                 ms.append(max(1, int((time.time() - st) * 1000)))
         if ms:
@@ -16185,11 +9895,54 @@ class AdStats:
             n += 1
             time.sleep(10 if n < 3 else 60)
 
+    def today(self):
+        """今天（本地自然日）拦截数"""
+        with self.lock:
+            return (self.data["days"].get(time.strftime("%Y-%m-%d")) or {}).get("count", 0)
+
+    def report(self):
+        """广告拦截页 / 概览「域名过滤」：今日拦截、域名排行、各列表命中、近 24 小时请求/拦截/DNS 耗时"""
+        with self.lock:
+            self._merge_req_locked()
+            today_key = time.strftime("%Y-%m-%d")
+            day = self.data["days"].get(today_key) or {"count": 0, "top": {}, "lists": {}}
+            top = sorted(day.get("top", {}).items(), key=lambda x: -x[1])[:20]
+            days = [{"date": k, "count": v.get("count", 0)}
+                    for k, v in sorted(self.data["days"].items())[-14:]]
+            now = time.time()
+            hours = []
+            for i in range(23, -1, -1):
+                k = time.strftime("%Y-%m-%d %H", time.localtime(now - i * 3600))
+                h = self.data["hours"].get(k) or {"req": 0, "blk": 0, "dns": [0, 0]}
+                dns = h.get("dns") or [0, 0]
+                hours.append({"hour": k, "req": h.get("req", 0), "blk": h.get("blk", 0),
+                              "dns": round(dns[0] / dns[1]) if len(dns) > 1 and dns[1] else None})
+            series, samples, total = [], 0, 0
+            for i in range(287, -1, -1):  # 近 24 小时、5 分钟一段
+                t = time.localtime(now - i * 300)
+                k = time.strftime("%Y-%m-%d %H:", t) + "%02d" % (t.tm_min // 5 * 5)
+                b = self.data["dns5"].get(k)
+                if b and len(b) > 1 and b[1]:
+                    series.append(round(b[0] / b[1])); samples += b[1]; total += b[0]
+                else:
+                    series.append(None)
+            recent = list(self.dns_recent)
+            if samples:
+                dns = {"avg": round(total / samples), "series": series, "samples": samples,
+                       "mode": "24h", "last": recent[-1] if recent else None}
+            elif recent:
+                dns = {"avg": round(sum(recent) / len(recent)), "series": recent,
+                       "samples": len(recent), "mode": "recent", "last": recent[-1]}
+            else:
+                dns = {"avg": None, "series": [], "samples": 0, "mode": "24h", "last": None}
+            return {"today": day.get("count", 0), "top": [[k, v] for k, v in top],
+                    "lists": dict(day.get("lists", {})), "days": days, "hours": hours,
+                    "dns": dns, "dnsq": "".join(self.dnsq)}
+
     def loop(self):
         while True:
             try:
-                sb = active_core() == "singbox"  # sing-box 的规则命中只在 debug 级别日志里
-                core_stream("/logs?level=debug" if sb else "/logs?level=info", self.sink_sb if sb else self.sink, {})
+                core_stream("/logs?level=info", self.sink, {})
             except OSError:  # 内核未运行 / 断线，稍后重连
                 pass
             except Exception as e:
@@ -16223,7 +9976,7 @@ def live_loop(path):
             LIVE.update({k: j.get(k, 0) for k in ("up", "down")})
             if "upTotal" in j or "downTotal" in j:
                 LIVE.update(upTotal=j.get("upTotal", 0), downTotal=j.get("downTotal", 0), _nototal=False)
-            else:  # sing-box 的 /traffic 不带累计值：改由 /api/live 按需从连接快照取。以前这里每 2 秒全量抓一次 /connections，
+            else:  # honk 的 /traffic 不带累计值：改由 /api/live 按需从连接快照取。以前这里每 2 秒全量抓一次 /connections，
                 LIVE["_nototal"] = True  # 没人打开面板也 24 小时不停（几百个连接时每次几百 KB JSON）
             LIVE["t"] = time.time()
     while True:
@@ -16276,7 +10029,6 @@ import re, threading, time
 from .core import conns_snapshot
 from .corehttp import core_json
 from .latency import proxies_merged
-from .sb_common import active_core
 
 _ST = {"t": 0.0, "prev": {}, "res": None, "rt": 0.0}
 _RT = {"t": 0.0, "tops": None}  # 规则引用的顶层组：/rules 与模式只在重载 / 切换模式时变，缓存 5 秒
@@ -16291,27 +10043,11 @@ def _is_group(px, n):
     return isinstance(n, str) and n and isinstance(px.get(n), dict) and px[n].get("all") is not None
 
 
-_SB_ROUTE = re.compile(r"^route\\((.*)\\)$", re.S)
-
-
-def _sb_target(px, proxy):
-    """sing-box /rules 的 proxy 是动作描述：route(出站[,选项…]) / reject / resolve / sniff / hijack-dns / route-options(…)，
-    只有 route(…) 把流量交给出站"""
-    m = _SB_ROUTE.match(proxy or "")
-    if not m:
-        return None
-    body = m.group(1)
-    return body if body in px else body.split(",", 1)[0].strip()
-
-
-def rule_tops(px, rules, mode="rule", kind="mihomo"):
+def rule_tops(px, rules, mode="rule", kind="honk"):
     """规则真正引用到的策略组（按规则顺序去重），即流量入口：
-    - mihomo / Smart：/rules 每条的 proxy 就是目标；MATCH 是兜底，之后的规则不再生效。
-      全局模式只走 GLOBAL 当前选中的组，直连模式不走任何组。
-    - sing-box：/rules 的 proxy 形如 route(出站)；带 clash_mode= 的规则只在对应模式下生效（全局模式那条吃掉全部流量）；
-      route.final 不在 /rules 里，clash API 把它作为 GLOBAL 的 now（GLOBAL.all 也把它排第一），作为最后的兜底。
-    只保留策略组（DIRECT / REJECT / 单个节点不算）；负载均衡组也保留，由 _active_lb 标记在用（_walk_chain 遇到它不出链路卡片）。
-    rules 为 None（核心没应答）时返回 None，由调用方退回旧口径。"""
+    /rules 每条的 proxy 就是目标；MATCH 是兜底，之后的规则不再生效。
+    全局模式只走 GLOBAL 当前选中的组，直连模式不走任何组。
+    只保留策略组；rules 为 None（核心没应答）时返回 None，由调用方退回旧口径。"""
     if not isinstance(px, dict) or rules is None:
         return None
     mode = str(mode or "rule").lower()
@@ -16322,22 +10058,6 @@ def rule_tops(px, rules, mode="rule", kind="mihomo"):
             out.append(n)
 
     gl = px.get("GLOBAL") if isinstance(px.get("GLOBAL"), dict) else {}
-    if kind == "singbox":
-        for r in rules:
-            if not isinstance(r, dict):
-                continue
-            pl = str(r.get("payload") or "")
-            cm = re.findall(r"clash_mode=(\\S+)", pl)
-            if cm and cm[0].lower() != mode:
-                continue
-            t = _sb_target(px, str(r.get("proxy") or ""))
-            if t is None:
-                continue
-            add(t)
-            if cm and pl.strip() == "clash_mode=" + cm[0]:  # 只按模式匹配的规则（全局模式）：后面的规则都到不了
-                return out
-        add(gl.get("now"))  # route.final
-        return out
     if mode == "direct":
         return out
     if mode == "global":
@@ -16589,7 +10309,7 @@ def lb_topo_now():
         _ST["snap"] = snap
         tops = None
         try:
-            rr = _rules_now(active_core())
+            rr = _rules_now("honk")
             if rr is not None:
                 tops = rule_tops(px, rr[0], rr[1], rr[2])
             elif _ST.get("tops") is not None:  # 核心这次没应答 /rules：沿用上次的顶层组
@@ -16604,13 +10324,13 @@ def lb_topo_now():
 _SRC['shunt.logclean'] = '''"""日志自动清理"""
 import os, re, time
 
-from .base import LOG_FILES, MIHOMO_LOG
+from .base import LOG_FILES, CORE_LOG
 from .data import load
 LOG_STATE = {"last": 0, "trimmed": []}
 # init.d/shunt-core 的 start_pre 每次启动都 `: > mihomo.log` 清空核心日志：核心崩溃后看门狗 / 面板一重启，崩溃原因就没了。
 # 面板在 rc-service start / restart 之前把当前日志末尾另存到 mihomo.log.prev（追加，最多 PREV_KEEP 行，按次分隔），
 # 「日志」页在当前日志很短（刚重启）时把它一起显示
-PREV_LOG = MIHOMO_LOG + ".prev"
+PREV_LOG = CORE_LOG + ".prev"
 PREV_RUN_LINES = 200
 PREV_KEEP = 600
 _ANSI = re.compile(r"\\x1b\\[[0-9;]*m")
@@ -16636,7 +10356,7 @@ def core_log_keep(why="重启核心"):
     """启动 / 重启核心之前调用：把当前核心日志最后 PREV_RUN_LINES 行追加到 PREV_LOG（先写临时文件再改名）。
     日志为空（已经被清过）时不动 PREV_LOG，免得连续重启把真正的崩溃记录覆盖掉。
     上次运行里有 panic / fatal 时记入面板错误（「诊断」页可见）。返回是否保存了"""
-    cur = _tail_lines(MIHOMO_LOG, PREV_RUN_LINES)
+    cur = _tail_lines(CORE_LOG, PREV_RUN_LINES)
     if not any(l.strip() for l in cur):
         return False
     old = _tail_lines(PREV_LOG, PREV_KEEP)
@@ -16655,7 +10375,7 @@ def core_log_keep(why="重启核心"):
         print("save prev core log", e, flush=True)
         return False
     try:  # 已存过：清空当前日志，免得 init.d 的 start_pre 再存一遍
-        open(MIHOMO_LOG, "w").close()
+        open(CORE_LOG, "w").close()
     except OSError:
         pass
     bad = [l.strip() for l in cur if _FATAL.search(l)]
@@ -16668,7 +10388,7 @@ def core_log_keep(why="重启核心"):
 def core_log_text(n=300):
     """「日志」页显示的核心日志：当前日志末尾 n 行；当前日志不足 n 行（刚重启过）时，前面补上 PREV_LOG 的末尾，
     这样核心崩溃 / 被重启后仍能看到上次退出前的报错"""
-    cur = _tail_lines(MIHOMO_LOG, n)
+    cur = _tail_lines(CORE_LOG, n)
     if len(cur) >= n:
         return "\\n".join(cur)
     prev = _tail_lines(PREV_LOG, n - len(cur))
@@ -16735,11 +10455,9 @@ from .data import load, read_json, write_json
 from .core import refresh_regions, reload_core
 from .corehttp import core, core_json
 from .nodeprobe import fill_absent, manual_nodes
-from .sb_common import active_core
 from .notify import core_alive
-from .groups import sb_sub_cache
-from .sb_subs import sb_update_subs
-from .sb_config import sb_sync_assets
+from .groups import sub_cache
+from .subs import update_subs
 from .sysopt import svc_restart
 from .notify import WD
 from .latency import bg_fetch, bg_meta, bg_meta_save
@@ -16802,67 +10520,8 @@ def sched_event(msg):
     print(time.strftime("%F %T"), "[schedule]", msg, flush=True)
 
 
-MH_SAME_NOTE = "（节点与更新前完全相同：mihomo 拿到的订阅内容没有变化，或机场回复了 304 未修改）"
-
-
-def mh_provider_names(name):
-    """mihomo 里某个订阅（proxy-provider）当前的节点名列表；核心没应答 / 没有这个订阅时返回 None"""
-    j = core_json("/providers/proxies/" + quote(name, safe=""), timeout=5)
-    if not isinstance(j, dict) or not isinstance(j.get("proxies"), list):
-        return None
-    return [x.get("name") for x in j["proxies"] if isinstance(x, dict)]
-
-
-def mh_unchanged_note(before, after):
-    """mihomo 更新订阅前后节点名单完全一样时给出提示。mihomo 默认开启 ETag：机场 / CDN 回复 304，
-    或返回的内容与本地缓存逐字节相同，mihomo 只刷新「更新时间」、继续用本地 ./providers/<名>.yaml，
-    更新接口照样回 204。以前面板只报「已更新」，看不出节点其实没换"""
-    if before and after is not None and before == after:
-        return f"：{len(after)} 个节点" + MH_SAME_NOTE
-    return f"：{len(after)} 个节点" if after is not None else ""
-
-
-def mh_update_subs(names):
-    """mihomo：让核心重新拉取订阅；返回 (成功列表「名称：节点数（提示）」, 失败列表「名称：原因」)。
-    面板账号绑定的订阅先刷新订阅地址（token 可能轮换）：地址变了要先重载核心（配置里的 provider URL 才更新），
-    登录过期时跳过该订阅、保留旧节点并报错"""
-    from .panellogin import PanelExpiredError, refresh_subscribe_url
-    okl, bad = [], []
-    subs = {s["name"]: s for s in load().get("subs") or [] if isinstance(s, dict)}
-    need_reload = False
-    skipped = set()
-    for nm in names:
-        s = subs.get(nm)
-        if s and (s.get("panel") or {}).get("token"):
-            try:
-                if refresh_subscribe_url(s):
-                    need_reload = True
-            except PanelExpiredError:
-                bad.append(nm + "：面板登录已过期，请重新登录（已保留旧节点）")
-                skipped.add(nm)
-                continue
-    if need_reload:
-        from .core import reload_core
-        ok, msg = reload_core()
-        if not ok:
-            bad.append("面板订阅地址已刷新，但核心重载失败：" + msg)
-            return okl, bad
-    for nm in names:
-        if nm in skipped:
-            continue
-        before = mh_provider_names(nm)
-        code, raw = core("PUT", "/providers/proxies/" + quote(nm, safe=""), timeout=120)
-        if code >= 300:
-            bad.append(nm + "：" + raw.decode(errors="ignore")[:100])
-        else:
-            okl.append(nm + mh_unchanged_note(before, mh_provider_names(nm)))
-    return okl, bad
-
-
 # ---------- 订阅更新：「定时更新订阅」（每天定点）与「订阅自动更新」（按间隔）共用一个任务 ----------
-# v9.2.4 及以前两套调度各管各的：sing-box 下同一轮里自动更新先下载 + 重载一次，紧接着定时任务再下载 + 重载一次；
-# 自动更新不加锁，与手动「立即执行」/ 订阅页「更新」能同时拉同一个订阅、同时重载；自动更新失败不重试、不恢复选择组。
-# 现在：一把锁（SUB_LOCK）串行，同一轮的来源合并成一次下载、一次 refresh_regions（最多一次重载），
+# 一把锁（SUB_LOCK）串行，同一轮的来源合并成一次下载、一次 refresh_regions（最多一次重载），
 # 30 分钟内刚成功更新过的订阅定时任务不再重复拉取；锁被占时定时 / 自动更新留在待办里下一轮再试，不丢弃
 SUB_LOCK = threading.RLock()
 SUB_DEDUP = 1800  # 定时 / 自动更新：这么多秒内刚成功更新过的订阅不重复拉取（手动「立即执行」不受影响）
@@ -16878,7 +10537,7 @@ _TS_RE = re.compile(r"(\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d)(?:\\.\\d+)?(Z|
 
 
 def parse_ts(v):
-    """mihomo 的 updatedAt（RFC 3339，纳秒小数、Z 或 +08:00）→ Unix 时间戳；零值 / 无法解析返回 0"""
+    """RFC 3339 时间（纳秒小数、Z 或 +08:00）→ Unix 时间戳；零值 / 无法解析返回 0"""
     m = _TS_RE.match(str(v or "").strip())
     if not m:
         return 0
@@ -16896,12 +10555,9 @@ def parse_ts(v):
 
 
 def sub_last_ok(name, d=None):
-    """订阅最近一次成功拉取的时间：sing-box 看面板缓存（有节点才算）、mihomo 看内核的 updatedAt；拿不到返回 0"""
-    if active_core(d) in ("singbox", "honk"):
-        c = sb_sub_cache(name)
-        return int(c.get("updated") or 0) if isinstance(c, dict) and c.get("nodes") else 0
-    j = core_json("/providers/proxies/" + quote(name, safe=""), timeout=5)
-    return parse_ts(j.get("updatedAt")) if isinstance(j, dict) else 0
+    """订阅最近一次成功拉取的时间（面板缓存，有节点才算）；拿不到返回 0"""
+    c = sub_cache(name)
+    return int(c.get("updated") or 0) if isinstance(c, dict) and c.get("nodes") else 0
 
 
 def _sub_names(srcs):
@@ -16960,7 +10616,7 @@ def sub_sched_view(d=None):
     st = sub_status()
     return {"daily": st.get("daily") or {}, "auto": st.get("auto") or {}, "busy": SUB_BUSY["what"],
             "pending": [SUB_SRC.get(k, k) for k in SCHED["sub_pending"]], "dedup_min": SUB_DEDUP // 60,
-            "auto_by": "panel" if active_core(d) in ("singbox", "honk") else "core",
+            "auto_by": "panel",
             "retry_at": int(SCHED.get("sub_retry") or 0)}
 
 
@@ -16988,15 +10644,8 @@ SUB_DAILY_DEDUP_MAX = 12 * 3600
 
 
 def sub_dedup_win(d, sources):
-    """定时 / 自动更新跳过「刚更新过」的订阅的时间窗（秒）。mihomo 下内核自己按「订阅自动更新」间隔拉取，
-    面板的「定时更新订阅」以前只跳过 30 分钟内更新过的，一天里两套各拉一遍（v9.2.31）。现在定时任务到点时，
-    内核在半个自动更新间隔内（最多 12 小时）已经拉过的订阅不再重复拉取；sing-box 两者本来就是面板同一个任务"""
-    win = SUB_DEDUP
-    if "daily" in sources and active_core(d) not in ("singbox", "honk"):
-        iv = int(d.get("sub_interval") or 0)
-        if iv > 0:
-            win = max(win, min(iv // 2, SUB_DAILY_DEDUP_MAX))
-    return win
+    """定时 / 自动更新跳过「刚更新过」的订阅的时间窗（秒）"""
+    return SUB_DEDUP
 
 
 def sub_job(sources=("manual",), names=None, dedup=False, wait=0):
@@ -17028,8 +10677,7 @@ def sub_job(sources=("manual",), names=None, dedup=False, wait=0):
             return True, f"全部订阅 {span}内刚更新过，不重复拉取", []
         _wait_core_ready()
         sel = _selections()
-        sb = active_core(d) in ("singbox", "honk")
-        okl, bad = sb_update_subs(todo, d=d) if sb else mh_update_subs(todo)
+        okl, bad = update_subs(todo, d=d)
         try:  # 一次下载只核对一次配置：有变化才重载（以前两套调度各重载一次）
             refresh_regions()
         except Exception as e:
@@ -17038,13 +10686,13 @@ def sub_job(sources=("manual",), names=None, dedup=False, wait=0):
         failed = [e.split("：", 1)[0] for e in bad]
         if not bad:
             return True, "订阅已更新" + note, []
-        return False, "以下订阅更新失败：" + ("；".join(bad) if sb else "、".join(failed)) + note, failed
+        return False, "以下订阅更新失败：" + "；".join(bad) + note, failed
     finally:
         SUB_BUSY.update(what=prev_what)
         SUB_LOCK.release()
 
 
-LATENCY_PROBE_BUDGET = 60  # sing-box 定时测速逐个补测的时间上限（定时任务在 sched_loop 里同步执行，不能拖太久）
+LATENCY_PROBE_BUDGET = 60  # 定时测速逐个补测的时间上限（定时任务在 sched_loop 里同步执行，不能拖太久）
 
 
 def _selections():
@@ -17079,28 +10727,18 @@ def run_task(name):
         ok, msg, failed = sub_job(**req)
         _SUB_REQ.failed = failed
         return ok, msg
-    if name == "geo_update" and active_core(d) == "honk":
+    if name == "geo_update":
         from .honk import honk_geo_sync
         bad = honk_geo_sync(d.get("gh_proxy") or "")
         ok, msg = reload_core()
         if bad:
             return False, "部分 GEO 数据更新失败：" + "；".join(bad)[:200]
         return ok, msg
-    if name == "geo_update" and active_core(d) == "singbox":
-        bad = sb_sync_assets(d, force=True)
-        ok, msg = reload_core()
-        if bad:
-            return False, "部分规则集更新失败：" + "；".join(bad)[:200]
-        # 重载失败时以前仍报「GEO / 规则集已更新」（事件里显示「✗ GEO / 规则集已更新」），看不出是重载出了问题
-        return ok, "GEO / 规则集已更新" if ok else "规则集已下载，但重载核心失败：" + str(msg)[:200]
     if name == "core_restart":
         if WD["manual_stop"]:  # 用户手动停止了核心：定时重启不能替用户把它拉起来
             return True, "核心已手动停止，跳过定时重启"
         code, out = svc_restart(timeout=90, why="定时重启核心", cancel=lambda: WD["manual_stop"])
         return code == 0, "核心已重启" if code == 0 else out[-200:]
-    if name == "geo_update":
-        code, raw = core("POST", "/configs/geo", {}, timeout=180)
-        return code < 300, "GEO 数据库已更新" if code < 300 else raw.decode(errors="ignore")[:200]
     if name == "latency":
         # GLOBAL 只含 config 里的节点和策略组，订阅节点要经「🖐️ 手动选择」（含全部节点）测速
         code, raw = core("GET", f"/group/GLOBAL/delay?url={quote(HC)}&timeout=5000", timeout=120)
@@ -17115,8 +10753,8 @@ def run_task(name):
             members = manual_nodes(pg)  # 手动选择里的策略组（v9.2.6 起）不算节点
             keep = set(members)
             res = {k: v for k, v in res.items() if (not keep or k in keep) and isinstance(v, int) and not isinstance(v, bool) and v > 0} if isinstance(res, dict) else {}
-            if c2 == 200 and active_core() in ("singbox", "honk"):
-                # sing-box 整组测速同时只测 10 个、共用超时：没轮到测的节点不在结果里，也没有刷新延迟，逐个补测
+            if c2 == 200:
+                # 整组测速没轮到测的节点不在结果里，逐个补测
                 res = fill_absent({m: res.get(m, 0) for m in members}, LATENCY_PROBE_BUDGET)
             n = sum(1 for v in res.values() if v > 0)
             code = 200 if (code == 200 or c2 in (200, 504)) else code
@@ -17163,13 +10801,13 @@ def sched_loop():
             mins = int(sc.get("latency") or 0)
             if mins and time.time() - SCHED["done"].get("latency", 0) >= mins * 60:
                 due.append("latency")
-            if active_core(d) in ("singbox", "honk") and d["subs"] and "auto" not in pend:  # mihomo 的订阅由核心按间隔自动更新；sing-box 由面板代劳
+            if d["subs"] and "auto" not in pend:  # 订阅自动更新由面板代劳（honk 不拉订阅）
                 iv = max(int(d.get("sub_interval") or 86400), 600)
-                last = min([sb_sub_cache(s["name"]).get("updated", 0) for s in d["subs"]] or [0])
-                if time.time() - max(last, SCHED["done"].get("sb_subs", 0)) >= iv:
+                last = min([sub_cache(s["name"]).get("updated", 0) for s in d["subs"]] or [0])
+                if time.time() - max(last, SCHED["done"].get("sub_auto", 0)) >= iv:
                     # 以前在这里直接下载 + 重载：与同一轮到点的「定时更新订阅」各拉一遍、各重载一次核心，
                     # 且不受锁保护（与手动更新并发）、失败不重试、不恢复选择组。现在并入同一个订阅任务
-                    SCHED["done"]["sb_subs"] = time.time()
+                    SCHED["done"]["sub_auto"] = time.time()
                     pend["auto"] = None
             if pend and "sub_update" not in due:
                 due.insert(0, "sub_update")
@@ -17183,12 +10821,6 @@ def sched_loop():
                     due.append("adblock")
                 elif AB_STATE.get("retry") and time.time() >= AB_STATE["retry"]:
                     due.append("adblock")  # 上次有列表下载失败：10 分钟后补一次，最多 AB_RETRY_MAX 次
-            try:
-                from .core_cache import prefetch_due, prefetch_job
-                if prefetch_due():  # 自动下载 / 更新全部内核（不动正在运行的那个）
-                    threading.Thread(target=prefetch_job, args=(d.get("gh_proxy") or "",), daemon=True).start()
-            except Exception as e:
-                print("core prefetch error", e, flush=True)
             for k in due:
                 if k == "latency":
                     SCHED["done"][k] = time.time()
@@ -17264,7 +10896,7 @@ _SRC['shunt.devices'] = '''"""设备名称"""
 import ipaddress, os, re, socket, threading, time
 from collections import deque
 
-from .base import LEASE_FILES, MIHOMO_LOG
+from .base import LEASE_FILES, CORE_LOG
 from .data import load
 from .stats import arp_table
 from .ruletest import is_ip
@@ -17354,7 +10986,7 @@ def tun_runtime_error(dev, wait=4):
             return ""
         time.sleep(0.5)
     try:
-        with open(MIHOMO_LOG, "rb") as f:
+        with open(CORE_LOG, "rb") as f:
             f.seek(0, 2)
             f.seek(max(0, f.tell() - 64 * 1024))
             lines = f.read().decode("utf-8", "ignore").splitlines()
@@ -17366,20 +10998,22 @@ def tun_runtime_error(dev, wait=4):
         pass
     return f"未检测到网卡 {dev}"
 '''
-_SRC['shunt.diag'] = '''"""网络诊断"""
-import ipaddress
+_SRC['shunt.diag'] = '''"""网络诊断（honk 专用版）"""
 import json, os, re, secrets, shutil, socket, threading, time, urllib.request, urllib.error
 
 from .errlog import ERRS
-from .base import CONF_DIR, FAKEIP_NETS, TPROXY_SH
-from .data import load
-from .mihomo import check_config, dns_cfg, mh_bin, safe_dev
-from .core import conns_snapshot, core
-from .sb_common import CORES, SB_BIN, SB_CONF, SB_STATE, active_core
-from .sb_config import check_sb_config, core_pid, tun_stack_tip
-from .sysopt import proxy_opener, sh
-def dns_probe(server=("127.0.0.1", 1053), name="www.baidu.com"):
-    """向 mihomo DNS 端口发一个最小的 A 查询"""
+from .base import CONF_DIR
+from .corehttp import core
+from .core_common import core_pid
+from .sysopt import proxy_opener
+
+# honk 没有本地 DNS 监听口：发往公网 53 的查询被 eBPF 拦截后按 dns 路由分流，
+# 诊断就向一个公网 DNS 地址发查询，验证拦截 + 上游是否通
+DNS_PROBE_SERVER = ("223.5.5.5", 53)
+
+
+def dns_probe(server=DNS_PROBE_SERVER, name="www.baidu.com"):
+    """发一个最小的 A 查询（经 honk DNS 路由）"""
     qid = secrets.randbits(16)
     pkt = qid.to_bytes(2, "big") + b"\\x01\\x00\\x00\\x01\\x00\\x00\\x00\\x00\\x00\\x00"
     pkt += b"".join(bytes([len(x)]) + x.encode() for x in name.split(".")) + b"\\x00\\x00\\x01\\x00\\x01"
@@ -17388,7 +11022,7 @@ def dns_probe(server=("127.0.0.1", 1053), name="www.baidu.com"):
     try:
         st = time.time()
         s.sendto(pkt, server)
-        while True:  # 丢弃 ID 不符的迟到报文；短于 12 字节的报文以前抛 IndexError
+        while True:
             data = s.recv(1500)
             if len(data) >= 12 and int.from_bytes(data[:2], "big") == qid and data[2] & 0x80:
                 break
@@ -17400,50 +11034,13 @@ def dns_probe(server=("127.0.0.1", 1053), name="www.baidu.com"):
 
 def _scrub(s):
     """诊断页脱敏：异常信息里可能带文件绝对路径或 URL 中的账号密码，展示前替换"""
-    s = re.sub(r"'/[^']*'", "'<路径>'", s)  # Python 异常常用引号包裹路径
+    s = re.sub(r"'/[^']*'", "'<路径>'", s)
     s = re.sub(r'"/[^"]*"', '"<路径>"', s)
-    s = re.sub(r"(https?://[^/\\s:]+:)[^@/\\s]+@", r"\\1***@", s)
+    s = re.sub(r"(https?://[^/\\s:]+:)[^/@\\s]+@", r"\\1***@", s)
     return s
 
 
-def dns_bypass_devices(conns=None):
-    """检测 DNS 绕过面板的设备。
-
-    原理：Fake-IP 模式下，设备 DNS 经过面板时拿到的目标是 198.18.x.x；
-    若某连接嗅探到了域名（sniffHost），但目标 IP 是公网真实 IP，
-    说明该设备自己解析了域名（DNS 没经过面板，如用了主路由 DNS / 私人 DNS）。
-    sing-box 1.13+ 移除了 sniff_override_destination，这种情况拿污染 IP 必死；
-    mihomo 的 sniffer 会改写目标地址所以不受影响。
-
-    返回 {设备IP: {域名, ...}}；conns 为空时返回 {}。"""
-    if conns is None:
-        conns = conns_snapshot(timeout=5)
-    if not conns:
-        return {}
-    devs = {}
-    for x in conns.get("connections") or []:
-        md = x.get("metadata") or {}
-        sniff = (md.get("sniffHost") or "").strip().lower()
-        dip = (md.get("destinationIP") or "").strip()
-        sip = (md.get("sourceIP") or "").strip()
-        if not sniff or not dip or not sip:
-            continue
-        try:
-            ip = ipaddress.ip_address(dip)
-        except ValueError:
-            continue
-        if ip.is_private or ip.is_loopback or ip.is_link_local:
-            continue
-        if any(ip in n for n in FAKEIP_NETS):
-            continue
-        # 公网 IP + 嗅探到域名 = 设备 DNS 未经过面板
-        devs.setdefault(sip, set()).add(sniff)
-    return devs
-
-
 def diagnose():
-    d = load()
-    mode = d["proxy_mode"]
     out = []
 
     def item(name, ok, detail, fix=""):
@@ -17453,110 +11050,66 @@ def diagnose():
     if recent:
         item(f"面板内部错误（24 小时内 {len(recent)} 条）", "warn",
              "；".join(f"{time.strftime('%m-%d %H:%M', time.localtime(e['t']))} {e['where']}：{_scrub(e['msg'])}" for e in recent[:5])[:600],
-             "完整记录在 /var/log/mihomo-panel.log，反馈问题时请附上")
+             "完整记录在面板日志，反馈问题时请附上")
 
     code, ver = core("GET", "/version", timeout=5)
-    if code != 200:  # 加载大规则集 / 重载 / GC 时会短暂卡几秒，复查一次再下结论（与看门狗一致）
+    if code != 200:  # 加载 GEO / 重载时控制接口会短暂卡几秒，复查一次再下结论（与看门狗一致）
         time.sleep(2)
         code, ver = core("GET", "/version", timeout=8)
     alive = code == 200
-    sb = active_core(d) == "singbox"
     if alive:
-        item(f"{CORES[active_core(d)]} 核心", True, json.loads(ver).get("version", ""))
+        try:
+            item("honk 核心", True, json.loads(ver).get("version", ""))
+        except Exception:
+            item("honk 核心", True, "")
     elif core_pid():
-        item(f"{CORES[active_core(d)]} 核心", False, "进程在运行，但控制器（Clash API）无响应：内核可能卡死或内存不足",
-             "执行 rc-service shunt-core restart；反复出现请用 dmesg | grep -i oom 查是否被系统杀掉，或换回稳定版内核")
+        item("honk 核心", False, "进程在运行，但控制器（Clash API）无响应：内核可能卡死或内存不足",
+             "执行 rc-service shunt-core restart；反复出现请用 dmesg | grep -i oom 查是否被系统杀掉")
     else:
-        item(f"{CORES[active_core(d)]} 核心", False, "核心进程未运行（可能已崩溃或被系统杀掉）",
-             "在顶部点「启动」，或执行 rc-service shunt-core restart 并查看 /var/log/mihomo.log")
-    if sb:
-        if os.path.isfile(SB_BIN) and os.path.isfile(SB_CONF):
-            ok, err = check_sb_config(SB_CONF)
-            item("配置校验 (sing-box check)", ok, "通过" if ok else err[-200:], "在设置中撤销最近的修改，或切回 mihomo")
-        if SB_STATE["warn"]:
-            item("sing-box 兼容提示", "warn", "；".join(SB_STATE["warn"])[:300], "详见 设置 → 核心 → 内核切换")
-    if active_core(d) == "honk":
-        from .honk import HONK_BIN, HONK_CONF, check_honk_config, honk_health
-        if os.path.isfile(HONK_BIN) and os.path.isfile(HONK_CONF):
-            ok, err = check_honk_config(HONK_CONF)
-            item("配置校验 (honk mock 启动)", ok, "通过" if ok else err[-200:], "在设置中撤销最近的修改，或恢复 honk 配置快照")
-        for x in honk_health():
-            item("honk " + x["name"], x["ok"], x.get("detail", ""), x.get("fix", ""))
-    cfg = os.path.join(CONF_DIR, "config.yaml")
-    if not sb and active_core(d) != "honk" and os.path.isfile(mh_bin(active_core(d))) and os.path.isfile(cfg):
-        ok, err = check_config(cfg)
-        item("配置校验 (mihomo -t)", ok, "通过" if ok else err[-200:], "在设置中撤销最近的修改，或恢复备份")
+        item("honk 核心", False, "核心进程未运行（可能已崩溃或被系统杀掉）",
+             "在顶部点「启动」，或执行 rc-service shunt-core restart 并查看核心日志")
+    from .honk import HONK_BIN, HONK_CONF, check_honk_config, honk_health
+    if os.path.isfile(HONK_BIN) and os.path.isfile(HONK_CONF):
+        ok, err = check_honk_config(HONK_CONF)
+        item("配置校验 (honk mock 启动)", ok, "通过" if ok else err[-200:], "在设置中撤销最近的修改，或恢复 honk 配置快照")
+    elif not os.path.isfile(HONK_BIN):
+        item("honk-core 二进制", False, f"{HONK_BIN} 不存在", "在面板「内核更新」里下载安装 honk-core")
+    for x in honk_health():
+        item("honk " + x["name"], x["ok"], x.get("detail", ""), x.get("fix", ""))
     try:
         with open("/proc/sys/net/ipv4/ip_forward") as f:
             fwd = f.read().strip() == "1"
     except OSError:
         fwd = False
-    item("IPv4 转发", fwd if mode != "off" else ("warn" if not fwd else True), "已开启" if fwd else "未开启",
+    item("IPv4 转发", fwd, "已开启" if fwd else "未开启（旁路由透明代理需要）",
          "sysctl -w net.ipv4.ip_forward=1，并写入 /etc/sysctl.conf")
-    _, st = sh(TPROXY_SH + " status", timeout=10)
-    st = st.strip().splitlines()[-1] if st.strip() else "off"
-    if mode == "tproxy":
-        item("TProxy 规则", st == "tproxy", "nftables 规则已加载" if st == "tproxy" else "未检测到 nftables TProxy 规则",
-             "在设置里重新选择「TProxy」，或执行 /opt/mihomo-panel/tproxy.sh start；需要 nftables 与 nft_tproxy 模块")
-    elif mode == "tun":
-        dev = safe_dev((d.get("tun") or {}).get("device"))
-        has_tun = os.path.exists("/dev/net/tun")
-        item("TUN 模块", has_tun, "/dev/net/tun 存在" if has_tun else "缺少 /dev/net/tun",
-             "modprobe tun，并把 tun 加入 /etc/modules（install.sh 会自动处理）")
-        up = os.path.isdir("/sys/class/net/" + dev)
-        item(f"TUN 网卡 {dev}", up, "已创建" if up else "未找到该网卡",
-             "确认核心以 root 运行且日志里没有 TUN 报错；" + tun_stack_tip() + "再试")
-        item("DNS 重定向 (53 → 1053)", st == "dns" or "warn", "已加载" if st == "dns" else "未加载，局域网设备需把 DNS 指向本机 1053 或开启后重试",
-             "执行 /opt/mihomo-panel/tproxy.sh dns")
-    else:
-        item("代理方式", "warn", "已关闭透明代理，仅 7890 端口（HTTP/SOCKS）可用", "在设置里选择 TProxy 或 TUN")
     if alive:
-        try:
-            ok, ms, rc = dns_probe()
-            item("DNS 服务 (127.0.0.1:1053)", ok, f"解析 www.baidu.com 用时 {ms} ms" if ok else f"返回码 {rc}",
-                 "检查 设置 → DNS 中的直连 DNS 是否可达")
-        except Exception as e:
-            item("DNS 服务 (127.0.0.1:1053)", False, str(e)[:120], "确认核心 DNS 已监听 1053 端口")
-        for host, label in (("www.baidu.com", "国内域名解析"), ("www.google.com", "国外域名解析")):
-            c2, raw = core("GET", f"/dns/query?name={host}&type=A", timeout=10)
+        for name, label, fix in (("www.baidu.com", "国内域名解析（直连 DNS）", "检查 设置 → DNS 中的直连 DNS 是否可达"),
+                                 ("www.google.com", "国外域名解析（代理 DNS）", "检查代理 DNS 设置；代理 DNS 依赖节点可用")):
             try:
-                j = json.loads(raw)
-                ans = [a["data"] for a in j.get("Answer") or [] if a.get("type") == 1]
-                ok = c2 == 200 and j.get("Status") == 0 and bool(ans)
-                item(label, ok, ", ".join(ans[:2]) if ok else f"失败（Status {j.get('Status')}）",
-                     "检查直连 / 代理 DNS 设置" + ("；代理 DNS 依赖节点可用" if "google" in host else ""))
-            except Exception:
-                item(label, False, "查询失败", "检查 DNS 设置")
-        if sb and dns_cfg(d)["mode"] == "fake-ip":
-            # sing-box 1.13+ 无 sniff_override_destination：设备 DNS 绕过面板时，
-            # 规则按嗅探域名命中了代理组，但实际连的是污染 IP，必定失败（mihomo 不受影响）
-            bypass = dns_bypass_devices()
-            if bypass:
-                detail = "；".join(f"{sip}（{len(v)} 个域名，如 {sorted(v)[0]}）"
-                                   for sip, v in list(bypass.items())[:5])
-                item("DNS 绕过检测", "warn", f"以下设备 DNS 未经过面板：{detail}",
-                     "将该设备的 DNS 指向旁路由（或主路由 DHCP 下发旁路由 DNS），或在 设置→DNS 开启「阻止客户端绕过 DNS」")
+                ok, ms, rc = dns_probe(name=name)
+                item(label, ok, f"{name} 用时 {ms} ms" if ok else f"返回码 {rc}", fix)
+            except Exception as e:
+                item(label, False, str(e)[:120], fix + "；确认 honk 正在拦截 53 端口查询")
 
-    def reach(url, use_proxy):
+    def reach(url):
         st = time.time()
         try:
             req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "curl/8"})
             try:
-                proxy_opener(use_proxy).open(req, timeout=8).close()
+                proxy_opener().open(req, timeout=8).close()
             except urllib.error.HTTPError:
                 pass
             return True, int((time.time() - st) * 1000)
         except Exception as e:
             return False, str(e)[:100]
     res = {}
-    ths = [threading.Thread(target=lambda k=k, a=a: res.__setitem__(k, reach(*a))) for k, a in
-           (("direct", ("https://www.baidu.com", False)), ("cn", ("https://www.baidu.com", True)),
-            ("proxy", ("https://www.gstatic.com/generate_204", True)))]
+    ths = [threading.Thread(target=lambda k=k, u=u: res.__setitem__(k, reach(u))) for k, u in
+           (("cn", "https://www.baidu.com"), ("proxy", "https://www.gstatic.com/generate_204"))]
     [t.start() for t in ths]
     [t.join(12) for t in ths]
-    for k, label, fix in (("direct", "本机直连外网", "检查旁路由的网关 / DNS 设置（应指向主路由）"),
-                          ("cn", "经代理访问国内", "核心或 7890 端口异常，查看日志"),
-                          ("proxy", "经代理访问国外", "当前节点不可用：去「节点」测速并切换，或更新订阅")):
+    for k, label, fix in (("cn", "本机访问国内（直连）", "检查旁路由的网关 / DNS 设置（应指向主路由）"),
+                          ("proxy", "本机访问国外（经 honk 分流）", "当前节点不可用：去「节点」测速并切换，或更新订阅")):
         ok, v = res.get(k, (False, "超时"))
         item(label, ok, f"{v} ms（完整请求：DNS + TCP + TLS + 首包，比概览的复用连接延迟高）" if ok else v, fix)
     try:
@@ -17571,14 +11124,13 @@ def diagnose():
 _SRC['shunt.dnsleak'] = '''"""DNS 防泄露"""
 import copy, ipaddress, json, os, re, secrets, socket, threading, time
 
-from .base import udp_dns_query, CN_DNS, DEFAULT_FAKE_FILTER, DNS_DEFAULT, G_SEL, TPROXY_SH
+from .base import udp_dns_query, CN_DNS, DEFAULT_FAKE_FILTER, DNS_DEFAULT, G_SEL
 from .data import load
-from .mihomo import dns_cfg, dns_policy_of, policy_parts
-from .corehttp import core
+from .dnsutil import dns_cfg, policy_parts
+from .ruleutil import dns_policy_of
 from .sysopt import sh
 from .notify import core_alive
 from .unlock import fetch
-from .sb_common import active_core
 RESOLV_FILE = os.environ.get("PANEL_RESOLV", "/etc/resolv.conf")
 CN_GEO = re.compile(r"(?i)^(?:cn|private|.*@cn|.*-cn|tld-cn|geolocation-cn)$")
 CN_DOMAIN = re.compile(r"(?i)^[+*.]*[\\w.\\-]*\\.(?:cn|lan|local|arpa|home|localdomain)$")
@@ -17590,7 +11142,7 @@ def is_cn_dns(x):
 
 
 def antileak_dns(cur):
-    """一键防泄露：fake-ip + respect-rules + 默认上游走代理 DNS + 国内域名走直连 DNS + 阻止客户端绕过"""
+    """一键防泄露：默认上游走代理 DNS + 国内域名走直连 DNS + 阻止客户端绕过（honk 按 geosite:cn/private 分流上游）"""
     dc = copy.deepcopy(cur)
     dc.update(mode="fake-ip", respect_rules=True, policy=True, block_bypass=True)
     dc["direct"] = [x for x in dc["direct"] if "#" not in x] or list(DNS_DEFAULT["direct"])
@@ -17629,7 +11181,7 @@ def host_match(pattern, name):
 
 
 def dns_route(name, d):
-    """估算一个域名由哪组上游解析（GEOSITE 需要核心数据库，这里按规则顺序给出说明）"""
+    """估算一个域名由哪组上游解析（honk：private→本机、cn→直连 DNS、其余→代理 DNS；自定义策略 honk 不支持，仅说明）"""
     dc = dns_cfg(d)
     short = lambda xs: "、".join(x.replace("https://", "").replace("/dns-query", "") for x in xs[:2]) + (" 等" if len(xs) > 2 else "")
     for h in dc["hosts"]:
@@ -17649,8 +11201,8 @@ def dns_route(name, d):
     return head + f"全部走代理 DNS（{short(dc['proxy'])}）"
 
 
-def dns_probe_ip(name, server=("127.0.0.1", 1053)):
-    """向 mihomo DNS 端口查询 A 记录，返回 (rcode, [IP])"""
+def dns_probe_ip(name, server=("223.5.5.5", 53)):
+    """发 A 查询（经 honk eBPF 拦截后按 DNS 路由分流），返回 (rcode, [IP])"""
     qid = secrets.randbits(16)
     pkt = qid.to_bytes(2, "big") + b"\\x01\\x00\\x00\\x01\\x00\\x00\\x00\\x00\\x00\\x00"
     pkt += b"".join(bytes([len(x)]) + x.encode() for x in name.split(".")) + b"\\x00\\x00\\x01\\x00\\x01"
@@ -17720,20 +11272,17 @@ def resolv_servers():
 
 
 def _leak_probe(name):
-    """让核心解析一个随机子域名，触发上游查询。mihomo 用 /dns/query；sing-box 的 Clash API 没有这个接口，
-    改为向 dns-in(1053) 发 TXT 查询（A / AAAA 在 fake-ip 模式下直接返回假地址，不会查上游）"""
+    """让 honk 解析一个随机子域名，触发上游查询：向公网 DNS 地址发 TXT 查询，
+    honk eBPF 拦截 53 端口后按 qname 路由到代理 DNS 上游"""
     try:
-        if active_core() in ("singbox", "honk"):
-            udp_dns_query(name, qtype=16, timeout=10)
-        else:
-            core("GET", f"/dns/query?name={name}&type=A", timeout=10)
+        udp_dns_query(name, 53, host="8.8.8.8", qtype=16, timeout=10)
     except Exception:
         pass
 
 
 def leak_live():
-    """经代理访问 bash.ws 的 DNS 泄露测试：用 mihomo 的解析器（/dns/query，与客户端走同样的上游分流）
-    解析一组随机子域名，再读取 bash.ws 记录到的递归解析器 IP / 国家"""
+    """经代理访问 bash.ws 的 DNS 泄露测试：经 honk DNS 路由解析一组随机子域名，
+    再读取 bash.ws 记录到的递归解析器 IP / 国家"""
     out = {"ok": None, "resolvers": [], "egress": [], "error": "", "source": "bash.ws"}
     try:
         code, _, tid = fetch("https://bash.ws/id", timeout=10)
@@ -17776,71 +11325,52 @@ def leak_check(live=True):
     def item(name, ok, detail, fix=""):
         items.append({"name": name, "ok": ok, "detail": detail, "fix": fix if ok is not True else ""})
 
-    item("增强模式", True if dc["mode"] == "fake-ip" else "warn",
-         "fake-ip：客户端只拿到 198.18.x.x，域名由 mihomo 按规则处理" if dc["mode"] == "fake-ip" else
-         "redir-host：客户端拿到真实 IP，可能绕过按域名分流", "改用 fake-ip")
-    ns = dc["proxy"] or dc["direct"]
-    bad_ns = [x for x in ns if is_cn_dns(x)]
-    unrouted = [x for x in dc["proxy"] if not dns_policy_of(x) and not dc["respect_rules"]]
+    from .honk import _honk_dns_upstream
+    cn_up = _honk_dns_upstream(d, "direct", "https://223.5.5.5/dns-query")
+    os_up = _honk_dns_upstream(d, "proxy", "https://8.8.8.8/dns-query")
+    item("DNS 分流方式", True,
+         "honk eBPF 拦截 53 端口查询：geosite:private → 本机，geosite:cn → 直连 DNS，其余 → 代理 DNS；"
+         "广告拦截开启时 category-ads-all 与黑名单域名直接拒绝")
+    bad_ns = [os_up] if is_cn_dns(os_up) else []
     if not dc["proxy"]:
-        item("默认上游（未知 / 国外域名）", False, "未设置代理 DNS，所有域名都发给直连 DNS：" + "、".join(dc["direct"][:2]),
-             "添加代理 DNS，如 https://1.1.1.1/dns-query#🚀 节点选择")
+        item("默认上游（未知 / 国外域名）", "warn",
+             f"未设置代理 DNS，honk 用默认 {os_up} 经节点查询", "在 设置 → DNS 添加代理 DNS，如 https://1.1.1.1/dns-query")
     elif bad_ns:
-        item("默认上游（未知 / 国外域名）", False, "代理 DNS 里有国内 / 本机解析器：" + "、".join(bad_ns[:3]), "从代理 DNS 中删除它们，国内 DNS 只放在直连 DNS")
-    elif unrouted:
-        item("默认上游（未知 / 国外域名）", "warn", "这些代理 DNS 没有指定 #策略组，且未开启 respect-rules，会直连发出：" + "、".join(unrouted[:2]),
-             "开启 respect-rules，或在地址后加 #🚀 节点选择")
+        item("默认上游（未知 / 国外域名）", False, "代理 DNS 是国内 / 本机解析器：" + os_up,
+             "从代理 DNS 中删除它，国内 DNS 只放在直连 DNS")
     else:
-        item("默认上游（未知 / 国外域名）", True, "代理 DNS 经节点查询：" + "、".join(dc["proxy"][:2]))
-    item("国内域名分流", True if dc["policy"] else "warn",
-         "geosite:cn / private → 直连 DNS，其余全部走代理 DNS（不再按 geolocation-!cn 白名单，未知域名也不会发给国内 DNS）"
-         if dc["policy"] else "国内域名也走代理 DNS：不泄露，但国内 CDN 解析可能不是最近节点", "开启「国内域名走直连 DNS」")
-    # sing-box 没有 respect-rules：开启时生成配置把没写 #策略组 的国外 DNS 指定经节点选择发出（v8.10.10 前直连发出，这里却显示正常）
-    sb = active_core(d) == "singbox"
-    item("respect-rules", True if dc["respect_rules"] else "warn",
-         (f"sing-box：没写 #策略组 的代理 DNS / DNS 策略上游经 {G_SEL} 发出，国内 / 内网 DNS 直连" if sb else
-          "DNS 查询连接遵循分流规则，节点域名用国内 DoH 解析（proxy-server-nameserver）") if dc["respect_rules"] else "未开启",
-         "开启 respect-rules")
-    item("fallback / 系统 hosts", True, "未使用 fallback（避免同时向国内外 DNS 发同一查询）；use-system-hosts 已关闭；prefer-h3 已关闭")
-    lp = [pe["match"] for pe in dc["policies"] if leaky_policy(pe)]
-    if lp:
-        item("自定义 DNS 策略", False, "以下非国内域名被交给国内 DNS：" + "、".join(lp[:3]), "改为代理 DNS，或删除这些策略")
+        item("默认上游（未知 / 国外域名）", True, f"代理 DNS 经节点查询：{os_up}（honk 每组只用第一个上游）")
+    item("国内域名分流", True, f"geosite:cn / private → 直连 DNS（{cn_up}），其余全部走代理 DNS，未知域名不会发给国内 DNS")
+    if dc["policies"]:
+        item("自定义 DNS 策略", "warn", "honk 不支持 nameserver-policy，现有 " + str(len(dc["policies"]))
+             + " 条策略不生效（已按 cn/private/其余固定分流）", "删除这些策略，或改用分流规则")
     item("阻止客户端绕过 DNS", True if dc["block_bypass"] else "warn",
          "已拒绝局域网设备的 DoT / DoQ（853）与常见公共 DoH 服务器" if dc["block_bypass"] else
-         "未开启：浏览器 / 手机的“安全 DNS”、私人 DNS 可能直连国内 DoH，绕过 mihomo", "开启「阻止客户端绕过 DNS」")
-    mode = d["proxy_mode"]
-    if mode == "off":
-        item("DNS 劫持", "warn", "透明代理已关闭，客户端 DNS 不经过 mihomo", "在设置里选择 TProxy 或 TUN，并把客户端 DNS 设为旁路由")
-    else:
-        _, st = sh(TPROXY_SH + " status", timeout=10)
-        st = st.strip().splitlines()[-1] if st.strip() else "off"
-        okh = st in ("tproxy", "dns") or mode == "tun"
-        item("DNS 劫持", True if okh else False, ("TUN dns-hijack any:53" if mode == "tun" else "发往旁路由 53 端口的查询重定向到 1053")
-             if okh else "未检测到 53 → 1053 重定向规则", "执行 /opt/mihomo-panel/tproxy.sh apply")
+         "未开启：浏览器 / 手机的“安全 DNS”、私人 DNS 可能直连国内 DoH，绕过 honk", "开启「阻止客户端绕过 DNS」")
+    item("DNS 劫持", True if core_alive() else "warn",
+         "honk eBPF 拦截发往任意 DNS 服务器的 53 端口查询并按规则分流" if core_alive() else "核心未运行，客户端 DNS 不经过 honk",
+         "启动核心")
     has6 = bool(re.search(r"inet6 [23]", sh("ip -o -6 addr show scope global 2>/dev/null")[1]))
     if not d.get("ipv6"):
-        item("IPv6", "warn" if has6 else True, "本机有公网 IPv6，但 IPv6 透明代理未开启：客户端可能通过主路由下发的 IPv6 DNS（RDNSS）绕过"
-             if has6 else "未开启 IPv6，mihomo DNS 不返回 AAAA，与透明代理一致",
-             "在主路由关闭 IPv6 DNS 下发 / DHCPv6，或开启 IPv6 透明代理")
+        item("IPv6", "warn" if has6 else True, "本机有公网 IPv6：客户端可能通过主路由下发的 IPv6 DNS（RDNSS）绕过 honk"
+             if has6 else "未开启 IPv6，honk DNS 不返回 AAAA",
+             "在主路由关闭 IPv6 DNS 下发 / DHCPv6，或开启 IPv6")
     else:
-        item("IPv6", True, "IPv6 透明代理已开启，DNS 同时处理 AAAA")
-    item("域名嗅探", True if d.get("sniffer", True) else "warn", "已开启：按 IP 发起的连接也能识别域名分流" if d.get("sniffer", True)
-         else "未开启：Fake-IP 过滤的域名、直接按 IP 的连接无法按域名分流", "设置 → 核心服务 → 开启域名嗅探")
+        item("IPv6", True, "IPv6 已开启，DNS 同时处理 AAAA")
     rs = resolv_servers()
     item("旁路由本机解析", True if rs else "warn",
-         ("/etc/resolv.conf：" + "、".join(rs[:3]) + "。面板自身的外网请求经 mihomo 代理（远端解析），规则测试改用 mihomo DNS，本机只解析国内 / 直连目标")
+         ("/etc/resolv.conf：" + "、".join(rs[:3]) + "。面板自身的外网请求经 honk 分流（远端解析）")
          if rs else "/etc/resolv.conf 没有 nameserver", "把 /etc/resolv.conf 指向主路由或国内 DNS（如 223.5.5.5）")
     out = {"items": items, "live": None, "fakeip": None}
     if live and core_alive():
         try:
             rc, ips = dns_probe_ip("www.google.com")
-            fake = bool(ips) and all(ipaddress.ip_address(i) in ipaddress.ip_network("198.18.0.0/15") for i in ips)
-            out["fakeip"] = {"name": "www.google.com", "ips": ips, "rcode": rc, "fake": fake}
-            if dc["mode"] == "fake-ip":
-                item("客户端查询测试", True if fake else "warn", f"www.google.com → {', '.join(ips) or '无记录'}" +
-                     ("（Fake-IP，客户端查询不触发上游解析）" if fake else ""), "检查 Fake-IP 过滤列表是否包含该域名")
+            out["fakeip"] = {"name": "www.google.com", "ips": ips, "rcode": rc, "fake": False}
+            item("客户端查询测试", True if ips else "warn",
+                 f"www.google.com → {', '.join(ips) or '无记录'}（真实 IP，honk 无 Fake-IP）",
+                 "检查代理 DNS 与节点是否可用")
         except Exception as e:
-            item("客户端查询测试", False, f"向 127.0.0.1:1053 查询失败：{e}", "确认核心 DNS 已监听 1053")
+            item("客户端查询测试", False, f"DNS 查询失败：{e}", "确认 honk 正在运行并拦截 53 端口")
         out["live"] = leak_live()
         lv = out["live"]
         if lv["ok"] is True:
@@ -17865,15 +11395,13 @@ import subprocess
 import threading
 import time
 
-from .base import MIXED
 from .corehttp import core
 from .errlog import log_err
 from .sysopt import proxy_opener, sh
 
 IP_ECHO = "https://api.ipify.org"  # 返回纯文本公网 IP
 # 国内 IP 回显（返回纯文本 / 含 IP 的一行）：国内网站在规则模式下按 geosite:cn / GEOIP,CN 直连，
-# 经代理端口或被 TUN 接管时也能拿到真实公网 IP。以前「本地公网」首选 https://1.1.1.1/cdn-cgi/trace，
-# 而内置规则把 1.1.1.1 固定走「🚀 节点选择」：本机流量一被核心接管（TUN 模式），查到的就是代理出口
+# 本机流量被 honk eBPF 分流时，国内站点按规则直连，仍能拿到真实公网 IP
 CN_ECHO = ("https://4.ipw.cn", "http://ip.3322.net", "https://ddns.oray.com/checkip")
 _IPV4 = re.compile(r"(?<![0-9.])((?:25[0-5]|2[0-4]\\d|1?\\d?\\d)(?:\\.(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)){3})(?![0-9.])")
 GEO_URL = "http://ip-api.com/json/%s?lang=zh-CN&fields=status,country,regionName,city"
@@ -17895,16 +11423,10 @@ def reset():
 
 
 def core_ready():
-    """代理出口查询的前提：核心控制接口有响应、mixed 端口能连上。重启瞬间两者都不在，此时查只会白等超时"""
+    """代理出口查询的前提：honk 控制接口有响应（无 mixed 入站口，本机流量由 eBPF 分流）"""
     try:
         code, _ = core("GET", "/version", timeout=3)
-        if code != 200:
-            return False
-        from .sb_common import active_core
-        if active_core() == "honk":  # honk 没有 mixed 入站口：只看控制接口，出口 IP 查询退化为直连结果
-            return True
-        with socket.create_connection(("127.0.0.1", MIXED), timeout=2):
-            return True
+        return code == 200
     except Exception:
         return False
 
@@ -17918,8 +11440,7 @@ def _fetch(url, via_proxy, timeout=10):
 
 
 def _phys_iface():
-    """物理网卡：优先默认路由的非 TUN dev；TUN 接管默认路由时，退化为第一个 UP 的非 TUN/非 lo 网卡。
-    TUN 模式会拦截本机全部流量，直连请求必须绑定物理网卡才能绕过 TUN 拿到真实公网 IP。"""
+    """物理网卡：优先默认路由的非 TUN dev；退化为第一个 UP 的非 TUN/非 lo 网卡。"""
     try:
         out = subprocess.check_output(["ip", "-4", "route", "show", "default"],
                                       text=True, timeout=5)
@@ -17950,15 +11471,12 @@ def _tun_dev_name():
 
 
 def _is_tun(dev):
-    """以前只认 tun* / utun* / mihomo：面板自己的 TUN 网卡默认叫 Meta（也可自定义），不在其中，
-    TUN 模式下「直连」查询会绑到 TUN 网卡上、反而经核心走代理，本地公网显示成代理出口。
-    现在再认面板配置的 TUN 网卡名、sing-box 常见名，以及内核标记为 TUN/TAP 的网卡（/sys/class/net/<dev>/tun_flags）"""
+    """是否 TUN/TAP 类虚拟网卡（直连查询绑定物理网卡时避开）：tun*/utun*、容器网桥，
+    以及内核标记为 TUN/TAP 的网卡（/sys/class/net/<dev>/tun_flags）"""
     if not dev:
         return False
-    if (dev.startswith("tun") or dev.startswith("utun") or dev in ("mihomo", "Meta", "sing-box", "sing", "singbox")
+    if (dev.startswith("tun") or dev.startswith("utun")
             or dev.startswith("docker") or dev.startswith("br-") or dev.startswith("veth")):
-        return True
-    if dev == _tun_dev_name():
         return True
     try:
         import os
@@ -17973,7 +11491,7 @@ def _first_ipv4(txt):
 
 
 def _fetch_cn_ip():
-    """经代理端口取国内 IP 查询服务。若代理按规则直连中国网站，可拿到真实公网 IP；
+    """取国内 IP 查询服务。若代理按规则直连中国网站，可拿到真实公网 IP；
     响应自带中文归属地（格式：当前 IP：x.x.x.x  来自于：...），无需再查 geo。"""
     try:
         with proxy_opener(True).open("https://myip.ipip.net", timeout=10) as r:
@@ -17987,7 +11505,7 @@ def _fetch_cn_ip():
 
 
 def _cn_echo_proxy(avoid=""):
-    """经代理端口问国内 IP 回显服务（规则模式下这些国内站点直连）→ (第一个不等于 avoid（代理出口）的 IPv4, 是否有服务答出了代理出口)"""
+    """问国内 IP 回显服务（规则模式下这些国内站点直连）→ (第一个不等于 avoid（代理出口）的 IPv4, 是否有服务答出了代理出口)"""
     seen = False
     for url in CN_ECHO:
         ip = _first_ipv4(_fetch(url, True, timeout=6))
@@ -18210,7 +11728,6 @@ from .base import CONF_DIR, PANEL_DIR
 from .data import legacy_map, load, read_json, write_json
 from .core import reload_core
 from .corehttp import core, core_json
-from .sb_common import active_core
 from .notify import core_alive
 SEL_FILE = os.path.join(PANEL_DIR, "selected.json")
 
@@ -18250,20 +11767,13 @@ def restore_selections():
 
 
 def startup_migrate():
-    """面板升级后首次启动：核心还在跑旧配置（旧组名）时，先记下选择，再生成新配置并恢复选择"""
+    """面板升级后首次启动：恢复升级前记下的策略组选择"""
     for _ in range(30):
         if core_alive():
             break
         time.sleep(2)
     else:
         return
-    cur = {} if active_core() in ("singbox", "honk") else read_json(os.path.join(CONF_DIR, "config.yaml"), None) or {}
-    old = set(legacy_map())
-    if any(g.get("name") in old for g in cur.get("proxy-groups") or []):
-        snapshot_selections()
-        ok, msg = reload_core()
-        print(time.strftime("%F %T"), "[upgrade] 已按新版策略组重新生成配置：", ok, msg[:120], flush=True)
-        time.sleep(1)
     if os.path.isfile(SEL_FILE):
         restore_selections()
 '''
@@ -18642,82 +12152,13 @@ def rename_policy(d, old, new):
     """策略组改名 / 删除（new 为节点选择）时同步更新自定义规则、规则集、其他自定义组、DNS 的引用；返回受影响条目数"""
     return map_refs(d, {old: new}, drop={old} if new == G_SEL else ())
 '''
-_SRC['shunt.svcmigrate'] = '''"""v7.7.6 服务改名：mihomo-panel → shunt（面板），mihomo → shunt-core（核心）。
-旧设备在线更新后由新面板在后台执行一次：装好新 init 脚本、换开机启动项、停旧服务起新服务，成功后删掉旧脚本；
-新服务起不来就恢复旧服务。核心原本是手动停止的，迁移后保持停止。"""
-import os, threading, time
-
-from .base import BASE, wd_hold
-from .errlog import log_err
-from .sysopt import sh
-
-MIGRATE_SH = os.path.join(BASE, ".svc-migrate.sh")
-SCRIPT = """#!/bin/sh
-# 由 Shunt 面板生成：服务改名迁移（mihomo-panel → shunt，mihomo → shunt-core），执行一次后自删
-exec >>/var/log/mihomo-panel.log 2>&1
-echo "[svc-migrate] $(date '+%F %T') 服务改名：mihomo-panel → shunt，mihomo → shunt-core"
-B={base}
-for s in shunt shunt-core; do cp "$B/init.d/$s" "/etc/init.d/$s" && chmod +x "/etc/init.d/$s" || {{ echo "[svc-migrate] 复制 $s 失败"; rm -f "$0"; exit 1; }}; done
-core_on=0; rc-service mihomo status >/dev/null 2>&1 && core_on=1
-rc-update del mihomo default >/dev/null 2>&1; rc-update del mihomo-panel default >/dev/null 2>&1
-rc-update add shunt-core default >/dev/null 2>&1; rc-update add shunt default >/dev/null 2>&1
-if [ $core_on = 1 ]; then
-  rc-service mihomo stop
-  if ! rc-service shunt-core start; then
-    echo "[svc-migrate] shunt-core 启动失败，恢复旧服务"
-    rc-service shunt-core zap >/dev/null 2>&1
-    rc-update del shunt-core default; rc-update del shunt default; rc-update add mihomo default; rc-update add mihomo-panel default
-    rm -f /etc/init.d/shunt /etc/init.d/shunt-core
-    rc-service mihomo start; rm -f "$0"; exit 1
-  fi
-fi
-rc-service mihomo-panel stop   # 结束当前（旧服务名下的）面板进程
-sleep 1
-if rc-service shunt start; then
-  rc-service mihomo zap >/dev/null 2>&1; rc-service mihomo-panel zap >/dev/null 2>&1
-  rm -f /etc/init.d/mihomo /etc/init.d/mihomo-panel
-  echo "[svc-migrate] 完成：rc-service shunt / shunt-core"
-else
-  echo "[svc-migrate] shunt 启动失败，恢复旧面板服务"
-  rc-update del shunt default; rc-update add mihomo-panel default
-  rc-service mihomo-panel start
-fi
-rm -f "$0"
-"""
-
-
-def need_migrate():
-    return (BASE == "/opt/mihomo-panel" and os.path.isfile("/etc/init.d/mihomo-panel")
-            and not os.path.isfile("/etc/init.d/shunt")
-            and os.path.isfile(os.path.join(BASE, "init.d", "shunt")) and os.path.isfile(os.path.join(BASE, "init.d", "shunt-core"))
-            and hasattr(os, "geteuid") and os.geteuid() == 0)
-
-
-def svc_migrate(delay=20):
-    """面板启动 delay 秒后（让在线更新的回滚守护先确认新版能打开）在后台跑迁移脚本"""
-    if not need_migrate():
-        return False
-
-    def run():
-        time.sleep(delay)
-        try:
-            with open(MIGRATE_SH, "w") as f:
-                f.write(SCRIPT.format(base=BASE))
-            os.chmod(MIGRATE_SH, 0o755)
-            wd_hold(180, "服务改名迁移")
-            sh(f"(command -v setsid >/dev/null && setsid sh '{MIGRATE_SH}' || sh '{MIGRATE_SH}') >/dev/null 2>&1 &")
-        except OSError as e:
-            log_err("服务改名迁移", e)
-    threading.Thread(target=run, daemon=True).start()
-    return True
-'''
 _SRC['shunt.static'] = '''"""静态资源：gzip + ETag"""
 import base64, gzip, hashlib, os, re
 
 from .base import BASE
 STATIC = {}
 STATIC_TYPES = {"index.html": "text/html", "icon.svg": "image/svg+xml", "icon-180.png": "image/png", "icon-512.png": "image/png"}
-MANIFEST = {"name": "Shunt 分流", "short_name": "Shunt", "description": "mihomo 旁路由面板", "start_url": "/", "scope": "/",
+MANIFEST = {"name": "Shunt 分流", "short_name": "Shunt", "description": "honk 旁路由面板", "start_url": "/", "scope": "/",
             "display": "standalone", "background_color": "#f2f2f7", "theme_color": "#0a84ff",
             "icons": [{"src": "/icon-180.png", "sizes": "180x180", "type": "image/png"},
                       {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}]}
@@ -18753,7 +12194,7 @@ _SRC['shunt.share'] = '''"""订阅分享（v9.2.0）：选几个节点生成一�
 - 每个分享：标题、节点（手动节点或某个订阅里的节点，按名字引用，订阅更新后自动跟上新参数）、令牌（32 位十六进制）、
   启用 / 停用、可选的访问地址（域名 / IP，留空用打开面板时的地址）和协议前缀（http / https）。
 - 链接 /share/<令牌>：默认返回 base64 分享链接列表（v2rayN / NekoBox / Shadowrocket 等通用）；?format=clash 或客户端 UA
-  是 Clash / mihomo / Stash 时返回 Clash 配置（proxies + 一个选择组）。令牌就是凭据：停用、删除或「换新链接」后旧链接立刻失效。
+  是 Clash / Stash 时返回 Clash 配置（proxies + 一个选择组）。令牌就是凭据：停用、删除或「换新链接」后旧链接立刻失效。
 - 访问控制与面板相同：默认只允许局域网访问（面板打开了「允许外网访问」才能从外网订阅）；不需要面板密码（客户端带不了），
   也不检查 Host 白名单（只读、凭令牌）。
 - 二维码在浏览器里生成（web/js/33-qr.js），不连任何外部服务。
@@ -18781,7 +12222,7 @@ def _sig(path):
 
 
 def _sub_nodes(s):
-    """一个订阅的节点（mihomo 格式的字典）：sing-box 下用面板缓存；否则解析 mihomo 下载的 ./providers/<名>.yaml"""
+    """一个订阅的节点（Clash 格式的字典）：用面板订阅缓存"""
     from .groups import sub_cache_path, sub_removed
     gone = set(sub_removed(s))
     paths = [sub_cache_path(s["name"]), os.path.join(CONF_DIR, "providers", safe(s["name"]) + ".yaml")]
@@ -18798,14 +12239,14 @@ def _sub_nodes(s):
                     with open(path) as f:
                         nodes = (json.load(f) or {}).get("nodes") or []
                 else:
-                    from .sb_subs import parse_sub_text
+                    from .subs import parse_sub_text
                     with open(path, encoding="utf-8", errors="ignore") as f:
                         nodes = parse_sub_text(f.read())[0]
             except (OSError, ValueError) as e:
                 log_err("订阅分享：读取订阅节点", e)
                 continue
             _SHARE_CACHE[path] = (sig, nodes)
-        # v9.2.4：sing-box JSON 订阅的节点只有原样的 sing-box 出站（_sb），没有 server / port，类型名也是 sing-box 的
+        # sing-box JSON 订阅的节点只有原样的出站（_sb），没有 server / port
         # （shadowsocks、socks…）：以前照样列为可选节点，选了以后 base64 分享里没有它，Clash 配置里写成 type: shadowsocks，
         # 客户端报 unsupport proxy type 整份加载失败。这类节点分享不了，不再列出
         nodes = [p for p in nodes if isinstance(p, dict) and not p.get("_sb")]
@@ -18898,7 +12339,7 @@ def _transport_q(p):
 
 
 def to_link(p):
-    """mihomo 节点字典 → 分享链接；不支持的协议（wireguard、http 等）返回 ""。"""
+    """Clash 节点字典 → 分享链接；不支持的协议（wireguard、http 等）返回 ""。"""
     t = p.get("type")
     name = "#" + quote(str(p.get("name") or ""), safe="")
     try:
@@ -19013,7 +12454,7 @@ def _uniq(name, used):
 
 
 def clash_text(title, proxies):
-    # v9.2.3：mihomo / Clash 不允许重名——两个订阅里同名的节点（如都叫「香港 01」）或节点与选择组同名时整份配置加载失败，
+    # Clash 不允许重名——两个订阅里同名的节点（如都叫「香港 01」）或节点与选择组同名时整份配置加载失败，
     # 客户端订阅报 duplicate name。重名的节点依次加「 2」「 3」，选择组名也避开节点名和内置名字
     used = set(_CLASH_BUILTIN)
     proxies = [dict(p, name=_uniq(str(p.get("name")), used)) for p in proxies]
@@ -19161,577 +12602,22 @@ def share_api_post(b):
         return 404, {"message": str(e)}
     return 200, {"message": res.get("msg", ""), "shares": share_view(load())}
 '''
-_SRC['shunt.entry'] = '''"""直连不进内核（入口旁路，v9.2.0，默认关）+ 关闭连接时清掉系统连接跟踪。
-
-入口旁路：TProxy 模式下，目标地址落在「直连集合」里的连接在 nftables 入口（tproxy.sh 的 prerouting 链）直接放行，
-不再打标记送进内核：直连流量少过一遍内核，CPU 和延迟都更低。直连集合由三部分组成（设置里可分别关掉）：
-  - 中国大陆 IP（geoip-cn）：只在 DNS 用 Fake-IP 时加入。Fake-IP 下走代理的域名拿到的是 198.18.x 占位地址，
-    一定进内核；能拿到真实地址的只有按规则直连解析的域名、Fake-IP 过滤名单里的域名和直接按 IP 访问的连接，
-    这些目标是大陆 IP 时内核本来也按 GEOIP,CN 直连，所以 DNS 和连接不会一边直连一边代理。
-    DNS 不是 Fake-IP（redir-host）时代理域名也会解析出真实地址，可能落在大陆 IP 段里，所以这种情况下不加入（面板提示）。
-  - 节点服务器地址：订阅和手动节点的服务器 IP（局域网设备直接连节点服务器时不绕一圈内核）。
-  - 用户规则里「IP-CIDR → DIRECT」的网段。
-  用户规则里 IP-CIDR 指向代理 / 拒绝的网段会从集合里扣掉。
-边界（与 README 一致）：远程 IP 规则集（behavior: ipcidr）的内容面板看不到，指向代理的 IP 规则集和大陆 IP 段重叠的部分不会扣掉；
-Fake-IP 过滤名单里的域名如果按规则要走代理、却解析到大陆 IP，会被入口直连；终端自己缓存的、开 Fake-IP 之前的真实地址同理。
-TUN 模式由内核的 auto-route 接管全部流量，nftables 入口没有分流的位置，入口旁路不生效（面板提示）。
-入口放行的连接不经过内核，「连接」页和流量统计看不到它们。
-
-关闭连接清理 conntrack：「连接」页关掉一条连接时（或「全部关闭」），顺带用 conntrack 删掉系统里这条连接的跟踪记录，
-卡住的 UDP 长连接（游戏、语音）重新发包时按当前规则重新判定。需要 conntrack 命令（Alpine：apk add conntrack-tools），
-没有时面板提示。默认关。
-"""
-import hashlib, ipaddress, json, os, re, socket, threading, time
-
-from .base import DOH_IPS, PANEL_DIR, UA
-from .errlog import log_err
-
-CN_URL = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/cn.list"
-CN_FILE = os.path.join(PANEL_DIR, "geoip-cn.txt")
-NFT_FILE = os.path.join(PANEL_DIR, "entry-bypass.nft")
-EB_DEFAULT = {"on": False, "cn": True, "nodes": True, "rules": True, "ct_flush": False}
-MAX_NODE_HOSTS = 300
-_EB_LOCK = threading.Lock()
-_EB_STATE = {"sig": None, "t": 0, "n4": 0, "n6": 0, "note": "", "sets": {}}
-NFT_TABLE = "mihomo_panel"  # 与 tproxy.sh 的 TABLE 一致
-
-
-def cfg(d):
-    c = (d or {}).get("entry_bypass")
-    out = dict(EB_DEFAULT)
-    if isinstance(c, dict):
-        out.update({k: bool(c[k]) for k in EB_DEFAULT if k in c})
-    return out
-
-
-def active(d):
-    """入口旁路此刻是否生效：打开了且是 TProxy 模式"""
-    return cfg(d)["on"] and (d or {}).get("proxy_mode") == "tproxy"
-
-
-def cn_usable(d):
-    from .mihomo import dns_cfg
-    return dns_cfg(d)["mode"] == "fake-ip"
-
-
-# ---------------------------------------------------------------- 数据来源
-def _parse_cidrs(text):
-    out = []
-    for line in str(text or "").splitlines():
-        s = line.strip().split("#")[0].strip()
-        if not s:
-            continue
-        if s.upper().startswith(("IP-CIDR,", "IP-CIDR6,")):
-            s = s.split(",")[1]
-        try:
-            out.append(ipaddress.ip_network(s, strict=False))
-        except ValueError:
-            continue
-    return out
-
-
-def cn_from_srs():
-    """本机有 sing-box 和 geoip-cn.srs 时直接反编译（离线可用）"""
-    from .sb_common import SB_BIN, SB_RULE_DIR
-    from .sysopt import sh
-    srs = os.path.join(SB_RULE_DIR, "geoip-cn.srs")
-    if not (os.path.isfile(SB_BIN) and os.path.isfile(srs)):
-        return []
-    tmp = os.path.join(PANEL_DIR, f".geoip-cn.{os.getpid()}.json")
-    try:
-        code, _ = sh(f"'{SB_BIN}' rule-set decompile '{srs}' -o '{tmp}'", timeout=30)
-        if code != 0:
-            return []
-        with open(tmp) as f:
-            rules = json.load(f).get("rules") or []
-        return _parse_cidrs("\\n".join(c for r in rules if isinstance(r, dict) for c in r.get("ip_cidr") or []))
-    except (OSError, ValueError, AttributeError):
-        return []
-    finally:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-
-
-def cn_download(d):
-    from .base import dl_check, read_full
-    from .notify import core_alive
-    from .sysopt import proxy_opener
-    import urllib.request
-    gh = (d.get("gh_proxy") or "").rstrip("/")
-    urls = ([gh + "/" + CN_URL] if gh else []) + [CN_URL]
-    err = ""
-    for u in urls:
-        for via in ((True, False) if core_alive(timeout=2) else (False,)):
-            try:
-                dl_check(u, via_proxy=via)
-                with proxy_opener(via).open(urllib.request.Request(u, headers={"User-Agent": UA}), timeout=30) as r:
-                    text = read_full(r, 8 << 20).decode("utf-8", "ignore")
-                nets = _parse_cidrs(text)
-                if len(nets) > 1000:
-                    return nets, ""
-                err = "下载的列表不完整"
-            except Exception as e:
-                err = str(e)[:120]
-    return [], err
-
-
-def cn_nets(d, refresh=False, net=True):
-    """大陆 IP 段：缓存文件（7 天内有效）→ 本机 sing-box 反编译 → 下载（net=False 时不下载：核心启动路径上不能等网络）"""
-    try:
-        fresh = time.time() - os.path.getmtime(CN_FILE) < 7 * 86400
-    except OSError:
-        fresh = False
-    if fresh and not refresh:
-        with open(CN_FILE) as f:
-            nets = _parse_cidrs(f.read())
-        if nets:
-            return nets, ""
-    nets, err = cn_from_srs(), ""
-    if not nets and net:
-        nets, err = cn_download(d)
-    elif not nets:
-        err = "本机还没有大陆 IP 列表（在设置里点「重新生成」下载）"
-    if nets:
-        from .data import _atomic_write
-        _atomic_write(CN_FILE, ("\\n".join(map(str, nets)) + "\\n").encode(), 0o644)
-        return nets, ""
-    try:  # 都失败：用过期的缓存
-        with open(CN_FILE) as f:
-            old = _parse_cidrs(f.read())
-        if old:
-            return old, "大陆 IP 列表更新失败，沿用旧列表：" + err
-    except OSError:
-        pass
-    return [], "大陆 IP 列表获取失败：" + err
-
-
-def node_hosts(d):
-    """手动节点 + 订阅节点（面板缓存）的服务器地址"""
-    hosts = []
-    for n in d.get("nodes") or []:
-        p = (n or {}).get("proxy") or {}
-        if p.get("server") and not p.get("dialer-proxy"):  # 链式代理的落地经前置节点连，局域网不会直连它
-            hosts.append(str(p["server"]))
-    try:
-        from .share import sub_proxies
-        for _, lst in sub_proxies(d).items():
-            hosts += [str(p.get("server")) for p in lst if isinstance(p, dict) and p.get("server")]
-    except Exception as e:
-        log_err("入口旁路：读取订阅节点", e)
-    return list(dict.fromkeys(h.strip("[]") for h in hosts if h))[:MAX_NODE_HOSTS * 4]
-
-
-def resolve_hosts(hosts, budget=3.0):
-    """字面 IP 直接用；域名并行解析（总共最多 budget 秒，解析不出的跳过）"""
-    ips, names = [], []
-    for h in hosts:
-        try:
-            ips.append(ipaddress.ip_network(h))
-        except ValueError:
-            names.append(h)
-    names = names[:MAX_NODE_HOSTS]
-    out = {}
-
-    def one(h):
-        try:
-            out[h] = [ipaddress.ip_network(a[4][0].split("%")[0]) for a in socket.getaddrinfo(h, None, type=socket.SOCK_STREAM)]
-        except (OSError, ValueError):
-            pass
-    ts = [threading.Thread(target=one, args=(h,), daemon=True) for h in names]
-    for t in ts:
-        t.start()
-    end = time.time() + budget
-    for t in ts:
-        t.join(max(0, end - time.time()))
-    for v in list(out.values()):
-        ips += v
-    return [n for n in ips if n.is_global]
-
-
-_IP_RULE = re.compile(r"^\\s*IP-CIDR6?\\s*,\\s*([^,\\s]+)\\s*,\\s*([^,]+?)\\s*(?:,.*)?$", re.I)
-
-
-def _block_bypass(d):
-    from .mihomo import dns_cfg
-    return bool(dns_cfg(d).get("block_bypass"))
-
-
-def rule_nets(d):
-    """自定义规则里的 IP-CIDR：(直连网段, 非直连网段)"""
-    direct, other = [], []
-    for line in d.get("rules") or []:
-        m = _IP_RULE.match(str(line))
-        if not m:
-            continue
-        try:
-            n = ipaddress.ip_network(m.group(1), strict=False)
-        except ValueError:
-            continue
-        (direct if m.group(2).strip() == "DIRECT" else other).append(n)
-    return direct, other
-
-
-# ---------------------------------------------------------------- 生成 nft 片段
-_RESERVED4 = [ipaddress.ip_network(x) for x in ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
-                                                 "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4", "240.0.0.0/4", "198.18.0.0/15")]
-_RESERVED6 = [ipaddress.ip_network(x) for x in ("::/128", "::1/128", "fc00::/7", "fe80::/10", "ff00::/8")]
-
-
-def subtract(nets, minus):
-    """nets 里扣掉 minus 覆盖的部分（返回合并后的网段列表）"""
-    minus = list(ipaddress.collapse_addresses(minus)) if minus else []
-    out = []
-    for n in ipaddress.collapse_addresses(nets):
-        parts = [n]
-        for m in minus:
-            if m.version != n.version:
-                continue
-            nxt = []
-            for p in parts:
-                if p.subnet_of(m):
-                    continue
-                if m.subnet_of(p):
-                    nxt += list(p.address_exclude(m))
-                else:
-                    nxt.append(p)
-            parts = nxt
-            if not parts:
-                break
-        out += parts
-    return list(ipaddress.collapse_addresses(out))
-
-
-def build_sets(d, refresh=False, net=True, stats=None):
-    """→ (v4 网段, v6 网段, 说明)。stats（dict）：顺带填每个来源的条数——
-    cn（None = 没勾 / 不是 Fake-IP 没加入）、nodes（解析出的节点 IP 数）、hosts（节点地址总数）、rules（自定义直连网段数）"""
-    c = cfg(d)
-    nets, notes = [], []
-    st = {"cn": None, "cn_skip": "", "nodes": None, "hosts": 0, "rules": None}
-    if c["cn"]:
-        if cn_usable(d):
-            cn, err = cn_nets(d, refresh, net)
-            nets += cn
-            st["cn"] = len(cn)
-            if err:
-                notes.append(err)
-                st["cn_skip"] = err
-        else:
-            notes.append("DNS 不是 Fake-IP：大陆 IP 段不在入口放行（避免代理域名解析到大陆 IP 时 DNS 与连接分家）")
-            st["cn_skip"] = "DNS 不是 Fake-IP"
-    if c["nodes"]:
-        hosts = node_hosts(d)
-        got = resolve_hosts(hosts)
-        nets += got
-        st.update(nodes=len(set(got)), hosts=len(hosts))
-    dr, other = rule_nets(d)
-    if c["rules"]:
-        nets += dr
-        st["rules"] = len(dr)
-    if stats is not None:
-        stats.update(st)
-    minus = other + _RESERVED4 + _RESERVED6
-    if _block_bypass(d):
-        # 「阻止客户端绕过 DNS」靠内核规则拒绝局域网设备连公共 DoH / DoT（v9.2.29）。阿里 / 腾讯 / 百度等国内 DNS 的地址在大陆 IP 段里，
-        # 以前入口直接放行、到不了内核，这几家的 DoH / DoT 等于没拦住。现在这些地址始终进内核
-        minus = minus + [ipaddress.ip_network(x) for x in DOH_IPS]
-    v4 = subtract([n for n in nets if n.version == 4], [m for m in minus if m.version == 4])
-    v6 = subtract([n for n in nets if n.version == 6], [m for m in minus if m.version == 6]) if d.get("ipv6") else []
-    return v4, v6, "；".join(notes)
-
-
-def nft_text(v4, v6):
-    def st(name, typ, items):
-        el = f"\\n    elements = {{ {', '.join(map(str, items))} }}" if items else ""
-        return f"  set {name} {{\\n    type {typ}; flags interval{el}\\n  }}\\n"
-    return st("entry_direct", "ipv4_addr", v4) + st("entry_direct6", "ipv6_addr", v6)
-
-
-def signature(d):
-    c = cfg(d)
-    key = json.dumps([c, d.get("ipv6"), cn_usable(d), node_hosts(d) if c["nodes"] else [], rule_nets(d)[0] if c["rules"] else [],
-                      [str(x) for x in rule_nets(d)[1]], _block_bypass(d)], default=str, sort_keys=True)
-    return hashlib.sha1(key.encode()).hexdigest()
-
-
-def ensure(d, force=False, max_age=6 * 3600, net=False):
-    """入口旁路生效时保证 NFT_FILE 是最新的；返回文件路径（不生效时 ""）"""
-    if not active(d):
-        return ""
-    with _EB_LOCK:
-        sig = signature(d)
-        fresh = os.path.isfile(NFT_FILE) and _EB_STATE["sig"] == sig and time.time() - _EB_STATE["t"] < max_age
-        if fresh and not force:
-            return NFT_FILE
-        if not force and _EB_STATE["sig"] is None and os.path.isfile(NFT_FILE):
-            try:  # 面板刚启动：文件里记着上次的签名，没变就沿用（核心启动时不必重新解析节点域名）
-                with open(NFT_FILE) as f:
-                    head = f.readline()
-                if head.strip() == "# sig " + sig and time.time() - os.path.getmtime(NFT_FILE) < max_age:
-                    _EB_STATE.update(sig=sig, t=os.path.getmtime(NFT_FILE), **read_stat())
-                    return NFT_FILE
-            except OSError:
-                pass
-        try:
-            stats = {}
-            v4, v6, note = build_sets(d, refresh=force, net=net, stats=stats)
-            from .data import _atomic_write
-            stat = {"n4": len(v4), "n6": len(v6), "note": note, "sets": stats}
-            _atomic_write(NFT_FILE, (f"# sig {sig}\\n# stat {json.dumps(stat, ensure_ascii=False)}\\n" + nft_text(v4, v6)).encode(), 0o644)
-            _EB_STATE.update(sig=sig, t=time.time(), **stat)
-        except Exception as e:
-            log_err("入口旁路：生成直连集合", e)
-            if not os.path.isfile(NFT_FILE):
-                return ""
-    return NFT_FILE
-
-
-def read_stat():
-    """NFT_FILE 第二行记着生成时各集合的条数（面板重启后状态页也能显示，不再显示成 0 段）"""
-    try:
-        with open(NFT_FILE) as f:
-            f.readline()
-            ln = f.readline()
-        if ln.startswith("# stat "):
-            j = json.loads(ln[7:])
-            return {k: j[k] for k in ("n4", "n6", "note", "sets") if k in j}
-    except (OSError, ValueError, TypeError):
-        pass
-    return {}
-
-
-def tp_env_line(d):
-    """tp_env 追加的一行；入口旁路不生效时为空（tp_env 输出与以前完全相同）"""
-    try:
-        path = ensure(d)
-    except Exception as e:
-        log_err("入口旁路", e)
-        path = ""
-    return f"\\nENTRY_FILE='{path}'" if path else ""
-
-
-# ---------------------------------------------------------------- conntrack
-def conntrack_bin():
-    for p in ("/usr/sbin/conntrack", "/sbin/conntrack", "/usr/bin/conntrack"):
-        if os.path.isfile(p):
-            return p
-    return ""
-
-
-def conns_meta(cid=None):
-    """要关闭的连接的五元组（只在打开了「关闭连接时清理 conntrack」时取）"""
-    from .data import load
-    if not cfg(load())["ct_flush"] or not conntrack_bin():
-        return []
-    from .corehttp import core_json
-    j = core_json("/connections", timeout=5) or {}
-    out = []
-    for c in j.get("connections") or []:
-        if cid and c.get("id") != cid:
-            continue
-        m = c.get("metadata") or {}
-        try:
-            out.append({"proto": "udp" if str(m.get("network")).lower() == "udp" else "tcp",
-                        "src": str(ipaddress.ip_address(m.get("sourceIP"))), "sport": int(m.get("sourcePort")),
-                        "dst": str(ipaddress.ip_address(m.get("destinationIP"))), "dport": int(m.get("destinationPort"))})
-        except (ValueError, TypeError):
-            continue
-    return out[:500]
-
-
-def ct_flush(metas):
-    """按五元组删除 conntrack 记录；返回删掉的条数（尽力而为）"""
-    from .sysopt import sh
-    b = conntrack_bin()
-    n = 0
-    for x in metas or []:
-        code, _ = sh(f"{b} -D -p {x['proto']} -s {x['src']} --sport {x['sport']} -d {x['dst']} --dport {x['dport']}", timeout=5)
-        n += code == 0
-    return n
-
-
-def after_close(metas):
-    if metas:
-        t = threading.Timer(0.3, ct_flush, args=(metas,))
-        t.daemon = True
-        t.start()
-
-
-# ---------------------------------------------------------------- 接口（/api/entry）
-def _nft_count(txt):
-    m = re.search(r"elements\\s*=\\s*\\{(.*?)\\}", txt or "", re.S)
-    return len([x for x in m.group(1).split(",") if x.strip()]) if m else 0
-
-
-def nft_state():
-    """读真实的 nftables 状态：prerouting 链里有没有 @entry_direct 规则、两个集合各有多少元素。
-    v9.2.0 的状态只看「开关打开 + TProxy 模式」，规则没重载、集合是空的也显示生效"""
-    from .sysopt import sh
-    code, out = sh(f"nft list chain inet {NFT_TABLE} prerouting 2>&1", timeout=5)
-    if code != 0:
-        low = (out or "").lower()
-        if code == 127 or ("nft" in low and "not found" in low and "no such file" not in low):
-            err = "no_nft"
-        elif "permission" in low or "not permitted" in low:
-            err = "perm"
-        else:
-            err = "missing"
-        return {"ok": False, "err": err, "hooked": False, "n4": 0, "n6": 0, "msg": (out or "")[-160:]}
-    hooked = "@entry_direct" in out
-    n = {}
-    for k, name in (("n4", "entry_direct"), ("n6", "entry_direct6")):
-        c2, o2 = sh(f"nft list set inet {NFT_TABLE} {name} 2>&1", timeout=5) if hooked else (1, "")
-        n[k] = _nft_count(o2) if c2 == 0 else 0
-    return {"ok": True, "err": "", "hooked": hooked, **n}
-
-
-_MODE_NAME = {"tun": "TUN", "off": "关闭"}
-
-
-def _empty_reason(c, sets, fakeip):
-    """集合为空时逐个来源说明原因和办法"""
-    why, fix = [], []
-    if c["cn"]:
-        if not fakeip:
-            why.append("大陆 IP 段只在 DNS 为 Fake-IP 时加入，当前 DNS 不是 Fake-IP")
-            fix.append("DNS 页把模式改为 Fake-IP")
-        elif not sets.get("cn"):
-            why.append("大陆 IP 列表还没有拿到" + (f"（{sets['cn_skip']}）" if sets.get("cn_skip") else ""))
-            fix.append("点「重新生成集合」重新下载（可在设置里配置 GitHub 加速）")
-    else:
-        why.append("没勾「中国大陆 IP」")
-    if c["nodes"]:
-        if sets.get("hosts") and not sets.get("nodes"):
-            why.append(f"{sets['hosts']} 个节点地址一个都没解析出来")
-            fix.append("核心运行、DNS 正常后点「重新生成集合」")
-        elif not sets.get("hosts"):
-            why.append("没有手动 / 订阅节点")
-    else:
-        why.append("没勾「节点服务器地址」")
-    if c["rules"]:
-        if not sets.get("rules"):
-            why.append("自定义规则里没有 IP-CIDR → DIRECT")
-    else:
-        why.append("没勾「自定义直连 IP 规则」")
-    return "直连集合是空的：" + "；".join(why), "；".join(fix) or "勾选至少一个有内容的集合"
-
-
-def eb_view(d):
-    """state：off | mode（不是 TProxy）| stopped（核心停止 / 看门狗撤了规则）| nft_err | not_loaded（规则里没有入口旁路）
-    | empty（集合为空）| active。active 只在 nft 里真的挂着规则、集合非空时为真"""
-    c = cfg(d)
-    st = dict(_EB_STATE)
-    if c["on"] and not st.get("sets") and os.path.isfile(NFT_FILE):
-        st.update(read_stat())
-    mode = d.get("proxy_mode")
-    fakeip = cn_usable(d)
-    v = dict(c, mode=mode, fakeip=fakeip, conntrack=bool(conntrack_bin()), n4=st["n4"], n6=st["n6"], note=st["note"],
-             built=int(st["t"] or 0), sets=st.get("sets") or {}, nft=None, state="off", reason="", fix="", active=False)
-    if not c["on"]:
-        return v
-    if mode != "tproxy":
-        v.update(state="mode", reason=f"当前代理方式是 {_MODE_NAME.get(mode, mode)}：入口旁路靠 TProxy 的 nftables 入口分流"
-                 + ("，TUN 模式下流量由内核的 auto-route 接管、不经过这个入口" if mode == "tun" else "，透明代理关闭时流量本来就不进内核"),
-                 fix="设置 → 代理方式 改为 TProxy 后自动生效（LXC 里 TProxy 需要宿主机已加载 nft_tproxy：modprobe nft_tproxy）")
-        return v
-    try:
-        from .notify import WD
-        stopped = WD.get("manual_stop") or WD.get("tp_off")
-    except Exception:
-        stopped = False
-    if stopped:
-        v.update(state="stopped", reason="核心已停止（或看门狗因核心无响应撤掉了透明代理规则），nftables 规则没有挂上",
-                 fix="启动核心后自动生效")
-        return v
-    ns = nft_state()
-    v["nft"] = ns
-    if not ns["ok"]:
-        if ns["err"] == "no_nft":
-            v.update(state="nft_err", reason="本机没有 nft 命令", fix="Alpine：apk add nftables")
-        elif ns["err"] == "perm":
-            v.update(state="nft_err", reason="无权读取 nftables（容器缺 CAP_NET_ADMIN）",
-                     fix="PVE 里给容器开启 nesting / 使用特权容器，Docker 需 --cap-add NET_ADMIN")
-        else:
-            v.update(state="not_loaded", reason="透明代理规则表（inet mihomo_panel）不存在：规则没有加载",
-                     fix="确认核心在运行，然后点「重新生成集合」立即重载（不重启内核）")
-        return v
-    if not ns["hooked"]:
-        v.update(state="not_loaded", reason="透明代理规则里还没有入口旁路（规则没有按新设置重载）",
-                 fix="点「重新生成集合」立即重载（不重启内核）")
-        return v
-    v.update(n4=ns["n4"], n6=ns["n6"])
-    if ns["n4"] + ns["n6"] == 0:
-        r, f = _empty_reason(c, v["sets"], fakeip)
-        v.update(state="empty", reason=r, fix=f)
-        return v
-    v.update(state="active", active=True)
-    return v
-
-
-def eb_api_get():
-    from .data import load
-    return 200, eb_view(load())
-
-
-def eb_api_post(b):
-    """action: save（on / cn / nodes / rules / ct_flush）| refresh（重新生成直连集合）"""
-    from .data import load, update
-    from .webapi_base import tp_apply
-    act = b.get("action")
-    if act == "save":
-        def fn(d):
-            c = cfg(d)
-            for k in EB_DEFAULT:
-                if k in b:
-                    c[k] = bool(b[k])
-            if c == EB_DEFAULT:
-                d.pop("entry_bypass", None)  # 全是默认值：不留键，data.json 与以前一致
-            else:
-                d["entry_bypass"] = c
-        update(fn)
-    elif act != "refresh":
-        return 400, {"message": "未知操作"}
-    d = load()
-    if active(d):
-        ensure(d, force=True, net=True)
-    # 透明代理规则按新设置立即重载（nft 表整体原子替换，内核不重启、已有连接不断）；参数由本进程现算现写，
-    # 不再让 tproxy.sh 另起 Python 重算一遍
-    code, out = tp_apply(fresh=True)
-    v = eb_view(d)
-    if code != 0:
-        return 500, dict(v, message="透明代理规则加载失败：" + (out or "")[-200:])
-    if not v["on"]:
-        msg = "已关闭入口旁路：所有流量都进内核"
-    elif v["state"] == "mode":
-        msg = "已保存；入口旁路只在 TProxy 模式下生效（当前是 " + _MODE_NAME.get(str(d.get("proxy_mode")), str(d.get("proxy_mode"))) + "）"
-    elif not v["active"]:
-        msg = "已保存，但入口旁路还没生效：" + v["reason"] + ("。" + v["fix"] if v["fix"] else "")
-    else:
-        msg = f"入口旁路已生效：{v['n4']} 个 IPv4 段" + (f"、{v['n6']} 个 IPv6 段" if v["n6"] else "") + " 在入口直连"
-    if v["note"]:
-        msg += "（" + v["note"] + "）"
-    return 200, dict(v, message=msg)
-'''
 _SRC['shunt.webapi_base'] = '''"""HTTP 接口公共部分：路由表 ROUTES / @api_route、敏感值打码、状态视图、订阅缓存同步、启停任务等（webapi*.py 共用）"""
 import json, os, re, threading, time
 from urllib.parse import urlparse
 
 from .errlog import log_err
 from . import adblock
-from .base import BUILTIN_POLICIES, LOCK, SVC, TPROXY_SH, CONF_DIR, wd_hold
-from .data import config_version, load, region_lb_set, safe
+from .base import BUILTIN_POLICIES, SVC, wd_hold
+from .data import config_version, load
 from .links import reserved_names
-from .groups import NODE_LIST_MAX, all_node_names, node_name_ok, prio_groups, provider_nodes, provider_rev, rx, sb_sub_outbounds, sub_orig_nodes, sub_removed
-from .mihomo import build_config, dns_cfg, drop_provider_cache, drop_removed_rulesets, drop_ruleset_cache
+from .groups import NODE_LIST_MAX, all_node_names, honk_groups, node_name_ok, provider_nodes, provider_rev, rx, sub_cache, sub_outbounds, sub_orig_nodes, sub_removed
+from .dnsutil import dns_cfg
 from .corehttp import core
-from .sb_common import active_core
-from .sb_subs import parse_sub_text, sb_update_subs
-from .sb_config import build_singbox, rs_changed, sb_drop_ruleset_files, sb_is_fork, sb_refresh_rulesets
+from .subs import drop_sub_cache, update_subs
 from .sysopt import SVC_OP, core_procs, kill_core_procs, rc_run, sh, svc_restart
 from .notify import WD, core_alive, core_proc_alive, set_manual_stop
 from .latency import retest_soon
-from .update_guard import group_meta
 ROUTES = {}  # (方法, 路径) → H 的处理函数；api() 先处理前缀 / 条件路由，再查这张表
 
 # GET 也要求 X-Shunt 头的机密接口：返回内容含订阅 URL / 节点密码 / TG token 等机密，局域网零凭证可拖库
@@ -19747,32 +12633,8 @@ SVC_NAMES = {"start": "启动", "stop": "停止", "restart": "重启"}
 
 
 def tp_apply(fresh=False):
-    """按当前代理方式重载 nftables 规则。核心被手动停止时不挂规则：否则局域网流量会被导向不存在的核心端口
-    （init.d 的 start_post 会在下次启动核心时自动加载）。
-    看门狗因核心无响应已撤掉规则、让局域网直连（WD.tp_off）时同样不挂：以前这时保存绕过设备 / IPv6 / DNS 防绕过、
-    恢复设置或快照都会把规则重新挂上，流量导向卡死的核心，局域网断网直到看门狗下一次重试（最长约 5 分钟）。
-    核心恢复后看门狗按当时的设置重新开启规则"""
-    if WD["manual_stop"] or WD["tp_off"]:
-        return 0, ""
-    if fresh:  # v9.2.1：参数由面板进程现算现写（TPENV_FILE），tproxy.sh 不再另起 Python 重算（入口旁路刚生成的集合立即用上）
-        import shlex, tempfile
-        from .base import PANEL_DIR
-        from .cli import write_prep
-        try:
-            fd, tmp = tempfile.mkstemp(prefix=".tpenv.", dir=PANEL_DIR)
-            os.close(fd)
-        except OSError:
-            tmp = ""
-        if tmp:
-            try:
-                if write_prep(tmp):
-                    return sh(f"TPENV_FILE={shlex.quote(tmp)} {TPROXY_SH} apply")
-            finally:
-                try:
-                    os.remove(tmp)
-                except OSError:
-                    pass
-    return sh(TPROXY_SH + " apply")
+    """honk eBPF 在核心进程内接管流量，没有 nftables tproxy 规则要重载：保留签名供旧调用点，恒成功"""
+    return 0, "honk eBPF 接管，无需 tproxy 规则"
 
 
 def _svc_do(act):
@@ -19840,7 +12702,7 @@ def _svc_job(act):
         _SVC_CACHE.pop("v", None)  # 状态缓存作废，前端马上拿到真实运行状态
     SVC_JOB.update(busy=False, ok=ok, message=msg, t=time.time())
     _SVC_LOCK.release()
-_GRP_CACHE = {}  # {"v": ((配置版本, 订阅节点名单版本), groups, gmeta)}：避免每次 /api/state 完整 build_config
+_GRP_CACHE = {}  # {"v": ((配置版本, 订阅节点名单版本), groups, gmeta)}：避免每次 /api/state 完整生成
 
 
 def _svc_status():
@@ -19849,7 +12711,7 @@ def _svc_status():
     v = _SVC_CACHE.get("v")
     if v is not None and now - v[0] < 10:
         return v[1], v[2], v[3]
-    # 启停 / 重启进行中（面板按钮、看门狗、定时任务、切换内核都持有 SVC_OP）：不再调 rc-service status。
+    # 启停 / 重启进行中（面板按钮、看门狗、定时任务都持有 SVC_OP）：不再调 rc-service status。
     # OpenRC 在服务 stopping/starting 期间会让 status 等独占锁，以前 /api/state 跟着卡到重启做完（最长 60 秒），
     # 前端每次 loadState 都在等它，表现为点「重启」后整个面板卡死。这期间按 pid 判断，且不写缓存
     if not SVC_OP.acquire(blocking=False):
@@ -19936,22 +12798,14 @@ def _mask_cfg(o):
 
 
 def config_view(d=None, masked=True):
-    """配置文本视图（/api/config）：masked=True 时递归掩盖节点 password/uuid 等敏感字段"""
+    """配置文本视图（/api/config）：honk config.dae；masked 时掩盖节点 URI 与 secret"""
     d = d or load()
-    if active_core(d) == "singbox":
-        cfg = build_singbox(d)[0]
-    elif active_core(d) == "honk":
-        from .honk import build_honk
-        txt, warns = build_honk(d)
-        if masked:  # 节点 URI 含密码/uuid：整行掩盖，只留节点名
-            txt = re.sub(r"(?m)^(\\s*'[^']+'|\\s*[\\w-]+):\\s*'[a-z][\\w+.\\-]*://[^']*'", r"\\1: '***'", txt)
-            txt = re.sub(r"(?m)^(\\s*secret:\\s*)'[^']*'", r"\\1'***'", txt)
-        return txt + ("\\n# 兼容提示：\\n" + "\\n".join("# " + w for w in warns) if warns else "")
-    else:
-        cfg = build_config(d)
+    from .honk import build_honk
+    txt, warns = build_honk(d)
     if masked:
-        cfg = _mask_cfg(cfg)
-    return json.dumps(cfg, ensure_ascii=False, indent=2)
+        txt = re.sub(r"(?m)^(\\s*'[^']+'|\\s*[\\w-]+):\\s*'[a-z][\\w+.\\-]*://[^']*'", r"\\1: '***'", txt)
+        txt = re.sub(r"(?m)^(\\s*secret:\\s*)'[^']*'", r"\\1'***'", txt)
+    return txt + ("\\n# 兼容提示：\\n" + "\\n".join("# " + w for w in warns) if warns else "")
 
 
 def find_cycle(groups):
@@ -19983,7 +12837,7 @@ def find_cycle(groups):
 
 
 def validate_groups(d):
-    """生成配置后检查自定义组：重名、成员不存在、循环引用"""
+    """检查自定义组：重名、成员不存在、循环引用（honk 组不能嵌套）"""
     errs = []
     nodes = all_node_names(d)
     fixed = reserved_names()
@@ -19997,17 +12851,14 @@ def validate_groups(d):
         if n in nodes:
             errs.append(f"「{n}」与节点同名")
         seen.add(n)
-    cfg = build_config(d, strict=True)
-    names = {g["name"] for g in cfg["proxy-groups"]} | BUILTIN_POLICIES | {p["name"] for p in cfg["proxies"]}
+    groups, _meta = honk_groups(d)
+    names = set(groups) | BUILTIN_POLICIES | set(nodes)
     for cg in d.get("custom_groups") or []:
-        miss = [m for m in cg["proxies"] if m not in names]
+        miss = [m for m in cg.get("proxies") or [] if m not in names]
         if miss:
             errs.append(f"「{cg['name']}」的成员不存在：" + "、".join(miss[:5]))
-        if cg["name"] in cg["proxies"]:
+        if cg["name"] in (cg.get("proxies") or []):
             errs.append(f"「{cg['name']}」不能包含自己")
-    cyc = find_cycle(cfg["proxy-groups"])
-    if cyc:
-        errs.append("策略组循环引用：" + " → ".join(cyc) + "（加入分流组候选的自定义组不能再引用 YouTube / Google 等分流组，可关闭“加入分流组候选”）")
     return errs
 
 
@@ -20016,37 +12867,16 @@ def ad_today():
     return adblock.AD_STATS.today() if adblock.AD_STATS else 0
 
 
-def sb_group_view(groups, meta, fork=None, prio=()):
-    """sing-box 下的策略组视图：官方内核下地区负载均衡并入自动优选（从名单和 meta 里去掉），
-    负载均衡 / 故障转移按自动测速运行（meta 改标 url-test，sb_from 记原类型）。
-    魔改版内核（多节点聚合）：负载均衡组保留，只有故障转移按自动测速。原地修改 meta，返回过滤后的组名单"""
-    fork = sb_is_fork() if fork is None else fork
-    lbs = set() if fork else region_lb_set()
-    down = ("fallback",) if fork else ("load-balance", "fallback")
-    for n in list(meta):
-        if n in lbs:
-            meta.pop(n)
-        elif n in prio and meta[n]["type"] == "fallback":  # 主备故障转移组（v9.2.0）：selector + 面板按顺序探活，仍按故障转移显示
-            meta[n]["sb_failover"] = True
-        elif meta[n]["type"] in down:
-            meta[n].update(sb_from=meta[n]["type"], type="url-test")
-    return [g for g in groups if g not in lbs]
-
-
 def state_groups(d):
-    """/api/state 的策略组名单与元数据。按（配置版本, 订阅节点名单版本）缓存：订阅下载完成、节点增删后地区组会变，
-    只按配置版本缓存会让「目标策略」下拉框一直缺新地区组。生成失败时返回空名单（记日志），不让整个面板 500"""
-    provider_nodes()  # 先刷新订阅节点名单（60 秒内存缓存），名单变化会推进 provider_rev()
-    key = (config_version(), provider_rev(), sb_is_fork())
+    """/api/state 的策略组名单与元数据（honk 实际生成的组）。按（配置版本, 订阅节点名单版本）缓存；
+    生成失败时返回空名单（记日志），不让整个面板 500"""
+    provider_nodes()
+    key = (config_version(), provider_rev())
     gv = _GRP_CACHE.get("v")
     if gv is not None and gv[0] == key:
         return gv[1], gv[2]
     try:
-        cfg = build_config(d)
-        groups = [g["name"] for g in cfg["proxy-groups"]]
-        gmeta = group_meta(d, cfg)
-        if active_core(d) == "singbox":
-            groups = sb_group_view(groups, gmeta, prio=prio_groups(d))
+        groups, gmeta = honk_groups(d)
     except Exception as e:
         log_err("/api/state：生成策略组", e, tb=True)
         return [], {}
@@ -20090,92 +12920,62 @@ def sub_nodes_view(d):
         for x in (g.get("sub_nodes") or []) if isinstance(g, dict) else []:
             if isinstance(x, dict):
                 refs.setdefault((x.get("sub"), x.get("name")), []).append(g.get("name"))
-    if active_core(d) in ("singbox", "honk"):
-        lists = {k: [(tag, str(p.get("name") or "")) for tag, p in v] for k, v in sb_sub_outbounds(d).items()}
-    else:
-        pn = provider_nodes()
-        lists = {k: [(n, n) for n in v or [] if isinstance(n, str)] for k, v in pn.items()}
+    lists = {k: [(tag, str(p.get("name") or "")) for tag, p in v] for k, v in sub_outbounds(d).items()}
     known = sub_orig_nodes(d)
     out = []
     for s in d["subs"]:
         gone = sub_removed(s)
         nodes = [{"name": disp, "orig": o, "groups": refs.get((s["name"], o), [])} for disp, o in lists.get(s["name"], []) if o not in gone]
         out.append({"name": s["name"], "known": s["name"] in known, "nodes": nodes, "removed": gone})
-    return {"subs": out, "core": active_core(d)}
+    return {"subs": out, "core": "honk"}
 
 
-SUB_FETCH_KEYS = ("url", "filter", "exclude")  # sing-box：面板下载订阅时就按筛选 / 排除过滤，缓存里只有过滤后的节点
+SUB_FETCH_KEYS = ("url", "filter", "exclude")  # 面板下载订阅时就按筛选 / 排除过滤，缓存里只有过滤后的节点
 
 
 def sub_caches_sync(prev, d):
-    """恢复设置 / 配置快照 / 版本备份改动了订阅时，按订阅处理旧缓存（与 POST/DELETE /api/subs 一致）。
-    以前只有订阅页的添加 / 编辑 / 删除会删 mihomo 的 ./providers/<名>.yaml：恢复出一份换了链接的订阅后，
-    mihomo 有本地文件就先用，按文件时间等满更新间隔（默认 24 小时）才下载新链接；sing-box 则一直用面板缓存里旧链接的节点。
-    返回 sing-box 需要重新下载的订阅名（新增 / 链接、筛选、排除变化）"""
+    """恢复设置 / 快照改动了订阅时，清理换链接/删除订阅的面板缓存。
+    返回需要重新下载的订阅名（新增 / 链接、筛选、排除变化）"""
     old = {s["name"]: s for s in (prev or {}).get("subs") or [] if isinstance(s, dict) and s.get("name")}
     new = {s["name"]: s for s in d.get("subs") or [] if isinstance(s, dict) and s.get("name")}
     for n, s in old.items():
         if n not in new or new[n].get("url") != s.get("url"):
-            drop_provider_cache(n)
+            drop_sub_cache(n)
     for n in new:
         if n not in old:
-            drop_provider_cache(n)  # 以前删掉的同名订阅留下的缓存
+            drop_sub_cache(n)
     return [n for n, s in new.items() if n not in old or any(s.get(k) != old[n].get(k) for k in SUB_FETCH_KEYS)]
 
 
 def rs_caches_sync(prev, d):
-    """保存设置 / 恢复设置 / 配置快照 / 版本备份改动了规则集时，重载之前处理新增、同名替换（换了地址 / 类型 / 格式）的规则集的缓存：
-    mihomo 缓存删掉（按新地址重新下载），sing-box 当前内核时立即按新地址下载转换，否则删掉已转换的文件。
-    以前只有「设置」页保存会这样做，恢复出一份同名换了地址的规则集后 mihomo 最长 24 小时仍按旧地址的缓存分流。返回这些规则集名"""
-    changed = rs_changed(prev, d)
-    for n in changed:
-        drop_ruleset_cache(n)
-    if changed and active_core(d) == "singbox":
-        bad = sb_refresh_rulesets(d, changed)
-        if bad:
-            log_err("下载规则集", "；".join(bad)[:300])
-    elif changed:
-        sb_drop_ruleset_files(d, changed)
-    return changed
+    """honk 不支持规则集（RULE-SET）：无缓存要同步，保留签名供旧调用点"""
+    return []
 
 
 def rs_drop_removed(prev):
-    """重载成功之后：整个删掉的规则集（prev 里有、当前 data.json 里没有）的缓存文件立即删掉。
-    在 LOCK 内按当前的 data.json 判断：重载期间另一次保存又加回同名规则集的，它的文件不删（drop_removed_rulesets
-    只删没有剩下的规则集认领的文件）。重载失败 / 已回滚时不调用：规则集回来了，缓存还要接着用。
-    以前恢复设置 / 配置快照 / 版本备份删掉的规则集要等下次重载的迁移清理（新文件名的还有 5 分钟宽限），
-    「设置」页则在重载之前就删，被核心拒绝回滚后规则集回来了缓存却没了、sing-box 正在用的文件被提前删掉"""
-    try:
-        with LOCK:
-            return drop_removed_rulesets(prev, load())
-    except Exception as e:
-        log_err("删除规则集缓存", e)
-        return 0
+    return 0
 
 
 def sub_refetch(names):
-    """sing-box 下重新下载 sub_caches_sync 返回的订阅；返回附加提示（失败原因）"""
-    if not names or active_core() not in ("singbox", "honk"):
+    """重新下载 sub_caches_sync 返回的订阅；返回附加提示（失败原因）"""
+    if not names:
         return ""
-    _, bad = sb_update_subs(names)
+    _, bad = update_subs(names)
     return ("；订阅下载失败（稍后自动重试或在订阅页手动更新）：" + "；".join(bad)[:300]) if bad else ""
 
 
 def removed_only_left(name, flt, exc, gone):
-    """mihomo：编辑订阅的筛选 / 排除后，provider 里是否只剩「已从订阅删除」的节点。
-    这样 provider 过滤后一个节点都没有，mihomo 解析失败、订阅之后每次更新都失败（v8.4.1 禁止删光节点的同一个问题，
-    以前改筛选正则就能绕过去）。按 mihomo 缓存的订阅原文判断；没有缓存、正则含反引号（mihomo 多条写法）时不判断"""
-    if not gone or "`" in flt or "`" in exc:
+    """编辑订阅筛选/排除后，是否只剩「已从订阅删除」的节点。按面板订阅缓存判断；没有缓存时不判断"""
+    if not gone:
         return False
-    try:
-        with open(os.path.join(CONF_DIR, "providers", safe(name) + ".yaml"), encoding="utf-8", errors="ignore") as f:
-            nodes, _ = parse_sub_text(f.read())
-    except (OSError, ValueError):
+    nodes = sub_cache(name).get("nodes") or []
+    if not nodes:
         return False
     rf, re_ = (rx(flt) if flt else None), (rx(exc) if exc else None)
     if (flt and rf is None) or (exc and re_ is None):
         return False
-    left = {str(p.get("name")) for p in nodes if (not rf or rf.search(str(p.get("name")))) and not (re_ and re_.search(str(p.get("name"))))}
+    left = {str(p.get("name")) for p in nodes if isinstance(p, dict)
+            and (not rf or rf.search(str(p.get("name")))) and not (re_ and re_.search(str(p.get("name"))))}
     return bool(left) and left <= set(gone)
 
 
@@ -20190,18 +12990,14 @@ def renames_note(renames):
 
 
 def probe_data(d):
-    """按生成配置与 /api/state 的方式完整走一遍：会抛异常的数据不让写进 data.json。返回错误提示或 None"""
+    """保存前完整生成一次 honk 配置：会抛异常的数据不让写进 data.json。返回错误提示或 None"""
     try:
-        cfg = build_config(d)
-        group_meta(d, cfg)
+        from .honk import build_honk
+        build_honk(d)
+        honk_groups(d)
         dns_cfg(d)
         for n in d.get("nodes") or []:
             n["proxy"]["name"], n["proxy"]["type"], n["proxy"]["server"], n["proxy"]["port"]
-        if active_core(d) == "singbox":
-            build_singbox(d)
-        elif active_core(d) == "honk":
-            from .honk import build_honk
-            build_honk(d)
     except Exception as e:
         log_err("保存前检查配置", e)
         return f"数据格式不正确，未保存：{type(e).__name__}: {e}"[:300]
@@ -20214,20 +13010,16 @@ from . import stats
 from .base import BUILTIN_POLICIES, GROUP_TYPES, G_SEL, LB_STRATEGIES, PRIMARY_REGIONS, REGIONS
 from .data import auto_name, lb_names, load, update
 from .links import add_links
-from .groups import all_node_names, clean_custom_group, gcfg, prio_groups, region_plan, rx
-from .mihomo import build_config
+from .groups import all_node_names, clean_custom_group, gcfg, honk_groups, region_plan, rx
 from .core import conns_snapshot, refresh_regions, reload_core
-from .sb_common import active_core
-from .sb_config import sb_is_fork
-from .core_update import LGBM_FILE, lgbm_fetch_reload
 from .latency import RETEST, proxies_merged, px_slim
 from .stats import arp_table
 from .ruletest import is_ip
 from .live import LIVE, memory_once
 from .lbtopo import lb_topo_now
 from .devices import device_map, read_leases
-from .update_guard import group_meta, rename_policy
-from .webapi_base import api_route, validate_groups, sb_group_view
+from .update_guard import rename_policy
+from .webapi_base import api_route, validate_groups
 
 
 class NodesAPI:
@@ -20235,23 +13027,15 @@ class NodesAPI:
 
     def groups_info(self):
         d = load()
-        cfg = build_config(d)
-        names = [p["name"] for p in cfg["proxies"]]
-        plan = region_plan(d, names, list(cfg["proxy-providers"]))
-        gnames = [g["name"] for g in cfg["proxy-groups"]]
-        meta = group_meta(d, cfg)
-        sb = active_core(d) == "singbox"
-        if sb:
-            gnames = sb_group_view(gnames, meta, prio=prio_groups(d))
+        names = all_node_names(d)
+        plan = region_plan(d, names, [s["name"] for s in d.get("subs") or []])
+        gnames, meta = honk_groups(d)
         regions = [{"name": r[0], "total": r[4], "manual": len(r[3]), "unknown": r[5],
                     "groups": [g for g in gnames if g in [auto_name(r[0])] + lb_names(r[0])]} for r in plan]
-        sel = next((g.get("proxies") or [] for g in cfg["proxy-groups"] if g["name"] == G_SEL), [])
-        if sb:
-            sel = [x for x in sel if x in gnames or x in BUILTIN_POLICIES]
         return self.send(200, {"cfg": gcfg(d), "region_groups": d["region_groups"], "custom": d["custom_groups"],
-                               "regions": regions, "groups": gnames, "manual": names, "nodes": all_node_names(d),
-                               "meta": meta, "core": active_core(d), "fork": sb and sb_is_fork(), "types": GROUP_TYPES, "strategies": LB_STRATEGIES,
-                               "region_names": [r[0] for r in REGIONS], "primary": PRIMARY_REGIONS, "selector": sel})
+                               "regions": regions, "groups": gnames, "manual": names, "nodes": names,
+                               "meta": meta, "core": "honk", "fork": False, "types": GROUP_TYPES, "strategies": LB_STRATEGIES,
+                               "region_names": [r[0] for r in REGIONS], "primary": PRIMARY_REGIONS, "selector": gnames})
 
     def save_groups_cfg(self, b):
         gc = gcfg(load())
@@ -20286,9 +13070,6 @@ class NodesAPI:
             return self.send(400, {"message": "；".join(errs[:3])})
         prev = update(fn)
         ok, msg = reload_core(prev)
-        if ok and gc["lgbm"] and active_core() == "smart" and not os.path.isfile(LGBM_FILE):
-            threading.Thread(target=lgbm_fetch_reload, daemon=True).start()
-            msg = "策略组设置已生效，LightGBM 模型正在后台下载，下载完会自动重载"
         return self.reply(ok, "策略组设置已生效" if ok else msg)
 
     def save_custom_group(self, b):
@@ -20453,7 +13234,7 @@ class NodesAPI:
             c = conns_snapshot(timeout=3)
             out.update(up=0, down=0, upTotal=(c or {}).get("uploadTotal", 0), downTotal=(c or {}).get("downloadTotal", 0))
             out["stale"] = True
-        elif out.pop("_nototal", False):  # sing-box：累计流量只在有人看时从连接快照取（与流量统计共用 2 秒快照）
+        elif out.pop("_nototal", False):  # honk：累计流量只在有人看时从连接快照取（与流量统计共用 2 秒快照）
             c = conns_snapshot(timeout=3) or {}
             out.update(upTotal=int(c.get("uploadTotal") or 0), downTotal=int(c.get("downloadTotal") or 0))
         out.pop("_nototal", None)
@@ -20496,27 +13277,18 @@ import re
 from .base import DEFAULT_EXCLUDE
 from .data import load, update
 from .groups import NODE_LIST_MAX, node_name_ok, sub_orig_nodes, sub_removed
-from .mihomo import drop_provider_cache
-from .core import refresh_after_sub, refresh_later, refresh_regions, reload_core
-from .sb_common import active_core
-from .sb_subs import sb_update_subs
+from .core import refresh_regions, reload_core
+from .subs import drop_sub_cache, update_subs
 from . import schedule as SCH
-from .schedule import mh_update_subs
 from .validate import sub_name_clash
 from .webapi_base import api_route, mask_url, unmask, parse_node_items, sub_nodes_view, removed_only_left
 
 
 def _subs_update(self, names):
     """更新订阅并核对地区分组（持 schedule.SUB_LOCK 调用）"""
-    if active_core() in ("singbox", "honk"):
-        okl, bad = sb_update_subs(names)
-        ok2, msg2 = refresh_regions()
-        msg = ("已更新：" + "；".join(okl) if not bad else "更新失败：" + "；".join(bad)) + ("；" + msg2 if msg2 and "无变化" not in msg2 else "")
-        return self.reply(not bad, msg)
-    okl, bad = mh_update_subs(names)
+    okl, bad = update_subs(names)
     ok2, msg2 = refresh_regions()
-    msg = (("已更新：" + "；".join(okl) if okl else "已更新") if not bad else "更新失败：" + "；".join(bad)) \\
-        + ("；" + msg2 if msg2 and "无变化" not in msg2 else "")
+    msg = ("已更新：" + "；".join(okl) if not bad else "更新失败：" + "；".join(bad)) + ("；" + msg2 if msg2 and "无变化" not in msg2 else "")
     return self.reply(not bad, msg)
 
 
@@ -20552,7 +13324,7 @@ class SubsAPI:
         if not name or not url.startswith("http"):
             return self.send(400, {"message": "名称或订阅链接无效"})
         other = sub_name_clash(name, [s.get("name") for s in load()["subs"] if isinstance(s, dict) and s.get("name")])
-        if other:  # 「机场 A」和「机场_A」会共用 ./providers/<名>.yaml 和 sing-box 节点缓存，互相覆盖
+        if other:  # 「机场 A」和「机场_A」会共用同一个缓存文件，互相覆盖
             return self.send(400, {"message": f"与已有订阅「{other}」只差符号，会共用同一个缓存文件，请改个名字"})
         flt, exc = str(b.get("filter") or "").strip(), str(b["exclude"] if "exclude" in b else DEFAULT_EXCLUDE).strip()
         for pat in (flt, exc):
@@ -20560,10 +13332,10 @@ class SubsAPI:
                 re.compile(pat)
             except re.error as e:
                 return self.send(400, {"message": f"正则表达式无效：{pat}（{e}）"})
-        if (cur and cur.get("url") == url and active_core() not in ("singbox", "honk")
+        if (cur and cur.get("url") == url
                 and (flt, exc) != (cur.get("filter") or "", cur.get("exclude", DEFAULT_EXCLUDE) or "")
                 and removed_only_left(name, flt, exc, sub_removed(cur))):
-            return self.send(400, {"message": f"按新的筛选 / 排除规则，订阅「{name}」只剩已从订阅删除的节点，mihomo 会因为订阅里一个节点都没有而加载失败；"
+            return self.send(400, {"message": f"按新的筛选 / 排除规则，订阅「{name}」只剩已从订阅删除的节点，订阅里一个节点都没有；"
                                               "请先在节点页恢复需要的节点，或调整筛选规则"})
         def save_sub(d):
             old = next((s for s in d["subs"] if s["name"] == name), None)
@@ -20572,8 +13344,7 @@ class SubsAPI:
                 new["panel"] = old["panel"]
             if old and sub_removed(old):  # 编辑订阅时保留「从订阅删除」的节点名单
                 new["removed"] = sub_removed(old)
-            # 编辑时留在原位置：以前先删再追加到末尾，订阅顺序一变，sing-box 里不同订阅的同名节点去重后缀（「HK (2)」）
-            # 会互换，已选中的节点 / 自定义组成员悄悄指向另一个订阅的节点；mihomo 的 use 顺序与节点排列也跟着变
+            # 编辑时留在原位置：订阅顺序一变，不同订阅的同名节点去重后缀（「HK (2)」）会互换
             if old:
                 d["subs"] = [new if s["name"] == name else s for s in d["subs"]]
             else:
@@ -20583,18 +13354,13 @@ class SubsAPI:
 
     def _sub_saved(self, prev, name, cur, url):
         """订阅已写入 data.json 后的流程：清旧缓存 → 下载 / 重载核心。api_subs_post 与面板账号登录共用"""
-        if not cur or cur.get("url") != url:  # 新订阅 / 换了链接：旧链接留下的 mihomo 缓存不能再用（sing-box 下载失败时也会拿它兜底）
-            drop_provider_cache(name)
-        if active_core() in ("singbox", "honk"):  # 先由面板下载节点，再生成配置
-            okl, bad = sb_update_subs([name])
-            ok, msg = reload_core(prev)
-            if ok and bad:
-                ok, msg = False, "订阅已保存，但下载失败：" + "；".join(bad)
-            return self.reply(ok, msg if not ok else "已添加：" + "；".join(okl))
+        if not cur or cur.get("url") != url:  # 新订阅 / 换了链接：旧缓存不能再用
+            drop_sub_cache(name)
+        okl, bad = update_subs([name])  # 先由面板下载节点，再生成 honk 配置
         ok, msg = reload_core(prev)
-        if ok:
-            refresh_after_sub(name)  # 订阅下载完成后按实际节点生成地区 / 均衡分组
-        return self.reply(ok, msg)
+        if ok and bad:
+            ok, msg = False, "订阅已保存，但下载失败：" + "；".join(bad)
+        return self.reply(ok, msg if not ok else "已添加：" + "；".join(okl))
 
     @api_route("/api/subs/panel-login", "POST")
     def api_subs_panel_login(self, m, p, b, q):
@@ -20621,7 +13387,7 @@ class SubsAPI:
             new = {"name": name, "url": url, "filter": "", "exclude": DEFAULT_EXCLUDE, "panel": panel}
             if old and sub_removed(old):  # 重新登录时保留「从订阅删除」的节点名单
                 new["removed"] = sub_removed(old)
-            # 编辑时留在原位置：以前先删再追加到末尾，订阅顺序一变，sing-box 里不同订阅的同名节点去重后缀会互换
+            # 编辑时留在原位置：订阅顺序一变，同名节点去重后缀会互换
             if old:
                 d["subs"] = [new if s["name"] == name else s for s in d["subs"]]
             else:
@@ -20634,13 +13400,13 @@ class SubsAPI:
         prev = update(lambda d: d.update(subs=[s for s in d["subs"] if s["name"] != b.get("name")]))
         ok, msg = reload_core(prev)
         if ok and isinstance(b.get("name"), str) and b["name"] and not any(s["name"] == b["name"] for s in load()["subs"]):
-            drop_provider_cache(b["name"])  # 以后用同名重新添加（换了链接）时不会先加载这份旧节点
+            drop_sub_cache(b["name"])  # 以后用同名重新添加（换了链接）时不会先加载这份旧节点
         return self.reply(ok, msg)
 
     @api_route("/api/subs/nodes", "GET")
     def api_subs_nodes_get(self, m, p, b, q):
         """订阅节点清单（节点页「从订阅删除」、策略组编辑器勾选订阅节点用）：
-        每个节点给出显示名（sing-box 为去重改名后的名字）与原名（存进 data.json 的就是原名），以及引用它的自定义组"""
+        每个节点给出显示名（去重改名后的名字）与原名（存进 data.json 的就是原名），以及引用它的自定义组"""
         return self.send(200, sub_nodes_view(load()))
 
     @api_route("/api/subs/nodes/remove", "POST")
@@ -20655,8 +13421,7 @@ class SubsAPI:
         for sname in {x[0] for x in items}:
             if len(set(sub_removed(subs[sname])) | {n for s2, n in items if s2 == sname}) > NODE_LIST_MAX:
                 return self.send(400, {"message": f"订阅「{sname}」删除的节点过多（最多 {NODE_LIST_MAX} 个）"})
-        # 不能把一个订阅的节点全部删掉：mihomo 的 provider 过滤后一个节点都没有会解析失败（file doesn't have any proxy），
-        # 订阅加载出错、之后每次更新也都失败，订阅新增的节点永远进不来，还会按退避间隔反复重新下载。不要这个订阅应直接删除订阅
+        # 不能把一个订阅的节点全部删掉（订阅会一个节点都没有）；不要这个订阅应直接删除订阅
         left = sub_orig_nodes(load())
         for sname in {x[0] for x in items}:
             if left.get(sname) and left[sname] <= {n for s2, n in items if s2 == sname}:
@@ -20708,10 +13473,6 @@ class SubsAPI:
         if not info["n"]:
             return self.send(200, {"message": done(0)})
         ok, msg = reload_core(prev)
-        if ok and active_core() not in ("singbox", "honk"):
-            # mihomo 的订阅节点名单要等核心按新 exclude-filter 重新加载 provider 后才变：稍后按新名单再核对一次策略组
-            # （刚恢复的节点被策略组勾选过时补进去）；核心没在运行时 refresh_regions 不会把它拉起来
-            refresh_later(8)
         return self.reply(ok, done(info["n"]) + ("；" + msg if "手动停止" in msg else "") if ok else msg)
 '''
 _SRC['shunt.webapi_rules'] = '''"""HTTP 接口：规则、规则模式、规则测试、广告拦截、DNS、域名历史 / 查询（类 H 的一部分，由 webapi.H 继承）"""
@@ -20719,15 +13480,12 @@ import copy, json, os, threading, time
 from urllib.parse import parse_qs, quote
 
 from . import adblock
-from . import ruledup
 from .base import AB_DIR, AB_PRESETS, DNS_DEFAULT, DNS_LISTS, G_SEL, LOCK
 from .data import HISTORY_FILE, HISTORY_SKIP, load, migrate_names, read_json, save, update
 from .ruleutil import AB_SCOPES, complete_rule, norm_rule
-from .mihomo import bad_rule_policies, dns_cfg, rule_policy_names, rules_check, validate_dns
+from .dnsutil import bad_rule_policies, dns_cfg, rule_policy_names, validate_dns
 from .core import reload_core
 from .corehttp import core, core_json
-from .sb_common import active_core
-from .sb_config import sb_ab_loaded, write_active_config
 from .latency import fix_global
 from .ruletest import clean_target, route_verify, rule_test
 from .adblock import AB_CACHE, AB_STATE, ab_check, ab_compose, ab_meta, adblock_update, list_id, parse_filter
@@ -20834,13 +13592,10 @@ class RulesAPI:
             if sniff:
                 d["sniffer"] = True
         prev = update(fn)
-        ok, msg = reload_core(prev)
-        if ok and dns_cfg(prev)["block_bypass"] != dc["block_bypass"] and prev.get("proxy_mode") != "off":
-            tp_apply()  # 重新加载 nftables：是否劫持发往任意服务器的 53 端口
+        ok, msg = reload_core(prev)  # 重新生成 config.dae 并重启 honk，DNS 上游立即生效
         if ok:
             core("POST", "/cache/dns/flush")
-            core("POST", "/cache/fakeip/flush") if dc["mode"] == "fake-ip" else None
-        done = "已应用防泄露设置" if b.get("preset") == "antileak" else "DNS 设置已生效"
+        done = "已应用防泄露设置" if b.get("preset") == "antileak" else "DNS 设置已生效（honk 每组只用第一个上游）"
         return self.reply(ok, done if ok else msg)
 
     @api_route("/api/ruletest", "POST")
@@ -20860,8 +13615,23 @@ class RulesAPI:
 
     @api_route("/api/rules/check", "GET")
     def api_rules_check(self, m, p, b, q):
-        """v9.2.9：规则集预设、规则冲突 / 重复提示（只做能静态判断的同类型同值，不改用户选的目标）"""
-        return self.send(200, rules_check(load()))
+        """规则检查：重复规则、失效策略、honk 不支持的 RULE-SET 提示（规则集预设 honk 不支持）"""
+        d = load()
+        rules = [r for r in d.get("rules") or [] if isinstance(r, str) and r.strip() and not r.strip().startswith("#")]
+        seen, dup = {}, []
+        for r in rules:
+            if r in seen:
+                dup.append(r)
+            seen[r] = 1
+        conflicts = [{"rule": r, "note": "重复规则，后面的不会生效"} for r in dup[:20]]
+        for r in rules:
+            if r.upper().startswith("RULE-SET,"):
+                conflicts.append({"rule": r, "note": "honk 不支持 RULE-SET，这条规则会被跳过"})
+        bad = bad_rule_policies(rules, d)
+        for x in bad[:20]:
+            conflicts.append({"rule": x, "note": "策略不存在"})
+        return self.send(200, {"presets": [], "conflicts": conflicts, "rs_hints": {}, "dedup": dup[:20],
+                               "rs_alias": {}, "unsupported": "honk 专用版不支持规则集（RULE-SET）与规则集预设"})
 
     @api_route("/api/rules", "PUT")
     def api_rules_put(self, m, p, b, q):
@@ -20883,16 +13653,13 @@ class RulesAPI:
         mode = b.get("mode")
         if mode not in ("rule", "global", "direct"):
             return self.send(400, {"message": "模式无效"})
-        with LOCK:
-            d = load()
-            d["mode"] = mode
-            save(d)
-            sb = active_core(d) in ("singbox", "honk")
-            write_active_config(d)
-        core("PATCH", "/configs", {"mode": mode.capitalize() if sb else mode})
-        if mode == "global":
-            fix_global()
-        return self.send(200, {"message": "ok"})
+        prev = update(lambda d: d.update(mode=mode))
+        ok, msg = reload_core(prev)
+        if ok:
+            core("PATCH", "/configs", {"mode": mode.capitalize()})
+            if mode == "global":
+                fix_global()
+        return self.reply(ok, "ok" if ok else msg)
 
     @api_route("/api/adblock", "GET")
     def api_adblock_get(self, m, p, b, q):
@@ -20900,15 +13667,16 @@ class RulesAPI:
         meta = ab_meta()
         rep = adblock.AD_STATS.report() if adblock.AD_STATS else {"today": 0, "top": [], "lists": {}, "days": []}
         lists = [dict(l, **{k: v for k, v in (meta.get(l["id"]) or {}).items()}, hits=rep["lists"].get(l["id"], 0)) for l in d["adblock"]["lists"]]
-        if active_core(d) == "honk":  # honk 广告拦截走 category-ads-all，无规则集命中统计
-            loaded = {}
-        elif active_core(d) == "singbox":  # sing-box 的 clash_api 没有规则集信息：按已转换好的规则集文件统计
-            loaded = sb_ab_loaded(d) if d["adblock"].get("enabled") else {}
-        else:
-            prov = (core_json("/providers/rules") or {}).get("providers") or {}
-            loaded = {k: v.get("ruleCount") for k, v in prov.items() if k.startswith("ad-")}
+        loaded = {}
+        if d["adblock"].get("enabled"):  # 已内联进 config.dae 的域名数（按列表文件行数）
+            for l in d["adblock"]["lists"]:
+                try:
+                    with open(os.path.join(AB_DIR, l["id"] + ".txt"), encoding="utf-8", errors="ignore") as f:
+                        loaded["ad-" + l["id"]] = sum(1 for ln in f if ln.strip())
+                except OSError:
+                    pass
         return self.send(200, {**{k: v for k, v in d["adblock"].items() if k != "lists"}, "lists": lists,
-                               "presets": AB_PRESETS, "dup_rs": ruledup.ad_rulesets(d), "stats": rep, "updating": AB_STATE["updating"], "msg": AB_STATE["msg"],
+                               "presets": AB_PRESETS, "dup_rs": [], "stats": rep, "updating": AB_STATE["updating"], "msg": AB_STATE["msg"],
                                "custom_hits": rep["lists"].get("custom", 0),
                                "custom_cn_hits": rep["lists"].get("customcn", 0), "custom_proxy_hits": rep["lists"].get("customproxy", 0),
                                "loaded": loaded})
@@ -20973,50 +13741,47 @@ class RulesAPI:
         qtype = str(b.get("type") or "A").upper()
         if not name or qtype not in ("A", "AAAA", "CNAME", "MX", "TXT", "NS", "HTTPS", "SRV", "PTR"):
             return self.send(400, {"message": "请输入域名并选择记录类型"})
+        if qtype != "A":
+            return self.send(200, {"name": name, "type": qtype, "ms": 0, "status": None, "answer": [],
+                                   "policy": dns_route(name, load()),
+                                   "unsupported": "honk 专用版域名查询只支持 A 记录（经 honk DNS 路由）"})
+        from .dnsleak import dns_probe_ip
         st = time.time()
-        code, raw = core("GET", f"/dns/query?name={quote(name)}&type={qtype}", timeout=15)
-        ms = int((time.time() - st) * 1000)
         try:
-            j = json.loads(raw)
-        except Exception:
-            j = {"message": raw.decode(errors="ignore")}
-        if code != 200:
-            return self.send(502 if code == 502 else code, {"message": j.get("message") or "查询失败"})
-        return self.send(200, {"name": name, "type": qtype, "ms": ms, "status": j.get("Status"),
-                               "answer": j.get("Answer") or [], "policy": dns_route(name, load())})
+            rc, ips = dns_probe_ip(name)
+        except Exception as e:
+            return self.send(502, {"message": f"查询失败：{e}"})
+        return self.send(200, {"name": name, "type": qtype, "ms": int((time.time() - st) * 1000),
+                               "status": rc, "answer": [{"type": 1, "data": ip} for ip in ips],
+                               "policy": dns_route(name, load())})
 '''
 _SRC['shunt.webapi_sys'] = '''"""HTTP 接口：状态、面板密码、代理方式、核心启停 / 切换 / 更新、面板更新、设置、备份恢复、定时任务、健康度、日志、测速、背景图等（类 H 的一部分，由 webapi.H 继承）"""
 import copy, os, re, ssl, threading, time
 from urllib.parse import parse_qs
 
 from .errlog import log_err
-from . import base, entry, failover, hotswitch, landing, share, stats, warp
+from . import base, share, stats
 from . import gguard
 from .base import (
-    CERT, DEFAULT_EXCLUDE, DNS_DEFAULT, KEY, LOCK, MIHOMO_BIN, PANEL_VERSION, PROXY_MODES, SMART_BIN, TUN_STACKS, UPD_STATE, upd_begin,
+    CERT, DEFAULT_EXCLUDE, DNS_DEFAULT, KEY, PANEL_VERSION, PROXY_MODES, UPD_STATE, upd_begin,
     upd_busy_msg, WD_HOLD, WD_INTERVAL
 )
 from .data import config_version, load, migrate_names, normalize, save, update
 from .links import q1
 from .groups import provider_rev
-from .mihomo import dns_cfg, mh_bin, mh_has_gvisor, safe_dev
+from .dnsutil import dns_cfg
 from .core import reload_core
 from .corehttp import core
-from .sb_common import CORES, SB_STATE, active_core, core_conf_path
-from .sb_config import build_singbox, sb_has_gvisor, sb_is_fork, sb_tun_native, tun_stack_tip, sb_version
-from .sb_switch import core_switch_job
+from .core_common import core_conf_path
 from .panel_update import CHANNELS, self_rollback, self_update
-from .core_update import (
-    CORE_CHANNELS, CORE_UPD, LGBM_FILE, bin_version, core_check, core_job_start, core_rollback_job, core_upd_status, core_update_job, lgbm_fetch
-)
-from .sysopt import nft_ok, opt_apply, opt_status, speed_test
+from .core_update import CORE_UPD, core_upd_status
+from .sysopt import opt_apply, opt_status, speed_test
 from .notify import WD, WD_EVENTS_MAX, core_proc_alive, tg_send, wd_counts
 from .latency import BG_FILE, bg_fetch, bg_meta, bg_meta_save, bg_save
 from .logstream import ticket_new
 from .adblock import ab_compose, fmt_size
 from .logclean import LOG_STATE, log_clean, log_sizes
 from .schedule import SCHED, TASK_NAMES, run_task, sched_event, sub_sched_view
-from .devices import tun_runtime_error
 from .diag import diagnose
 from .https import gen_cert, restart_self
 from .auth import auth_on, cookie_header, exposure_warning, login_attempt, request_ok as auth_request_ok, set_password, verify_password, auth_hash, session_new
@@ -21040,62 +13805,8 @@ class SysAPI:
     """路由处理方法：@api_route 在类定义时登记到 ROUTES，方法里的 self 是 webapi.H 的实例"""
 
     def set_proxy_mode(self, b):
-        mode = b.get("mode")
-        if mode not in PROXY_MODES:
-            return self.send(400, {"message": "代理方式无效"})
-        tun_in = b.get("tun") or {}
-        if not isinstance(tun_in, dict):
-            return self.send(400, {"message": "tun 参数格式不正确"})
-        if tun_in.get("stack") is not None and tun_in["stack"] not in TUN_STACKS:
-            return self.send(400, {"message": "TUN 协议栈只能是 auto / system / gvisor / mixed"})
-        if "mtu" in tun_in:
-            try:
-                mtu = int(tun_in["mtu"])
-            except (TypeError, ValueError):
-                return self.send(400, {"message": "TUN MTU 必须是数字"})
-            if not 1280 <= mtu <= 9000:
-                return self.send(400, {"message": "TUN MTU 应为 1280–9000"})
-
-        def fn(d):
-            d["proxy_mode"], d["tproxy"] = mode, mode == "tproxy"
-            t = d["tun"]
-            for k in ("stack", "auto_redirect", "strict_route", "quic_block", "mss_clamp"):
-                if k in tun_in:
-                    t[k] = tun_in[k] if k == "stack" else bool(tun_in[k])
-            if "device" in tun_in:
-                t["device"] = safe_dev(tun_in["device"])
-            if "mtu" in tun_in:  # 上面已校验过范围，这里只做钳制
-                t["mtu"] = max(1280, min(9000, int(tun_in["mtu"])))
-        prev = update(fn)
-        ok, msg = reload_core(prev)  # TUN 开关在配置里，先校验并重载核心
-        if not ok:
-            return self.send(500, {"message": msg})
-        WD["tp_off"] = False
-        code, out = tp_apply()
-        label = {"tproxy": "TProxy", "tun": "TUN", "off": "关闭"}[mode]
-        note = ""
-        if mode == "tun" and not WD["manual_stop"]:  # 核心手动停止时不检查（TUN 网卡要等核心启动才创建）；mihomo -t 只做语法校验；TUN 网卡创建失败时核心照常运行，需要单独确认
-            err = tun_runtime_error(safe_dev(load()["tun"].get("device")))
-            if active_core() == "singbox" and load()["tun"].get("auto_redirect", True) and not nft_ok():
-                note = "（内核不支持 nftables，auto-redirect 未启用）"
-            if err and "redirect" in err.lower() and load()["tun"].get("auto_redirect"):
-                # auto-redirect 依赖 nftables / iptables，内核不支持时自动关闭后重试一次
-                update(lambda d: d["tun"].update(auto_redirect=False))
-                ok, msg = reload_core()
-                err = tun_runtime_error(safe_dev(load()["tun"].get("device"))) if ok else msg
-                note = "（auto-redirect 不可用，已自动关闭）" if not err else ""
-            if err:  # TUN 起不来时局域网会断网：恢复为原来的代理方式
-                with LOCK:  # 与 update() 一样在锁内写：data.json.tmp 是共用的临时文件名，并发写会互相截断 / 改名失败
-                    save(prev)
-                reload_core()
-                tp_apply()
-                return self.send(500, {"message": "TUN 启动失败，已恢复原来的代理方式：" + err +
-                                       "。可尝试：关闭 auto-redirect、" + tun_stack_tip() + "、确认以 root 运行并已加载 tun 模块（modprobe tun）"})
-        if WD["manual_stop"]:
-            note += "（核心已手动停止，启动后生效）"
-        if code != 0:
-            return self.send(500, {"message": f"核心已切换为 {label}，但 nftables 规则处理失败：{out[-200:]}"})
-        return self.send(200, {"message": f"代理方式：{label}{note}。" + (out.splitlines()[-1] if out else "")})
+        return self.send(400, {"message": "honk 专用版由 eBPF 透明代理接管，不支持切换 TProxy/TUN/关闭；"
+                                          "要停用代理请在顶部停止核心"})
 
     @api_route("/api/state", "GET")
     def api_state_get(self, m, p, b, q):
@@ -21104,9 +13815,8 @@ class SysAPI:
         groups, gmeta = state_groups(d)
         out = {"running": "started" in st or code == 200, "version": version, "groups": groups, "group_meta": gmeta,
                "nodes": state_nodes(d), "default_exclude": DEFAULT_EXCLUDE, "sched_events": list(SCHED["events"])[:20], "sub_sched": sub_sched_view(d),
-               "panel_version": PANEL_VERSION, "update_channel": d.get("update_channel") if d.get("update_channel") in CHANNELS else "stable", "core": active_core(d), "sb_fork": sb_is_fork(),
-               "tun_gvisor": sb_has_gvisor() if active_core(d) == "singbox" else mh_has_gvisor(mh_bin(active_core(d))),
-               "tun_native": active_core(d) == "singbox" and sb_tun_native(),
+               "panel_version": PANEL_VERSION, "update_channel": d.get("update_channel") if d.get("update_channel") in CHANNELS else "stable", "core": "honk", "sb_fork": False,
+               "tun_gvisor": False, "tun_native": False,
                "wd": {"status": WD["status"], "last_check": WD["last_check"], "events": list(WD["events"]),
                       "counts": wd_counts(), "max": WD_EVENTS_MAX,
                       # now / interval：前端据此判断「上次检查」是否过久（看门狗线程停了），不依赖浏览器时钟
@@ -21166,16 +13876,15 @@ class SysAPI:
     def api_ping_get(self, m, p, b, q):
         """轻量心跳：前端 15 秒轮询，version 变化时才拉全量 /api/state。
         version = 配置版本（data.json 每次 save 自增）+ 订阅节点名单版本（新订阅下载完、节点增删时地区组会变）"""
-        return self.send(200, {"ok": True, "core": active_core(), "version": f"{config_version()}.{provider_rev()}",
+        return self.send(200, {"ok": True, "core": "honk", "version": f"{config_version()}.{provider_rev()}",
                                "ad_today": ad_today()})
 
     @api_route("/api/config", "GET")
     def api_config_get(self, m, p, b, q):
         txt = config_view(load(), masked=True)
-        sbm = active_core() == "singbox"
         if "download" in parse_qs(q):
-            return self.send(200, txt.encode(), "application/json" if sbm else "application/x-yaml")
-        return self.send(200, {"text": txt, "path": core_conf_path(), "size": len(txt.encode()), "core": active_core()})
+            return self.send(200, txt.encode(), "text/plain")
+        return self.send(200, {"text": txt, "path": core_conf_path(), "size": len(txt.encode()), "core": "honk"})
 
     @api_route("/api/sysopt", "GET")
     def api_sysopt_get(self, m, p, b, q):
@@ -21258,51 +13967,16 @@ class SysAPI:
     @api_route("/api/coreswitch", "GET")
     def api_coreswitch_get(self, m, p, b, q):
         d = load()
-        if active_core(d) == "singbox" and not SB_STATE["warn"]:
-            SB_STATE["warn"] = build_singbox(d)[1]
-        from .core_cache import current_variant, status as cache_status
         from .honk import build_honk, honk_cfg, honk_version
-        honk_warn = build_honk(d)[1] if active_core(d) == "honk" else []
-        return self.send(200, {"core": active_core(d), "variant": current_variant(), "cache": cache_status(),
-                               "versions": {"mihomo": bin_version(MIHOMO_BIN), "smart": bin_version(SMART_BIN), "singbox": sb_version(), "honk": honk_version()}, "fork": sb_is_fork(),
-                               "lgbm": os.path.isfile(LGBM_FILE), "honk_cfg": honk_cfg(d),
-                               "warn": SB_STATE["warn"] if active_core(d) == "singbox" else honk_warn, "busy": CORE_UPD["busy"]})
+        return self.send(200, {"core": "honk", "variant": None, "cache": {},
+                               "versions": {"honk": honk_version()}, "fork": False, "lgbm": False,
+                               "honk_cfg": honk_cfg(d), "warn": build_honk(d)[1], "busy": CORE_UPD["busy"],
+                               "unsupported": "honk 专用版只有 honk-core 一个核心，不支持切换/缓存其他核心"})
 
     @api_route("/api/coreswitch", "POST")
     def api_coreswitch_post(self, m, p, b, q):
-        from .core_cache import SB_VARIANTS, current_variant, prefetch_start, set_enabled, variants
-        gh = load().get("gh_proxy") or ""
-        act = b.get("action")
-        if any(not isinstance(b.get(k), (str, type(None))) for k in ("action", "core", "variant")):
-            return self.send(400, {"message": "参数无效"})  # 以前传成列表、对象时 `in` / 字典查找抛 TypeError 回 500
-        if act == "prefetch_auto":  # 自动更新已下载的内核 开 / 关
-            set_enabled(bool(b.get("enabled")))
-            return self.reply(True, "已开启自动更新已下载的内核" if b.get("enabled") else "已关闭自动下载（切换到没下载过的内核时仍会自动下载）")
-        if act == "clean":  # 只保留正在用的内核：删缓存的其他版本、.bak 旧版本、不在使用的 Smart
-            from .core_cache import clean
-            return self.reply(*clean())
-        if act in ("prefetch", "download"):  # prefetch：已下载过的内核有新版本就下载；download：只下载指定的一个（force 时即使已是最新也重新下载）
-            only = None
-            if act == "download":
-                it = str(b.get("item") or "")
-                if it not in ["sb_" + v for v in variants()] + ["mihomo", "smart"]:
-                    return self.send(400, {"message": "未知的内核"})
-                only = [it]
-            ok, msg = prefetch_start(gh, only, bool(b.get("force")))
-            return self.send(200 if ok else 409, {"message": msg})
-        if act == "check":
-            from .core_cache import check_all
-            return self.send(200, {"remote": check_all(gh)})
-        kind = b.get("core")
-        if kind not in CORES:
-            return self.send(400, {"message": "未知的内核"})
-        var = b.get("variant") or None
-        if kind == "singbox" and var is not None and var not in variants():
-            return self.send(400, {"message": "当前 CPU 架构没有这个 sing-box 版本" if var in SB_VARIANTS else "未知的 sing-box 版本"})
-        if kind == active_core() and (kind != "singbox" or not var or var == current_variant()):
-            return self.send(400, {"message": f"当前已经是 {CORES[kind] if kind != 'singbox' else SB_VARIANTS.get(current_variant(), ('sing-box',))[0]}"})
-        ok, msg = core_job_start(core_switch_job, kind, gh, var)
-        return self.send(200 if ok else 409, {"message": msg})
+        return self.send(400, {"message": "honk 专用版只有 honk-core 一个核心，不支持切换核心、预下载或清理其他核心；"
+                                          "更新 honk-core 请用「内核更新」"})
 
     @api_route("/api/honk/health", "GET")
     def api_honk_health_get(self, m, p, b, q):
@@ -21325,9 +13999,7 @@ class SysAPI:
             cur["check_interval"] = max(30, min(3600, int(b["check_interval"])))
         prev = load()
         update(lambda d: d.__setitem__("honk", cur))
-        if active_core() == "honk":
-            return self.reply(*reload_core(prev=prev))
-        return self.reply(True, "honk 分流策略预设已保存，切换到 honk 核心时生效")
+        return self.reply(*reload_core(prev=prev))
 
     @api_route("/api/honk/snapshots", "GET")
     def api_honk_snapshots_get(self, m, p, b, q):
@@ -21339,46 +14011,16 @@ class SysAPI:
         from .honk import honk_snapshot, honk_snapshot_restore
         if b.get("action") == "restore":
             ok, msg = honk_snapshot_restore(str(b.get("id") or ""))
-            if ok and active_core() == "honk":
+            if ok:
                 from .sysopt import svc_restart
                 svc_restart(timeout=90)
             return self.reply(ok, msg)
         sid = honk_snapshot(str(b.get("label") or "手动快照"))
         return self.reply(True, f"已保存 honk 配置快照 {sid}")
 
-    @api_route("/api/coreupdate", "GET")
-    def api_coreupdate_get(self, m, p, b, q):
-        ch = q1(parse_qs(q), "channel", default="stable")
-        kind = "smart" if (q1(parse_qs(q), "core") or active_core()) == "smart" else "mihomo"
-        if ch not in CORE_CHANNELS:
-            return self.send(400, {"message": "未知的更新通道"})
-        ok, info = core_check(ch, load().get("gh_proxy") or "", kind)
-        info["busy"] = CORE_UPD["busy"]
-        return self.send(200 if ok else 502, info)
-
     @api_route("/api/coreupdate/status", "GET")
     def api_coreupdate_status_get(self, m, p, b, q):
         return self.send(200, core_upd_status())
-
-    @api_route("/api/coreupdate", "POST")
-    def api_coreupdate_post(self, m, p, b, q):
-        kind = "smart" if (b.get("core") or active_core()) == "smart" else "mihomo"
-        if b.get("action") == "lgbm":
-            try:
-                n = lgbm_fetch(load().get("gh_proxy") or "")
-            except Exception as e:
-                return self.send(502, {"message": "模型下载失败：" + str(e)[:200]})
-            if active_core() == "smart":
-                reload_core()
-            return self.reply(True, f"LightGBM 模型已更新（{n // 2**20} MB）")
-        if b.get("action") == "rollback":
-            ok, msg = core_job_start(core_rollback_job, kind)
-        else:
-            ch = "alpha" if kind == "smart" else (b.get("channel") or "stable")
-            if ch not in CORE_CHANNELS:
-                return self.send(400, {"message": "未知的更新通道"})
-            ok, msg = core_job_start(core_update_job, ch, load().get("gh_proxy") or "", bool(b.get("force")), kind)
-        return self.send(200 if ok else 409, {"message": msg})
 
     @api_route("/api/selfupdate", "GET")
     def api_selfupdate_get(self, m, p, b, q):
@@ -21400,13 +14042,9 @@ class SysAPI:
         ok, info = self_update(True, d.get("gh_proxy") or "", d.get("update_channel") or "stable")
         return self.send(200 if ok else 500, info)
 
-    @api_route("/api/warp", "GET")
-    def api_warp_get(self, m, p, b, q):
-        return self.send(*warp.api_get())
-
-    @api_route("/api/warp", "POST")
-    def api_warp_post(self, m, p, b, q):
-        return self.send(*warp.api_post(b if isinstance(b, dict) else {}))
+    @api_route("/api/warp", "GET", "POST")
+    def api_warp_unsupported(self, m, p, b, q):
+        return self.send(400, {"message": "honk 专用版不支持 WARP 节点", "unsupported": True})
 
     @api_route("/api/gguard", "GET")
     def api_gguard_get(self, m, p, b, q):
@@ -21416,38 +14054,21 @@ class SysAPI:
     def api_gguard_post(self, m, p, b, q):
         return self.send(*gguard.api_post(b if isinstance(b, dict) else {}))
 
-    @api_route("/api/landing", "GET")
-    def api_landing_get(self, m, p, b, q):
-        return self.send(*landing.api_get())
+    @api_route("/api/landing", "GET", "POST")
+    def api_landing_unsupported(self, m, p, b, q):
+        return self.send(400, {"message": "honk 专用版不支持链式代理/落地节点", "unsupported": True})
 
-    @api_route("/api/landing", "POST")
-    def api_landing_post(self, m, p, b, q):
-        return self.send(*landing.api_post(b if isinstance(b, dict) else {}))
+    @api_route("/api/failover", "GET", "POST")
+    def api_failover_unsupported(self, m, p, b, q):
+        return self.send(400, {"message": "honk 专用版不支持主备故障转移（honk fallback 组原生按顺序探活）", "unsupported": True})
 
-    # ---- v9.2.0：主备故障转移 / 切换不断连 / 入口旁路 / 订阅分享
-    @api_route("/api/failover", "GET")
-    def api_failover_get(self, m, p, b, q):
-        return self.send(*failover.fo_api_get())
+    @api_route("/api/switch", "GET", "POST")
+    def api_switch_unsupported(self, m, p, b, q):
+        return self.send(400, {"message": "honk 专用版不支持切换不断连", "unsupported": True})
 
-    @api_route("/api/failover", "POST")
-    def api_failover_post(self, m, p, b, q):
-        return self.send(*failover.fo_api_post(b if isinstance(b, dict) else {}))
-
-    @api_route("/api/switch", "GET")
-    def api_switch_get(self, m, p, b, q):
-        return self.send(*hotswitch.hs_api_get())
-
-    @api_route("/api/switch", "POST")
-    def api_switch_post(self, m, p, b, q):
-        return self.send(*hotswitch.hs_api_post(b if isinstance(b, dict) else {}))
-
-    @api_route("/api/entry", "GET")
-    def api_entry_get(self, m, p, b, q):
-        return self.send(*entry.eb_api_get())
-
-    @api_route("/api/entry", "POST")
-    def api_entry_post(self, m, p, b, q):
-        return self.send(*entry.eb_api_post(b if isinstance(b, dict) else {}))
+    @api_route("/api/entry", "GET", "POST")
+    def api_entry_unsupported(self, m, p, b, q):
+        return self.send(400, {"message": "honk 专用版不支持入口旁路", "unsupported": True})
 
     @api_route("/api/share", "GET")
     def api_share_get(self, m, p, b, q):
@@ -21520,16 +14141,10 @@ class SysAPI:
             SVC_JOB.update(busy=True, act=act, ok=None, message="", t=time.time())
             threading.Thread(target=_svc_job, args=(act,), daemon=True).start()  # 后台执行：请求立即返回，前端轮询结果
             return self.send(202, {**SVC_JOB, "message": f"正在{SVC_NAMES[act]}核心…"})
-        if act == "upgrade" and active_core() == "singbox":
-            return self.send(400, {"message": "请在 设置 → 核心 → 内核更新 里更新 sing-box"})
         if act == "upgrade":
-            code, raw = core("POST", "/upgrade", {}, timeout=300)
-            return self.send(code if code != 502 else 500, raw or b'{"message":"ok"}')
-        if act == "geo" and active_core() == "singbox":
-            return self.reply(*run_task("geo_update"))
+            return self.send(400, {"message": "请在 设置 → 核心 → 内核更新 里更新 honk-core"})
         if act == "geo":
-            code, raw = core("POST", "/configs/geo", {}, timeout=120)
-            return self.send(code, raw or b'{"message":"ok"}')
+            return self.reply(*run_task("geo_update"))
         return self.send(400, {"message": "未知操作"})
 
     @api_route("/api/settings", "PUT")
@@ -21566,14 +14181,14 @@ class SysAPI:
         msg = "已保存"
         if "rulesets" in new:  # 新增 / 同名替换（换了地址、类型、格式）的规则集：不再沿用旧地址的缓存文件
             rs_caches_sync(prev, d)
-        if set(b) & {"rulesets", "sub_interval", "region_groups", "ipv6", "sniffer"} or ("bypass" in b and d["proxy_mode"] == "tun"):
+        if "rulesets" in new and new["rulesets"]:
+            msg = "已保存（honk 不支持规则集，规则集设置不生效）"
+        if set(b) & {"sub_interval", "region_groups", "ipv6", "sniffer", "bypass"}:
             ok, msg = reload_core(prev)
             if not ok:
                 return self.send(500, {"message": msg})
         if "rulesets" in new:  # 整个删掉的规则集：重载成功后缓存文件一并删掉
             rs_drop_removed(prev)
-        if set(b) & {"bypass", "ipv6"} and d["proxy_mode"] != "off":
-            tp_apply()
         if "watchdog" in b and not b["watchdog"]:
             WD["status"] = "off"
         return self.send(200, {"message": msg})
@@ -21756,7 +14371,7 @@ class SysAPI:
     def api_bwtest_run(self, m, p, b, q):
         from . import bwtest as bw_mod
         ok = bw_mod.run_round_bg()
-        return self.send(200, {"ok": ok, "message": "已开始带宽测试" if ok else "带宽测试正在进行中"})
+        return self.send(400, {"ok": False, "message": bw_mod.UNSUPPORTED})
 
     @api_route("/api/bwtest/cfg", "PUT")
     def api_bwtest_cfg(self, m, p, b, q):
@@ -21793,15 +14408,8 @@ class SysAPI:
             if len(clean) > 100:
                 return self.send(400, {"ok": False, "message": "指定节点最多 100 个"})
             cfg["nodes"] = clean
-        # 指定节点变化会改 🚀 带宽择优组的成员（在生成配置里），要重载核心才生效；
-        # 其他字段只影响下一轮测试，不重载。核心没跑时 reload_core 只保存配置，下次启动生效。
-        prev = bw_mod.save_bw_cfg(cfg)
-        if [str(n) for n in (cfg.get("nodes") or [])] != old_nodes:
-            ok, msg = reload_core(prev)
-            if not ok:
-                return self.send(500, {"ok": False, "message": msg})
-            return self.send(200, {"ok": True, "cfg": cfg, "message": msg})
-        return self.send(200, {"ok": True, "cfg": cfg})
+        bw_mod.save_bw_cfg(cfg)
+        return self.send(200, {"ok": True, "cfg": bw_mod.bw_cfg(), "message": bw_mod.UNSUPPORTED})
 
     @api_route("/api/restore", "POST")
     def api_restore_post(self, m, p, b, q):
@@ -21852,18 +14460,15 @@ from collections import deque
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from .errlog import log_err
-from . import entry, ruledup, share
-from .mihomo import dns_cfg
+from . import share
 from .base import MAX_BODY, upd_begin, upd_busy_msg
 from .data import load
 from .links import q1
-from .groups import sb_provider_nodes
+from .groups import sub_provider_nodes
 from .core import refresh_regions, reload_core
 from .corehttp import core
-from .sb_common import CORES, SB_BIN, active_core
-from .sb_subs import sb_update_subs
-from .sb_config import sb_fake_providers, sb_fake_rule_providers, sb_is_fork, sb_rule_need, sb_sync_assets, sb_update_ruleset, sb_version, write_active_config
-from .sb_switch import CHANNELS as SB_CHANNELS, sb_arch, sb_remote_version, sb_update_job
+from .subs import update_subs
+from .groups import fake_providers
 from .core_update import CORE_UPD, MANUAL_NOTE, core_job_start
 from .sysopt import delay_test, favicon, svc_restart
 from .notify import WD
@@ -22131,7 +14736,7 @@ class H(NodesAPI, SubsAPI, RulesAPI, SysAPI, BaseHTTPRequestHandler):
             q.append(line)
             ev.set()
 
-        cname = CORES.get(active_core(load()), "mihomo")
+        cname = "honk"
 
         def reader():
             try:
@@ -22169,41 +14774,25 @@ class H(NodesAPI, SubsAPI, RulesAPI, SysAPI, BaseHTTPRequestHandler):
         return self.send(200 if ok else 500, {"message": msg})
 
     def api(self, m, p, q):
-        b = self.body() if m in ("POST", "PUT", "PATCH", "DELETE") else {}  # 请求体已在 route() 里完整读入
-        if not isinstance(b, dict):  # [1] / "x" / 123 这类合法 JSON：以前各接口 b.get 抛 AttributeError，回 500 并写一条错误堆栈
+        b = self.body() if m in ("POST", "PUT", "PATCH", "DELETE") else {}
+        if not isinstance(b, dict):
             return self.send(400, {"message": "请求体必须是 JSON 对象"})
-        if m == "DELETE" and (p == "/api/core/connections" or p.startswith("/api/core/connections/")):
-            # v9.2.0「关闭连接时清理 conntrack」（默认关）：先记下五元组，内核关掉连接后删系统连接跟踪
-            cid = unquote(p[len("/api/core/connections/"):]) if p != "/api/core/connections" else None
-            try:
-                entry.after_close(entry.conns_meta(cid))
-            except Exception as e:
-                log_err("清理连接跟踪", e)
         if p == "/api/core/configs/geo" and m != "POST":
-            # 重新下载全部 GEO / 规则集并重载核心：两个内核都只认 POST（与 mihomo 一致）。以前 mihomo 下原样透传，
-            # 方法由核心判断；sing-box 下单独拦。统一在这里回 405，不经过核心
             return self.send(405, {"message": "该接口只支持 POST"})
-        # 透传到 mihomo external-controller
-        if p.startswith("/api/core/") and active_core() in ("singbox", "honk"):
+        if p.startswith("/api/core/"):
             sub = p[len("/api/core"):]
             if sub == "/providers/proxies" and m == "GET":
-                return self.send(200, sb_fake_providers(load()))
+                return self.send(200, fake_providers(load()))
             if sub == "/providers/rules" and m == "GET":
-                if active_core() == "honk":
-                    return self.send(200, {"providers": {r["name"]: {"name": r["name"], "type": "Rule", "vehicleType": "HTTP",
-                        "behavior": str(r.get("behavior") or "domain").capitalize(), "ruleCount": None, "updatedAt": ""}
-                        for r in load().get("rulesets") or []}})
-                return self.send(200, sb_fake_rule_providers(load()))
+                return self.send(200, {"providers": {}, "unsupported": "honk 专用版不支持规则集（RULE-SET）"})
             if sub.startswith("/providers/proxies/") and m == "PUT":
-                okl, bad = sb_update_subs([unquote(sub.rsplit("/", 1)[1])])
+                okl, bad = update_subs([unquote(sub.rsplit("/", 1)[1])])
                 if not bad:
                     refresh_regions()
                 return self.send(204 if not bad else 502, b"" if not bad else {"message": "；".join(bad)})
             if sub.startswith("/providers/proxies/") and sub.endswith("/healthcheck"):
-                # 只测这个订阅的节点，逐个测（全局限并发）：以前测整个「手动选择」组，sing-box 整组测速同时只测 10 个、
-                # 共用超时，失效节点多时这个订阅里的可用节点常常没轮到测，延迟一直不刷新
                 sname = unquote(sub[len("/providers/proxies/"):-len("/healthcheck")])
-                nodes = sb_provider_nodes(load()).get(sname)
+                nodes = sub_provider_nodes(load()).get(sname)
                 if nodes is None:
                     return self.send(404, {"message": "订阅不存在"})
                 res = probe_nodes(nodes, UI_BUDGET)
@@ -22212,58 +14801,42 @@ class H(NodesAPI, SubsAPI, RulesAPI, SysAPI, BaseHTTPRequestHandler):
                 return self.send(204, b"")
             m_gd = re.match(r"^/group/([^/?]+)/delay$", sub) if m == "GET" else None
             if m_gd:
-                # sing-box 整组测速同时只测 10 个、共用超时，只列测通的节点：没轮到测的可用节点缺席、延迟也不刷新。
-                # 缺席的逐个补测后再按同样格式返回（「全部测速」、组测速、概览测速都走这里）；mihomo 不经过这里，行为不变
                 code, raw = core("GET", sub + ("?" + q if q else ""), timeout=60)
                 code, raw = fill_group(unquote(m_gd.group(1)), code, raw, UI_BUDGET)
                 return self.send(code, raw or b"{}")
-            # 与 mihomo 一致只认 POST /configs/geo：以前任何方法都执行，GET 不要求 X-Shunt 头，
-            # 局域网里打开的恶意网页用一个 <img src=…/api/core/configs/geo> 就能让面板强制重下全部规则集并重载核心
             if (sub.startswith("/providers/rules/") and m == "PUT") or (sub == "/configs/geo" and m == "POST"):
-                d = load()
-                if active_core() == "honk":
-                    from .honk import honk_geo_sync
-                    bad = honk_geo_sync(d.get("gh_proxy") or "")
-                elif sub.startswith("/providers/rules/"):
-                    code, bad = sb_update_ruleset(d, unquote(sub[len("/providers/rules/"):]))
-                    if code >= 400:
-                        return self.send(code, {"message": "；".join(bad)})
-                else:
-                    bad = sb_sync_assets(d, force=True, need=sb_rule_need(d))
+                if sub.startswith("/providers/rules/"):
+                    return self.send(400, {"message": "honk 专用版不支持规则集（RULE-SET），无法更新规则集"})
+                from .honk import honk_geo_sync
+                bad = honk_geo_sync(load().get("gh_proxy") or "")
                 ok, msg = reload_core()
                 return self.send(204 if not bad and ok else 502, b"" if not bad and ok else {"message": "；".join(bad) or msg})
             if sub.startswith("/configs") and m == "PUT":
                 return self.reply(*reload_core(force=True))
             if sub == "/upgrade":
-                return self.send(400, {"message": "请在 设置 → 核心 → 内核更新 里更新 " + CORES[active_core()]})
-        if p.startswith("/api/core/providers/rules/") and m == "PUT":
-            # v9.2.11：同地址被合并的规则集（配置里没有它的 rule-provider）更新实际生效的那个；以前 mihomo 回 404 resource not found
-            nm = unquote(p[len("/api/core/providers/rules/"):])
-            d0 = load()
-            real = ruledup.rs_alias(d0, dns_cfg(d0)).get(nm)
-            if real:
-                p = "/api/core/providers/rules/" + quote(real, safe="")
-        if p.startswith("/api/core/"):
-            slow = p.endswith("/delay") or p.endswith("/healthcheck") or p.startswith("/api/core/providers/rules/")  # 测速 / 下载规则集可能超过默认 10 秒
-            code, raw = core(m, p[len("/api/core"):] + ("?" + q if q else ""), b if b else None, timeout=60 if slow else 10)
+                return self.send(400, {"message": "请在 设置 → 核心 → 内核更新 里更新 honk-core"})
+            slow = p.endswith("/delay") or p.endswith("/healthcheck")
+            code, raw = core(m, sub + ("?" + q if q else ""), b if b else None, timeout=60 if slow else 10)
             m_sel = re.match(r"^/api/core/proxies/([^/?]+)$", p) if m == "PUT" and code < 300 else None
             if m_sel:
                 note_pick(unquote(m_sel.group(1)), b.get("name"))
             return self.send(code, raw or b"{}")
-        if p == "/api/coreupdate" and m == "GET" and (q1(parse_qs(q), "core") or active_core()) == "honk":
+        if p == "/api/coreupdate" and m in ("GET", "POST"):
+            want = (q1(parse_qs(q), "core") if m == "GET" else b.get("core")) or "honk"
+            if want != "honk":
+                return self.send(400, {"message": "honk 专用版只支持更新 honk-core，其他核心已删除"})
             from .honk import HONK_BIN, honk_remote_version, honk_version
-            info = {"current": honk_version() or "未安装", "arch": os.uname().machine, "channel": "stable",
-                    "backup": honk_version(HONK_BIN + ".bak"), "remote": "", "busy": CORE_UPD["busy"], "core": "honk"}
-            try:
-                info["remote"] = honk_remote_version(load().get("gh_proxy") or "")
-            except Exception as e:
-                info["message"] = "获取最新版本失败：" + str(e)
-                return self.send(502, info)
-            info["latest"] = info["remote"] == honk_version()
-            return self.send(200, info)
-        if p == "/api/coreupdate" and m == "POST" and (b.get("core") or active_core()) == "honk":
-            from .honk import HONK_BIN, honk_version
-            from .sb_switch import honk_update_job
+            if m == "GET":
+                info = {"current": honk_version() or "未安装", "arch": os.uname().machine, "channel": "stable",
+                        "backup": honk_version(HONK_BIN + ".bak"), "remote": "", "busy": CORE_UPD["busy"], "core": "honk"}
+                try:
+                    info["remote"] = honk_remote_version(load().get("gh_proxy") or "")
+                except Exception as e:
+                    info["message"] = "获取最新版本失败：" + str(e)
+                    return self.send(502, info)
+                info["latest"] = info["remote"] == honk_version()
+                return self.send(200, info)
+            from .core_update import honk_update_job
             if b.get("action") == "rollback":
                 if not honk_version(HONK_BIN + ".bak"):
                     return self.send(400, {"message": "没有可回滚的 honk-core 备份"})
@@ -22274,52 +14847,13 @@ class H(NodesAPI, SubsAPI, RulesAPI, SysAPI, BaseHTTPRequestHandler):
                     shutil.copy2(HONK_BIN, tmp)
                     os.replace(HONK_BIN + ".bak", HONK_BIN)
                     os.replace(tmp, HONK_BIN + ".bak")
-                    manual = active_core() == "honk" and WD["manual_stop"]
-                    if active_core() == "honk" and not manual:
+                    manual = WD["manual_stop"]
+                    if not manual:
                         svc_restart(timeout=90)
                 finally:
                     CORE_UPD["busy"] = False
                 return self.reply(True, f"已回滚到 honk-core {honk_version()}" + (f"（{MANUAL_NOTE}）" if manual else ""))
             ok, msg = core_job_start(honk_update_job, load().get("gh_proxy") or "", bool(b.get("force")))
-            return self.send(200 if ok else 409, {"message": msg})
-        if p == "/api/coreupdate" and m == "GET" and (q1(parse_qs(q), "core") or active_core()) == "singbox":
-            ch = q1(parse_qs(q), "channel", default="stable")
-            if ch not in SB_CHANNELS:
-                return self.send(400, {"message": "未知的内核版本：" + ch})
-            info = {"current": sb_version() or "未安装", "arch": sb_arch() or os.uname().machine, "channel": ch,
-                    "backup": sb_version(SB_BIN + ".bak"), "remote": "", "busy": CORE_UPD["busy"], "core": "singbox",
-                    "fork": sb_is_fork()}
-            try:
-                info["remote"] = sb_remote_version(ch, load().get("gh_proxy") or "")
-            except Exception as e:
-                info["message"] = "获取最新版本失败：" + str(e)
-                return self.send(502, info)
-            info["latest"] = info["remote"] == sb_version()
-            return self.send(200, info)
-        if p == "/api/coreupdate" and m == "POST" and (b.get("core") or active_core()) == "singbox":
-            if b.get("action") == "rollback":
-                if not sb_version(SB_BIN + ".bak"):
-                    return self.send(400, {"message": "没有可回滚的 sing-box 备份"})
-                if not upd_begin("core"):
-                    return self.send(409, {"message": upd_busy_msg()})
-                try:
-                    tmp = SB_BIN + ".swap"
-                    shutil.copy2(SB_BIN, tmp)
-                    os.replace(SB_BIN + ".bak", SB_BIN)
-                    os.replace(tmp, SB_BIN + ".bak")
-                    if active_core() == "singbox":  # 官方版 ↔ 魔改版回滚：负载均衡组要按回滚后的内核重新生成
-                        write_active_config()
-                    # 手动停止了核心时只换程序，不替用户把核心拉起来
-                    manual = active_core() == "singbox" and WD["manual_stop"]
-                    if active_core() == "singbox" and not manual:
-                        svc_restart(timeout=90)
-                finally:
-                    CORE_UPD["busy"] = False
-                return self.reply(True, f"已回滚到 sing-box {sb_version()}" + (f"（{MANUAL_NOTE}）" if manual else ""))
-            ch = b.get("channel") or "stable"
-            if ch not in SB_CHANNELS:
-                return self.send(400, {"message": "未知的内核版本：" + str(ch)})
-            ok, msg = core_job_start(sb_update_job, ch, load().get("gh_proxy") or "", bool(b.get("force")))
             return self.send(200 if ok else 409, {"message": msg})
         if p == "/api/delay":
             return self.send(200, delay_test(force=q1(parse_qs(q), "force") == "1"))
@@ -22332,13 +14866,13 @@ class H(NodesAPI, SubsAPI, RulesAPI, SysAPI, BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(b)))
             self.send_header("Cache-Control", "max-age=86400")
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")  # 远端内容：即使被当作文档打开也不能执行脚本
+            self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
             self.sec_headers()
             self.end_headers()
             return self.wfile.write(b)
         if p == "/api/unlock":
             return self.send(200, unlock_test())
-        if p == "/api/logs" and m == "GET":  # 只读接口只认 GET（以前任何方法都返回日志）
+        if p == "/api/logs" and m == "GET":
             from .logclean import core_log_text
             return self.send(200, {"log": core_log_text(300)})
         fn = ROUTES.get((m, p))
@@ -22346,19 +14880,15 @@ class H(NodesAPI, SubsAPI, RulesAPI, SysAPI, BaseHTTPRequestHandler):
             return fn(self, m, p, b, q)
         return self.send(404, {"message": "not found"})
 '''
-_SRC['shunt.cli'] = '''""""""
-import ipaddress, os, re, signal, ssl, sys, threading, time
+_SRC['shunt.cli'] = '''"""命令行入口与面板启动（honk 专用版）"""
+import os, signal, ssl, sys, threading, time
 
-from .svcmigrate import svc_migrate
 from .errlog import log_err
-from . import adblock, entry, failover, gguard, stats
+from . import adblock, gguard, stats
 from .base import CERT, KEY, PANEL_DIR, PORT
-from . import base
 from .data import load, update
-from .mihomo import dns_cfg, migrate_ruleset_cache
-from .sb_common import active_core, write_core_file
-from .sb_config import write_active_config
-from .sysopt import opt_fix_ulimit, opt_migrate_confd, rfile, sh
+from .core_common import write_core_file
+from .sysopt import opt_fix_ulimit, opt_migrate_confd, rfile
 from .latency import monitor_loop
 from .stats import Stats
 from .adblock import AdStats
@@ -22371,78 +14901,29 @@ from .https import Server, gen_cert, https_ready
 from .update_guard import ROLLBACK_NOTE
 from .auth import auth_on, exposure_warning, set_password
 from .webapi import H
-def tp_env():
-    """供 tproxy.sh eval：绕过列表、IPv6 开关、本机 IPv6 网段（值均经过正则过滤）"""
-    d = load()
-    items = [x.strip() for x in d["bypass"] if isinstance(x, str) and x.strip()]
-    macs = list(dict.fromkeys(x.lower().replace("-", ":") for x in items if re.fullmatch(r"([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}", x)))
-    ips, ip6s = [], []
-    for x in items:
-        try:
-            if "%" in x:  # 带网卡的地址（fe80::1%eth0）nftables 不认，以前写进集合导致整份规则加载失败；Go 后端同样跳过
-                raise ValueError
-            n = ipaddress.ip_network(x, strict=False)
-            (ips if n.version == 4 else ip6s).append(n)
-        except ValueError:
-            pass
-    # nftables 的 interval 集合不接受重叠 / 重复的元素（192.168.1.0/24 和 192.168.1.5 同时在列表里会报 conflicting intervals，
-    # 整份透明代理规则加载失败），先合并
-    ips, ip6s = [str(n) for n in ipaddress.collapse_addresses(ips)], [str(n) for n in ipaddress.collapse_addresses(ip6s)]
-    local6 = []
-    _, out = sh("ip -o -6 addr show scope global 2>/dev/null")
-    for m in re.finditer(r"inet6 ([0-9a-fA-F:]+/\\d+)", out):
-        try:
-            local6.append(ipaddress.ip_interface(m.group(1)).network)
-        except ValueError:
-            pass
-    local6 = [str(n) for n in ipaddress.collapse_addresses(local6)]
-    return (f"B_IP='{','.join(ips)}'\\nB_MAC='{','.join(macs)}'\\nB_IP6='{','.join(ip6s)}'\\n"
-            f"LOCAL6='{','.join(local6)}'\\nIPV6={1 if d.get('ipv6') else 0}\\nTPROXY={1 if d.get('tproxy') else 0}\\n"
-            f"MODE={d['proxy_mode']}\\nDNS_ALL={1 if dns_cfg(d)['block_bypass'] else 0}\\n"
-            f"MSS={1 if (d.get('proxy_mode') in ('tproxy', 'tun') and (d.get('tun') or {}).get('mss_clamp')) else 0}"
-            + entry.tp_env_line(d))  # v9.2.0 入口旁路：没打开时为空，输出与以前一致
 
 
-def write_prep(path=None):
-    """把 tp_env() 写到 CORE_PREP（0600、先写临时文件再改名），供 init.d / tproxy.sh 直接读。返回是否写成"""
-    path = path or base.CORE_PREP
-    if not path:
-        return False
-    tmp = f"{path}.tmp{os.getpid()}"
-    try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            f.write(tp_env() + "\\n")
-        os.replace(tmp, path)
-        return True
-    except OSError:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        return False
+def gen_honk_config(d=None):
+    """按当前设置生成 honk config.dae 并写 core 文件（恒 honk），返回配置路径"""
+    from .honk import write_honk_config
+    d = d or load()
+    write_core_file("honk")
+    return write_honk_config(d)
 
 
 def core_prep():
-    """启动 / 重启核心前在面板进程里做 init.d start_pre 原来要起一个 Python 做的事：修正文件句柄设置、写内核选择、
-    按当前设置生成配置（与 --gen 同一个函数、同一份 data.json），再写 CORE_PREP。
-    以前 start_pre 跑 --gen、start_post 的 tproxy.sh 跑 --tpenv，每次都要重新编译导入整个面板（路由器上各约 0.3～1 秒）。
-    生成失败就不写 CORE_PREP：init.d 照旧跑 --gen（失败沿用上一次的配置），行为与以前一致。返回是否写成"""
-    path = base.CORE_PREP
-    if not path:
-        return False
-    try:
-        os.remove(path)  # 先删：本次生成失败时不能让 init.d 误用上一次的
-    except OSError:
-        pass
+    """启动/重启核心前：修正文件句柄、生成 honk 配置。失败返回 False，init.d 照旧 --gen"""
     try:
         opt_fix_ulimit()
     except Exception as e:
         log_err("文件句柄修正", e)
-    dd = load()
-    write_core_file(active_core(dd))
-    write_active_config(dd)
-    return write_prep(path)
+    try:
+        _startup_ab_refresh(load())
+        gen_honk_config()
+        return True
+    except Exception as e:
+        log_err("启动核心前生成 honk 配置", e)
+        return False
 
 
 def default_tz():
@@ -22455,15 +14936,6 @@ def default_tz():
     return True
 
 
-def _startup_rs_migrate(d):
-    """规则集缓存迁移 / 清理在启动时、处理任何请求之前先做一次。以前要等第一次写配置才迁移：升级后到那之前新加一个
-    名字恰好等于某个无主旧文件名的规则集（已删除的「A.B」留下 A_B.yaml，再新建「A_B」），会把别人的旧列表当成自己的缓存沿用"""
-    try:
-        migrate_ruleset_cache(d, startup=True)
-    except Exception as e:
-        log_err("规则集缓存改名", e)
-
-
 def _startup_ab_refresh(d):
     try:
         adblock.ab_builtin_refresh(d)
@@ -22474,27 +14946,17 @@ def _startup_ab_refresh(d):
 def main():
     """命令行入口：带参数时执行一次性命令，否则启动面板"""
     default_tz()
-    if "--bypass" in sys.argv:  # 兼容旧版 tproxy.sh
-        env = dict(l.split("=", 1) for l in tp_env().splitlines())
-        print(env["B_IP"].strip("'") + "|" + env["B_MAC"].strip("'"))
-        sys.exit(0)
-    if "--tpenv" in sys.argv:
-        print(tp_env())
-        sys.exit(0)
-    if "--gen" in sys.argv:  # init.d/shunt-core 启动前调用：按当前内核生成配置
+    if "--bypass" in sys.argv or "--tpenv" in sys.argv:
+        print("honk 专用版已移除 tproxy 参数接口（--tpenv/--bypass），init 脚本需同步更新", file=sys.stderr)
+        sys.exit(2)
+    if "--gen" in sys.argv:  # init.d/shunt-core 启动前调用：生成 honk 配置
         try:
             opt_fix_ulimit()
         except Exception as e:
             print("文件句柄修正失败：", e, file=sys.stderr)
         dd = load()
-        _startup_rs_migrate(dd)
         _startup_ab_refresh(dd)
-        write_core_file(active_core(dd))
-        print(write_active_config(dd))
-        try:  # init.d 的 start_post 由 tproxy.sh 直接读，不必再起一个 Python 跑 --tpenv
-            write_prep()
-        except Exception as e:
-            print("写透明代理参数失败：", e, file=sys.stderr)
+        print(gen_honk_config(dd))
         sys.exit(0)
     if "--allow-public" in sys.argv:  # 允许 / 禁止从外网（非局域网地址）访问面板
         on = (sys.argv[sys.argv.index("--allow-public") + 1:] or ["on"])[0] in ("on", "1", "yes", "true")
@@ -22540,20 +15002,18 @@ def main():
         os.remove(os.path.join(PANEL_DIR, "sessions.json"))
     except FileNotFoundError:
         pass
-    _startup_rs_migrate(d)  # 开始处理请求、启动定时任务之前
     _startup_ab_refresh(d)
     signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))  # 让 finally 有机会保存统计
     STATS = stats.STATS = Stats()
     AD_STATS = adblock.AD_STATS = AdStats()
     for target, args in ((STATS.loop, ()), (monitor_loop, ()), (AD_STATS.loop, ()), (AD_STATS.dns_loop, ()), (live_loop, ("/traffic",)),
-                         (live_loop, ("/memory",)), (log_loop, ()), (sched_loop, ()), (rdns_loop, ()), (startup_migrate, ()), (gguard.loop, ()), (failover.fo_loop, ())):
+                         (live_loop, ("/memory",)), (log_loop, ()), (sched_loop, ()), (rdns_loop, ()), (startup_migrate, ()), (gguard.loop, ())):
         threading.Thread(target=target, args=args, daemon=True).start()
     try:
         opt_migrate_confd()
         opt_fix_ulimit()
     except Exception as e:
         log_err("文件句柄修正", e)
-    svc_migrate()  # v7.7.6 服务改名：旧设备在线更新后自动迁移到 shunt / shunt-core
     if os.path.isfile(ROLLBACK_NOTE):
         log_err("面板在线更新", rfile(ROLLBACK_NOTE))
         os.remove(ROLLBACK_NOTE)
