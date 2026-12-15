@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.48"
+PANEL_VERSION = "9.2.49"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -348,7 +348,7 @@ DEFAULT = {"secret": "", "mode": "rule", "tproxy": True, "subs": [], "rules": []
            "nodes": [], "ipv6": False, "https": False, "allow_public": False, "allow_hosts": [], "watchdog": True, "tg_token": "", "tg_chat": "",
            "proxy_mode": "", "tun": TUN_DEFAULT, "log_limit": 5, "adblock": AB_DEFAULT, "dns": DNS_DEFAULT,
            "devices": {}, "schedule": SCHED_DEFAULT, "groups_cfg": GROUPS_DEFAULT, "custom_groups": [], "sniffer": True,
-           "gh_proxy": "", "gh_token": "", "core": "honk", "honk": {}, "schema": 0, "sysopt": [], "sysopt_orig": {}, "sysopt_mods": []}
+           "gh_proxy": "", "gh_mode": "auto", "gh_token": "", "core": "honk", "honk": {}, "schema": 0, "sysopt": [], "sysopt_orig": {}, "sysopt_mods": []}
 TESTS = [
     {"name": "Google", "url": "https://www.google.com/generate_204"},
     {"name": "YouTube", "url": "https://www.youtube.com/generate_204"},
@@ -367,7 +367,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.48"
+PANEL_VERSION = "9.2.49"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -862,7 +862,7 @@ KEY_LABEL = {"subs": "订阅", "nodes": "节点", "rules": "自定义规则", "r
              "custom_groups": "自定义策略组", "groups_cfg": "地区分组", "region_groups": "地区分组", "proxy_mode": "代理方式",
              "tun": "TUN", "ipv6": "IPv6", "bypass": "绕过设备", "mode": "代理模式", "sniffer": "域名嗅探", "schedule": "定时任务",
              "tests": "延迟站点", "sub_interval": "订阅间隔", "tg_token": "Telegram", "tg_chat": "Telegram", "watchdog": "看门狗",
-             "log_limit": "日志上限", "gh_proxy": "GitHub 加速", "gh_token": "GitHub Token", "tproxy": "代理方式"}
+             "log_limit": "日志上限", "gh_proxy": "GitHub 加速", "gh_mode": "GitHub 下载方式", "gh_token": "GitHub Token", "tproxy": "代理方式"}
 
 
 def history_push(prev, cur):
@@ -3539,6 +3539,7 @@ CLEANERS = {
     "sub_interval": _int("订阅更新间隔", 0, 10**8), "log_limit": _int("日志上限", 1, 100),
     "region_groups": _bool, "ipv6": _bool, "watchdog": _bool, "sniffer": _bool, "tproxy": _bool,
     "tg_token": _text("Telegram Token"), "tg_chat": _text("Telegram Chat ID"), "gh_proxy": _text("GitHub 加速地址"), "gh_token": _text("GitHub Token"),
+    "gh_mode": _choice("GitHub 下载方式", ("auto", "proxy", "direct")),
     "mode": _choice("代理模式", ("rule", "global", "direct")), "proxy_mode": _choice("代理方式", tuple(PROXY_MODES) + ("",)),
 }
 
@@ -4833,9 +4834,8 @@ def honk_remote_version(gh=""):
 def _honk_download(url, gh, limit, progress=None, lo=0, hi=100, digest="", direct_first=False):
     """下载并（可选）校验 SHA256：某个加速镜像下错包/不完整时自动换下一个源重试。
     direct_first 时先直连（SHA256SUMS 校验清单优先来自 GitHub 本身，直连不通才走镜像）"""
-    from .core_update import gh_prefixes
-    prefixes = gh_prefixes(gh)
-    order = ([""] + prefixes) if direct_first else (prefixes + [""])
+    from .core_update import gh_order
+    order = gh_order(gh, direct_first=direct_first)
     errs = []
     for pre in order:
         try:
@@ -4847,7 +4847,7 @@ def _honk_download(url, gh, limit, progress=None, lo=0, hi=100, digest="", direc
             errs.append(f"{pre or '直连'}: SHA256 不一致")
             continue
         return data
-    raise IOError("下载失败（加速镜像与直连都试过）：" + "；".join(errs))
+    raise IOError("下载失败（按当前下载方式试过所有线路）：" + "；".join(errs))
 
 
 def _honk_download_once(url, gh, limit, progress=None, lo=0, hi=100, only_prefix=None):
@@ -6580,7 +6580,7 @@ import hashlib, os, re, shlex, shutil, time, urllib.request, urllib.error
 
 from .errlog import log_err
 from .base import BASE, PANEL_VERSION, UA, UPD_STATE, dl_check, local_file, read_full, upd_begin, upd_busy_msg
-from .core_update import gh_api, gh_prefixes, GhRateLimit, open_url
+from .core_update import gh_api, gh_mode, gh_order, gh_prefixes, GhRateLimit, open_url
 from .sysopt import proxy_opener, sh
 from .https import restart_self
 from .update_guard import start_update_guard
@@ -6770,18 +6770,22 @@ def fetch_raw(f, gh, commit=None, sha=None, algo="git", raw=None):
     pre, repo, br = raw_parts(raw)
     if repo:
         base = RAW_HOST + repo + "/" + (commit or br)
-        if pre and sha and not gh:
-            gh = pre  # PANEL_RAW 自带加速前缀：有校验值时照样用它加速
-        if pre and not sha:
+        if pre and sha and not gh and gh_mode() != "direct":
+            gh = pre  # PANEL_RAW 自带加速前缀：有校验值时照样用它加速（直连档忽略）
+        if pre and not sha and gh_mode() != "direct":
             base = raw if not commit else base  # 不校验时按用户给的地址原样下载（以前的行为）
     else:
         base = raw
     url = base + "/" + f
-    if not sha:
-        gh = ""
-    # 有校验值时加速镜像自动轮换（校验不过换下一个源）；没校验值只直连
-    tries = [(pre + url, False) for pre in gh_prefixes(gh)] if sha else []
-    tries += [(url, True), (url, False)]  # 最后经 honk 分流，再直连
+    # 下载方式三档：auto 加速→直连，proxy 只加速，direct 只直连；
+    # 没校验值时 auto/direct 只直连（防镜像篡改），proxy 档按用户选择走镜像
+    mode = gh_mode()
+    if sha or mode == "proxy":
+        tries = [(pre + url, False) if pre else (url, True) for pre in gh_order(gh, mode=mode)]
+        if mode != "proxy":
+            tries.append((url, False))
+    else:
+        tries = [(url, True), (url, False)]
     errs = []
     for u, use_proxy in tries:
         try:
@@ -6878,7 +6882,7 @@ def self_update(apply=False, gh="", channel="stable"):
         info = {"current": PANEL_VERSION, "remote": remote_version(files["server.py"]), "changed": changed,
                 "source": raw, "channel": ch, "verified": bool(shas), "verify": verify, "commit": (commit or "")[:10]}
         if not shas:
-            info["warning"] = "未校验：" + ("；".join(errs) or "拿不到校验值") + "（文件只从 GitHub 直接下载，未走加速镜像）"
+            info["warning"] = "未校验：" + ("；".join(errs) or "拿不到校验值") + ("（GH 加速档经镜像下载，未校验）" if gh_mode() == "proxy" else "（文件只从 GitHub 直接下载，未走加速镜像）")
         elif algo == "sha256":
             info["note"] = "GitHub API 不可用（" + "；".join(errs) + "），已改用发布分支里的 SHA256SUMS 校验"
         if not apply:
@@ -7399,9 +7403,28 @@ GH_MIRRORS = ("https://ghfast.top/", "https://gh-proxy.com/")
 """GitHub 公开加速镜像前缀（2026-12 实测可用）：直连下不动时自动轮换，最后直连兜底。
 可用环境变量 GH_PROXY 或面板「GitHub 加速」设置自定义前缀（排在最前面）。"""
 
+GH_MODES = ("auto", "proxy", "direct")
 
-def gh_prefixes(gh=""):
-    """加速前缀候选：用户自定义（参数或 GH_PROXY 环境变量）→ 内置镜像，去重保序"""
+
+def gh_mode():
+    """GitHub 下载方式：环境变量 GH_MODE 优先，其次面板设置 gh_mode，默认 auto。
+    auto=加速优先失败切直连；proxy=只走 GH 加速镜像；direct=只直连不走镜像。
+    GitHub API 与 Token 无论哪档都只直连，永不发给镜像。"""
+    m = os.environ.get("GH_MODE", "").strip().lower()
+    if m in GH_MODES:
+        return m
+    try:
+        m = str(load().get("gh_mode") or "auto").strip().lower()
+    except Exception:
+        m = "auto"
+    return m if m in GH_MODES else "auto"
+
+
+def gh_prefixes(gh="", mode=None):
+    """加速前缀候选：用户自定义（参数或 GH_PROXY 环境变量）→ 内置镜像，去重保序。
+    direct 档返回空（不走任何镜像）。"""
+    if (mode or gh_mode()) == "direct":
+        return []
     out = []
     for pre in (gh, os.environ.get("GH_PROXY", ""), *GH_MIRRORS):
         pre = (pre or "").strip()
@@ -7412,16 +7435,37 @@ def gh_prefixes(gh=""):
     return out
 
 
+def gh_order(gh="", direct_first=False, mode=None):
+    """逐源重试的前缀顺序（空串=直连）：direct 只直连；proxy 只加速镜像；
+    auto 加速→直连（direct_first 时直连→加速，校验清单优先来自 GitHub 本身）。"""
+    mode = mode or gh_mode()
+    if mode == "direct":
+        return [""]
+    pres = gh_prefixes(gh, mode)
+    if mode == "proxy":
+        return pres
+    return ([""] + pres) if direct_first else (pres + [""])
+
+
 def open_url(url, gh, timeout=20, headers=None, mirror=True, only_prefix=None):
-    """GitHub 下载：自定义加速 → 加速镜像轮换 → 直连（本机流量由 honk eBPF 按规则分流）。
+    """GitHub 下载：按 gh_mode 三档（auto 加速→直连 / proxy 只加速 / direct 只直连）。
     headers 只加在 GitHub 自己的地址上（Token 绝不发给加速镜像）。
     mirror=False 时不走内置镜像（校验清单 / API 等必须来自 GitHub 本身的请求）；
     only_prefix 指定时只试这一个前缀（空串 = 只直连），供调用方逐源重试并校验"""
-    if only_prefix is not None:
+    mode = gh_mode()
+    if "api.github.com" in url:
+        tries = [(url, True), (url, False)]  # API / Token 永不走镜像，三档都直连
+    elif only_prefix is not None:
         tries = [(only_prefix + url, False)] if only_prefix else [(url, True), (url, False)]
-    elif mirror and "api.github.com" not in url:
-        tries = [(pre + url, False) for pre in gh_prefixes(gh)]
-        tries += [(url, True), (url, False)]
+    elif mirror:
+        tries = [(pre + url, False) for pre in gh_prefixes(gh, mode)]
+        if mode != "proxy":
+            tries += [(url, True), (url, False)]
+    elif mode == "proxy":
+        # 校验清单 / atom 等 mirror=False 请求：用户明确选加速时只走镜像
+        tries = [(pre + url, False) for pre in gh_prefixes(gh, mode)]
+    elif mode == "direct":
+        tries = [(url, True), (url, False)]
     else:
         tries = [(gh.rstrip("/") + "/" + url, False)] if gh else []
         tries += [(url, True), (url, False)]
@@ -9549,7 +9593,11 @@ def download(url, timeout=60, limit=40 << 20, gh=None):
         except Exception:
             gh = ""
     gh = gh.rstrip("/")
-    urls = ([gh + "/" + url] if gh and "github" in url else []) + [url]
+    if "github" in url:  # GitHub 列表遵守下载方式三档；非 GitHub 地址镜像用不了，只能直连
+        from .core_update import gh_order
+        urls = [(pre + url) if pre else url for pre in gh_order(gh)]
+    else:
+        urls = [url]
     alive = core_alive()
     errs = []
     for u in urls:
@@ -13068,7 +13116,7 @@ def removed_only_left(name, flt, exc, gone):
 
 RESTORE_KEYS = ("mode", "tproxy", "subs", "rules", "rulesets", "bypass", "tests", "sub_interval", "region_groups",
                 "nodes", "ipv6", "watchdog", "tg_token", "tg_chat", "proxy_mode", "tun", "log_limit", "adblock", "dns",
-                "devices", "schedule", "groups_cfg", "custom_groups", "sniffer", "gh_proxy", "honk")
+                "devices", "schedule", "groups_cfg", "custom_groups", "sniffer", "gh_proxy", "gh_mode", "honk")
 
 
 def renames_note(renames):
@@ -13909,7 +13957,7 @@ class SysAPI:
                       # now / interval：前端据此判断「上次检查」是否过久（看门狗线程停了），不依赖浏览器时钟
                       "now": int(time.time()), "interval": WD_INTERVAL, "paused": _wd_paused()}}
         for k in ("mode", "subs", "rules", "rulesets", "bypass", "tests", "sub_interval", "ipv6", "https", "watchdog", "tg_token",
-                  "tg_chat", "proxy_mode", "tun", "log_limit", "schedule", "devices", "sniffer", "gh_proxy"):
+                  "tg_chat", "proxy_mode", "tun", "log_limit", "schedule", "devices", "sniffer", "gh_proxy", "gh_mode"):
             out[k] = d.get(k)
         # 与 /api/config 一致：订阅 URL（常带 token）和 TG token 打码；前端原样提交回来时由 unmask() 换回原值
         out["subs"] = state_subs(d.get("subs"))
@@ -14237,7 +14285,7 @@ class SysAPI:
     @api_route("/api/settings", "PUT")
     def api_settings_put(self, m, p, b, q):
         allowed = {"rulesets", "bypass", "tests", "sub_interval", "region_groups", "ipv6", "watchdog", "tg_token", "tg_chat",
-                   "log_limit", "sniffer", "gh_proxy", "gh_token"}
+                   "log_limit", "sniffer", "gh_proxy", "gh_token", "gh_mode"}
         if "gh_proxy" in b:
             b["gh_proxy"] = str(b["gh_proxy"] or "").strip()
             if b["gh_proxy"] and not re.match(r"^https?://[\\w.\\-:]+/?$", b["gh_proxy"]):
