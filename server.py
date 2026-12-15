@@ -1225,10 +1225,8 @@ _SRC['shunt.ruleutil'] = '''"""规则工具（叶子模块）：规则解析/校
 只依赖 base、os、re。
 """
 import ipaddress
-import os
 import re
 
-from .base import AB_DIR
 
 DOMAIN_RX = re.compile(r"^(?=.{1,253}$)(?:[a-z0-9_](?:[a-z0-9_\\-]{0,61}[a-z0-9_])?\\.)+(?:[a-z]{2,63}|xn--[a-z0-9\\-]{1,59})$")
 
@@ -2885,7 +2883,6 @@ def write_core_file(kind="honk"):
 _SRC['shunt.groups'] = '''"""策略组"""
 import json, os, re, time
 
-from .errlog import log_err
 from .base import (GROUPS_DEFAULT, GROUP_TYPES, G_AUTO, G_DIRECT, G_MANUAL, G_OTHER, G_SEL, LB_STRATEGIES,
                    PANEL_DIR, PRIMARY_REGIONS, REGIONS, SIDE_GROUPS)
 from .corehttp import core_json
@@ -6805,7 +6802,7 @@ import hashlib, os, re, shlex, shutil, time, urllib.request, urllib.error
 
 from .errlog import log_err
 from .base import BASE, PANEL_VERSION, SYSTEMD, UA, UPD_STATE, dl_check, local_file, read_full, upd_begin, upd_busy_msg
-from .core_update import core_alive, gh_api, gh_mode, gh_order, gh_prefixes, GhRateLimit, open_url
+from .core_update import core_alive, gh_api, gh_mode, gh_order, GhRateLimit, open_url
 from .sysopt import proxy_opener, sh
 from .https import restart_self
 from .update_guard import start_update_guard
@@ -9543,8 +9540,7 @@ def status():
             "unsupported": UNSUPPORTED}
 '''
 _SRC['shunt.ruletest'] = '''"""规则测试"""
-import ipaddress, json, re, socket, threading, time, urllib.request
-from urllib.parse import quote
+import ipaddress, re, socket, threading, time, urllib.request
 
 from .corehttp import core_json
 from .logstream import core_stream
@@ -9809,9 +9805,8 @@ def ticket_use(t):
     return exp > time.time()
 '''
 _SRC['shunt.adblock'] = '''"""广告拦截（AdGuard Home 风格的域名过滤）"""
-import copy, hashlib, ipaddress, json, os, re, secrets, threading, time, urllib.request, urllib.error
+import hashlib, ipaddress, json, os, re, secrets, threading, time, urllib.request, urllib.error
 from collections import deque
-from urllib.parse import quote
 
 from .errlog import log_err
 from .base import AB_DIR, AB_VIDEO_ALLOW, AB_STATS_FILE, FAKEIP_NETS, UA, dl_check, read_full, udp_dns_query
@@ -10600,7 +10595,7 @@ GET /api/lbtopo 只在打开「拓扑」页且页面可见时由前端每 2 秒�
 - 顶层组（「当前链路」卡片和在用负载均衡组的起点）：规则真正引用到的策略组，见 rule_tops()。
   内核会把所有策略组都放进 GLOBAL，所以不能再拿 GLOBAL.all 当顶层（没在用的地区竞技 / 手动选择 / 带宽择优也会各出一张卡）。
 """
-import re, threading, time
+import threading, time
 
 from .core import conns_snapshot
 from .corehttp import core_json
@@ -11698,7 +11693,7 @@ def diagnose():
     return out
 '''
 _SRC['shunt.dnsleak'] = '''"""DNS 防泄露"""
-import copy, ipaddress, json, os, re, secrets, socket, threading, time
+import copy, json, os, re, secrets, socket, threading, time
 
 from .base import udp_dns_query, CN_DNS, DEFAULT_FAKE_FILTER, DNS_DEFAULT, G_SEL
 from .data import load
@@ -11966,7 +11961,6 @@ _SRC['shunt.ipinfo'] = '''"""公网 IP 与归属地查询（概览页展示）""
 import json
 import re
 import shlex
-import socket
 import subprocess
 import threading
 import time
@@ -12300,9 +12294,8 @@ _SRC['shunt.migrate'] = '''"""v5 → v6 升级：保留节点选择"""
 import os, time
 from urllib.parse import quote
 
-from .base import CONF_DIR, PANEL_DIR
+from .base import PANEL_DIR
 from .data import legacy_map, load, read_json, write_json
-from .core import reload_core
 from .corehttp import core, core_json
 from .notify import core_alive
 SEL_FILE = os.path.join(PANEL_DIR, "selected.json")
@@ -13179,7 +13172,7 @@ def share_api_post(b):
     return 200, {"message": res.get("msg", ""), "shares": share_view(load())}
 '''
 _SRC['shunt.webapi_base'] = '''"""HTTP 接口公共部分：路由表 ROUTES / @api_route、敏感值打码、状态视图、订阅缓存同步、启停任务等（webapi*.py 共用）"""
-import json, os, re, threading, time
+import json, re, threading, time
 from urllib.parse import urlparse
 
 from .errlog import log_err
@@ -13192,7 +13185,7 @@ from .dnsutil import dns_cfg
 from .corehttp import core
 from .subs import drop_sub_cache, update_subs
 from .sysopt import SVC_OP, core_procs, kill_core_procs, rc_run, sh, svc_restart
-from .notify import WD, core_alive, core_proc_alive, set_manual_stop
+from .notify import core_alive, core_proc_alive, set_manual_stop
 from .latency import retest_soon
 ROUTES = {}  # (方法, 路径) → H 的处理函数；api() 先处理前缀 / 条件路由，再查这张表
 
@@ -13580,10 +13573,10 @@ def probe_data(d):
     return None
 '''
 _SRC['shunt.webapi_nodes'] = '''"""HTTP 接口：节点 / 策略组 / 连接 / 实时数据 / 设备（类 H 的一部分，由 webapi.H 继承）"""
-import copy, os, re, threading, time
+import copy, re, time
 
 from . import stats
-from .base import BUILTIN_POLICIES, GROUP_TYPES, G_AUTO, G_MANUAL, G_SEL, LB_STRATEGIES, PRIMARY_REGIONS, REGIONS
+from .base import GROUP_TYPES, G_AUTO, G_MANUAL, G_SEL, LB_STRATEGIES, PRIMARY_REGIONS, REGIONS
 from .data import auto_name, lb_names, load, update
 from .links import add_links
 from .groups import all_node_names, clean_custom_group, gcfg, honk_groups, region_plan, rx
@@ -14124,16 +14117,16 @@ class SubsAPI:
         return self.reply(ok, done(info["n"]) + ("；" + msg if "手动停止" in msg else "") if ok else msg)
 '''
 _SRC['shunt.webapi_rules'] = '''"""HTTP 接口：规则、规则模式、规则测试、广告拦截、DNS、域名历史 / 查询（类 H 的一部分，由 webapi.H 继承）"""
-import copy, json, os, threading, time
-from urllib.parse import parse_qs, quote
+import copy, os, threading, time
+from urllib.parse import parse_qs
 
 from . import adblock
-from .base import AB_DIR, AB_PRESETS, DNS_DEFAULT, DNS_LISTS, G_SEL, LOCK
-from .data import HISTORY_FILE, HISTORY_SKIP, load, migrate_names, read_json, save, update
+from .base import AB_DIR, AB_PRESETS, DNS_DEFAULT, DNS_LISTS, G_SEL
+from .data import HISTORY_FILE, HISTORY_SKIP, load, migrate_names, read_json, update
 from .ruleutil import AB_SCOPES, complete_rule, norm_rule
 from .dnsutil import bad_rule_policies, dns_cfg, rule_policy_names, validate_dns
 from .core import reload_core
-from .corehttp import core, core_json
+from .corehttp import core
 from .latency import fix_global
 from .ruletest import clean_target, route_verify, rule_test
 from .adblock import AB_CACHE, AB_STATE, ab_check, ab_compose, ab_meta, adblock_update, list_id, parse_filter
@@ -14413,12 +14406,11 @@ from .base import (
     CERT, DEFAULT_EXCLUDE, DNS_DEFAULT, KEY, PANEL_VERSION, PROXY_MODES, UPD_STATE, upd_begin,
     upd_busy_msg, WD_HOLD, WD_INTERVAL
 )
-from .data import config_version, load, migrate_names, normalize, save, update
+from .data import config_version, load, migrate_names, normalize, update
 from .links import q1
 from .groups import provider_rev
 from .dnsutil import dns_cfg
 from .core import reload_core
-from .corehttp import core
 from .core_common import core_conf_path
 from .panel_update import CHANNELS, self_rollback, self_update
 from .core_update import CORE_UPD, core_upd_status
@@ -15127,7 +15119,7 @@ _SRC['shunt.webapi'] = '''"""HTTP：请求处理类 H（连接 / 安全检查 / 
 import gzip, json, os, re, shutil, socket, ssl, threading
 from http.server import BaseHTTPRequestHandler
 from collections import deque
-from urllib.parse import parse_qs, quote, unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from .errlog import log_err
 from . import share
