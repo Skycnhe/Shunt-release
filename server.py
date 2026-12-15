@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.49"
+PANEL_VERSION = "9.2.51"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -367,7 +367,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.49"
+PANEL_VERSION = "9.2.51"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -3754,10 +3754,32 @@ HONK_SCENARIOS = [
 _HONK_REGION_CODES = ["hk", "tw", "jp", "sg", "us", "kr", "gb", "de", "fr", "nl", "ca",
                       "au", "ru", "in", "tr", "my", "th", "vn", "ph", "ar", "br"]
 _HONK_GROUP_TAGS = {"proxy", "auto", "manual", "ai_service", "streaming", "direct", "block", "GLOBAL"}
+# honk-core v0.1.0-beta.7 实测支持的组 policy（真二进制逐个 mock 验证）；没有轮询/哈希之分
+HONK_POLICIES = ("selector", "urltest", "fallback", "loadbalance")
 # 实测 beta.7 节点协议只有 socks5/socks4/socks4a/ss/trojan/anytls/vmess/vless/hysteria2/hysteria/hy2/tuic/juicity，
 # http/https 代理节点会让整份配置 fatal，只能跳过
 _HONK_LINK_SCHEMES = {"ss", "vmess", "vless", "trojan", "hysteria2", "hy2", "tuic", "anytls",
                       "socks", "socks5", "socks5h"}
+
+
+def detect_lan_interface():
+    """自动探测 LAN 接口：默认路由网卡（旁路由单网卡即 eth0，wan/lan 同口也要写，
+    否则 honk 只处理本机流量、LAN 客户端 DNS/流量不进 eBPF，真机实测）。
+    读 /proc/net/route 默认路由行；读不到退回第一个非 lo 网卡；再不行 eth0"""
+    try:
+        for line in open("/proc/net/route", encoding="utf-8", errors="ignore").readlines()[1:]:
+            f = line.split()
+            if len(f) >= 2 and f[1] == "00000000" and f[0] != "lo":
+                return f[0]
+    except OSError:
+        pass
+    try:
+        for name in sorted(os.listdir("/sys/class/net")):
+            if name != "lo":
+                return name
+    except OSError:
+        pass
+    return "eth0"
 
 
 def honk_cfg(d):
@@ -3776,9 +3798,17 @@ def honk_cfg(d):
         except (TypeError, ValueError):
             return default
 
+    # 🚀 节点选择策略：selector 手动选节点 / urltest 最低延迟 / fallback 故障转移 /
+    # loadbalance 负载均衡（honk 不区分轮询与哈希，UI 如实标注）；scope 为地区组名时只在该地区节点里选
+    pol = str(raw.get("proxy_policy") or "selector")
+    gp = raw.get("group_policies") if isinstance(raw.get("group_policies"), dict) else {}
     out = {"preset": bool(raw.get("preset", True)), "scenarios": sc,
            "check_interval": _int("check_interval", 300, 30, 3600),
-           "deadman": _int("deadman", 60, 0, 3600)}
+           "deadman": _int("deadman", 60, 0, 3600),
+           "proxy_policy": pol if pol in HONK_POLICIES else "selector",
+           "proxy_scope": str(raw.get("proxy_scope") or "")[:60],
+           "proxy_node": str(raw.get("proxy_node") or "")[:200],
+           "group_policies": {str(k)[:40]: v for k, v in gp.items() if v in HONK_POLICIES}}
     for k in ("lan_interface", "wan_interface"):  # 可选：手填接口名（逗号分隔），不填 honk 自动识别
         v = str(raw.get(k) or "").strip()
         if v and re.fullmatch(r"[A-Za-z0-9_.\\-,]+", v):
@@ -4400,8 +4430,8 @@ def build_honk(d):
         warn.append("自定义组里有 honk 认不出的成员，已忽略：" + "、".join(sorted(unknown_members)[:8]))
     custom_tag_by_name = {c["cg"]["name"]: c["tag"] for c in emitted_customs}
     if nodes:
-        warn.append("honk 不支持组嵌套：proxy 直接列全部节点需手动选节点，自动测速请用 auto / 地区组"
-                    "（规则可直接指向它们，自定义组与流媒体 / AI 规则已自动指向对应组）")
+        warn.append("honk 不支持组嵌套：proxy 直接列节点，策略（手动 / 最低延迟 / 故障转移 / 负载均衡）"
+                    "在节点选择页或策略组页切换，保存后重新生成配置并重载核心")
     else:
         warn.append("没有可用节点：honk 只生成直连配置，全部流量直连")
 
@@ -4445,8 +4475,9 @@ def build_honk(d):
            "# honk groups cannot nest: proxy/manual list nodes directly; auto/region/custom groups are standalone.", ""]
     out.append("global {")
     out.append(f"    wan_interface: {hc.get('wan_interface') or 'auto'}")
-    if hc.get("lan_interface"):
-        out.append(f"    lan_interface: {_honk_q(hc['lan_interface'])}")
+    # lan_interface 必须写：不写 honk 只处理本机流量，旁路由模式 LAN 客户端 DNS 直接 refused（真机实测）
+    lan_if = hc.get("lan_interface") or detect_lan_interface()
+    out.append(f"    lan_interface: {_honk_q(lan_if)}")
     out += ["    log_level: info",
             "    dial_mode: domain",
             "    auto_config_kernel_parameter: true",
@@ -4478,7 +4509,7 @@ def build_honk(d):
         out.append("}")
         out.append("")
 
-    def _group(tag, policy, tags, tolerance=None, final="direct", comment=""):
+    def _group(tag, policy, tags, tolerance=None, final="direct", comment="", default=""):
         if comment:
             out.append(f"    # {comment}")
         out.append(f"    {tag} {{")
@@ -4487,7 +4518,7 @@ def build_honk(d):
         else:
             out.append("        filter: name('__honk_empty__')")
         if policy == "selector" and tags:
-            out.append(f"        default: {_honk_q(tags[0])}")
+            out.append(f"        default: {_honk_q(default if default in tags else tags[0])}")
         out.append(f"        policy: {policy}")
         if policy == "urltest" and tolerance:
             out.append(f"        tolerance: {int(tolerance)}")
@@ -4495,19 +4526,27 @@ def build_honk(d):
             out.append(f"        final: {final}")
         out.append("    }")
 
+    # 🚀 节点选择策略（面板可选）：手动选节点 / 最低延迟 / 故障转移 / 负载均衡；
+    # 选地区竞技时 scope=地区组名，proxy 只含该地区节点并按 urltest 选最低延迟
+    gp = hc["group_policies"]
+    scope_tags = region_name_tags.get(hc["proxy_scope"]) if hc["proxy_scope"] else None
+    proxy_tags = scope_tags if scope_tags else all_tags
+    proxy_pol = hc["proxy_policy"] if nodes else "selector"
     out.append("group {")
-    _group("proxy", "selector", all_tags, comment=G_SEL + "（honk 组不能嵌套，直接列全部节点）")
+    _group("proxy", proxy_pol, proxy_tags, tolerance=auto_tol,
+           default=name_to_tag.get(hc["proxy_node"], ""),
+           comment=G_SEL + f"（policy: {proxy_pol}" + (f"，范围 {hc['proxy_scope']}" if scope_tags else "") + "）")
     if nodes:
-        _group("auto", "urltest", all_tags, tolerance=auto_tol, comment=G_AUTO)
-        _group("manual", "selector", all_tags, comment=G_MANUAL)
+        _group("auto", gp.get("auto", "urltest"), all_tags, tolerance=auto_tol, comment=G_AUTO)
+        _group("manual", gp.get("manual", "selector"), all_tags, tolerance=auto_tol, comment=G_MANUAL)
         for code in emit_regions:
             rname = dict(zip(_HONK_REGION_CODES, [r[0] for r in REGIONS])).get(code, G_OTHER)
-            _group(code, "urltest", region_tags[code] if code != "other" else other_tags,
+            _group(code, gp.get(code, "urltest"), region_tags[code] if code != "other" else other_tags,
                    tolerance=50, comment=rname)
         if has_ai:
-            _group("ai_service", "urltest", ai_tags, tolerance=50, comment=G_AI)
+            _group("ai_service", gp.get("ai_service", "urltest"), ai_tags, tolerance=50, comment=G_AI)
         if has_media:
-            _group("streaming", "urltest", media_tags, tolerance=50, comment=G_YT + " / " + G_NF)
+            _group("streaming", gp.get("streaming", "urltest"), media_tags, tolerance=50, comment=G_YT + " / " + G_NF)
         for entry in emitted_customs:
             cg = entry["cg"]
             policy = {"select": "selector", "url-test": "urltest", "fallback": "fallback",
@@ -4990,6 +5029,15 @@ def honk_health():
     items.append({"name": "bpffs", "ok": bpffs,
                   "detail": "/sys/fs/bpf 已挂载" if bpffs else "/sys/fs/bpf 未挂载",
                   "fix": "" if bpffs else "mount -t bpf bpffs /sys/fs/bpf\\n" + _HONK_LXC_FIX})
+    lan_if = detect_lan_interface()
+    conf_lan = ""
+    m2 = re.search(r"lan_interface:\\s*'([^']*)'", _honk_read(HONK_CONF))
+    if m2:
+        conf_lan = m2.group(1)
+    items.append({"name": "lan_interface", "ok": bool(conf_lan),
+                  "detail": f"config.dae lan_interface: {conf_lan}（自动探测 {lan_if}）" if conf_lan else
+                            f"config.dae 缺 lan_interface：旁路由模式 LAN 客户端流量/DNS 不会进 honk（自动探测应为 {lan_if}）",
+                  "fix": "" if conf_lan else "在面板任意保存一次设置触发重新生成配置，或在「设置 → 核心 → honk 核心」手填 LAN 接口后保存"})
     mods = {x: os.path.isdir(f"/sys/module/{x}") for x in
             ("nft_queue", "nfnetlink_queue", "xt_NFQUEUE", "sch_ingress", "cls_bpf")}
     config = ""
@@ -13142,7 +13190,7 @@ _SRC['shunt.webapi_nodes'] = '''"""HTTP 接口：节点 / 策略组 / 连接 / �
 import copy, os, re, threading, time
 
 from . import stats
-from .base import BUILTIN_POLICIES, GROUP_TYPES, G_SEL, LB_STRATEGIES, PRIMARY_REGIONS, REGIONS
+from .base import BUILTIN_POLICIES, GROUP_TYPES, G_AUTO, G_MANUAL, G_SEL, LB_STRATEGIES, PRIMARY_REGIONS, REGIONS
 from .data import auto_name, lb_names, load, update
 from .links import add_links
 from .groups import all_node_names, clean_custom_group, gcfg, honk_groups, region_plan, rx
@@ -13167,10 +13215,50 @@ class NodesAPI:
         gnames, meta = honk_groups(d)
         regions = [{"name": r[0], "total": r[4], "manual": len(r[3]), "unknown": r[5],
                     "groups": [g for g in gnames if g in [auto_name(r[0])] + lb_names(r[0])]} for r in plan]
+        from .honk import HONK_POLICIES, honk_cfg
+        hc = honk_cfg(d)
+        gp = hc["group_policies"]
+        builtin = [{"tag": "proxy", "name": G_SEL, "policy": hc["proxy_policy"], "scope": hc["proxy_scope"],
+                    "node": hc["proxy_node"], "members": len(names)},
+                   {"tag": "auto", "name": G_AUTO, "policy": gp.get("auto", "urltest"), "members": len(names)},
+                   {"tag": "manual", "name": G_MANUAL, "policy": gp.get("manual", "selector"), "members": len(names)}]
+        for r in regions:
+            builtin.append({"tag": "", "name": auto_name(r["name"]), "policy": "urltest", "members": r["total"]})
         return self.send(200, {"cfg": gcfg(d), "region_groups": d["region_groups"], "custom": d["custom_groups"],
                                "regions": regions, "groups": gnames, "manual": names, "nodes": names,
                                "meta": meta, "core": "honk", "fork": False, "types": GROUP_TYPES, "strategies": LB_STRATEGIES,
+                               "builtin": builtin, "honk_policies": list(HONK_POLICIES),
+                               "proxy_policy": hc["proxy_policy"], "proxy_scope": hc["proxy_scope"], "proxy_node": hc["proxy_node"],
                                "region_names": [r[0] for r in REGIONS], "primary": PRIMARY_REGIONS, "selector": gnames})
+
+    def save_proxy_policy(self, b):
+        """🚀 节点选择 / 内置组策略切换：保存后重新生成 config.dae 并重载核心（校验失败自动撤销）。
+        body: {policy, scope?, node?} 改 proxy；{tag, policy} 改 auto/manual 等内置组"""
+        from .honk import HONK_POLICIES
+        pol = str(b.get("policy") or "")
+        if pol not in HONK_POLICIES:
+            return self.send(400, {"message": "策略只能是 selector / urltest / fallback / loadbalance"})
+        tag = str(b.get("tag") or "proxy")
+        if tag not in ("proxy", "auto", "manual", "ai_service", "streaming"):
+            return self.send(400, {"message": "不支持切换策略的组：" + tag})
+        scope = str(b.get("scope") or "")[:60]
+        node = str(b.get("node") or "")[:200]
+
+        def fn(d):
+            h = d.setdefault("honk", {})
+            if not isinstance(h, dict):
+                h = d["honk"] = {}
+            if tag == "proxy":
+                h["proxy_policy"], h["proxy_scope"] = pol, scope
+                if node:
+                    h["proxy_node"] = node
+            else:
+                h.setdefault("group_policies", {})[tag] = pol
+        prev = update(fn)
+        ok, msg = reload_core(prev)
+        label = {"selector": "手动选择", "urltest": "最低延迟", "fallback": "故障转移",
+                 "loadbalance": "负载均衡（honk 不区分轮询/哈希）"}[pol]
+        return self.reply(ok, f"策略已切换为{label}" + (f"（{scope}）" if scope else "") if ok else msg)
 
     def save_groups_cfg(self, b):
         gc = gcfg(load())
@@ -13262,6 +13350,10 @@ class NodesAPI:
     @api_route("/api/groups", "GET")
     def api_groups_get(self, m, p, b, q):
         return self.groups_info()
+
+    @api_route("/api/proxy-policy", "POST")
+    def api_proxy_policy_post(self, m, p, b, q):
+        return self.save_proxy_policy(b)
 
     @api_route("/api/groups/cfg", "PUT")
     def api_groups_cfg_put(self, m, p, b, q):
@@ -13969,6 +14061,12 @@ class SysAPI:
             log_err("/api/state：DNS 设置", e)
             out["dns"] = copy.deepcopy(DNS_DEFAULT)
         out["adblock_on"] = bool((d.get("adblock") or {}).get("enabled")) if isinstance(d.get("adblock"), dict) else False
+        try:
+            from .honk import honk_cfg
+            _hc = honk_cfg(d)
+            out["proxy_policy"], out["proxy_scope"], out["proxy_node"] = _hc["proxy_policy"], _hc["proxy_scope"], _hc["proxy_node"]
+        except Exception:
+            out["proxy_policy"], out["proxy_scope"], out["proxy_node"] = "selector", "", ""
         out["auth"] = {"enabled": auth_on(), "warn": exposure_warning()}
         return self.send(200, out)
 
@@ -14132,6 +14230,15 @@ class SysAPI:
                     cur["scenarios"][k] = bool(v)
         if isinstance(b.get("check_interval"), (int, float)):
             cur["check_interval"] = max(30, min(3600, int(b["check_interval"])))
+        for k in ("lan_interface", "wan_interface"):
+            if k in b:
+                v = str(b[k] or "").strip()
+                if v and not re.fullmatch(r"[A-Za-z0-9_.\\\\-,]+", v):
+                    return self.send(400, {"message": "接口名只能含字母数字 . _ - 和逗号"})
+                if v:
+                    cur[k] = v
+                else:
+                    cur.pop(k, None)  # 清空 = 回到自动探测
         prev = load()
         update(lambda d: d.__setitem__("honk", cur))
         return self.reply(*reload_core(prev=prev))
