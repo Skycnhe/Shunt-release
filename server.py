@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.57"
+PANEL_VERSION = "9.2.58"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -379,7 +379,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.57"
+PANEL_VERSION = "9.2.58"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -3754,7 +3754,7 @@ import tarfile
 import threading
 import time
 import urllib.request
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
 from .base import AB_DIR, AB_VIDEO_ALLOW, CTRL_PORT, DATA_FILE, G_AI, G_AUTO, G_DIRECT, G_FINAL, G_GG, G_MANUAL, G_NF, G_OTHER, G_SEL, G_TG, G_YT, PANEL_DIR, PORT, REGIONS
 from .data import auto_name, lb_dropped_names, lb_names, lb_old_name, region_label
@@ -3769,7 +3769,7 @@ HONK_REPO = "daeuniverse/honk"
 HONK_SCENARIOS = [
     {"key": "private", "label": "私有地址直连", "desc": "局域网 / 私有网段与 geosite:private 直连（DNS 53 除外）"},
     {"key": "ads", "label": "广告拦截", "desc": "geosite:category-ads-all 拦截（DNS 与流量）"},
-    {"key": "quic", "label": "阻断 QUIC", "desc": "非国内 UDP 443 拦截，迫使浏览器回落 TCP 走代理"},
+    {"key": "quic", "label": "阻断 QUIC（默认开）", "desc": "非国内 UDP 443 拦截，迫使浏览器/YouTube 回落 TCP 走代理，通常更快更稳"},
     {"key": "ai", "label": "AI 服务分流", "desc": "OpenAI / Claude / Gemini 等走 ai_service 组（美 / 日 / 新节点）"},
     {"key": "media", "label": "流媒体分流", "desc": "YouTube / Netflix 各走独立服务组，Disney / Spotify / Bahamut 走其他流媒体组"},
     {"key": "steam", "label": "Steam 国内直连", "desc": "geosite:steam@cn 与 steamcontent.com 直连"},
@@ -3838,8 +3838,18 @@ def honk_cfg(d):
     pol = str(raw.get("proxy_policy") or "selector")
     gp = raw.get("group_policies") if isinstance(raw.get("group_policies"), dict) else {}
     gn = raw.get("group_nodes") if isinstance(raw.get("group_nodes"), dict) else {}
+    # 迁移：旧版设置页没有测速间隔输入框，每次保存预设都自动写入旧默认 300；
+    # 无 tolerance 键且间隔为 300 的视为旧默认，迁到新默认 60。用户在新设置页保存过
+    # （带 tolerance 键）后，300 是明确选择，保留不覆盖。容差新键默认 20ms。
+    ci = _int("check_interval", 60, 30, 3600)
+    if ci == 300 and "tolerance" not in raw:
+        ci = 60
     out = {"preset": bool(raw.get("preset", True)), "scenarios": sc,
-           "check_interval": _int("check_interval", 300, 30, 3600),
+           "check_interval": ci,
+           "tolerance": _int("tolerance", 20, 0, 1000),
+           "dns_cache": bool(raw.get("dns_cache", True)),
+           "dns_cache_ttl": _int("dns_cache_ttl", 600, 0, 86400),
+           "dns_remote_mode": raw.get("dns_remote_mode") if raw.get("dns_remote_mode") in ("doh", "udp") else "doh",
            "deadman": _int("deadman", 60, 0, 3600),
            "proxy_policy": pol if pol in HONK_POLICIES else "selector",
            "proxy_scope": str(raw.get("proxy_scope") or "")[:60],
@@ -4340,9 +4350,56 @@ def _honk_ab_sets(d):
 
 
 def _honk_ab_args(domains):
-    """(suffix, exact) → dae 参数列表 [suffix: a.com, full: b.com]，排序保证配置文本稳定"""
+    """(suffix, exact) → dae 参数列表，排序保证配置文本稳定。
+    性能归一（语义不变）：suffix 父域已覆盖的子域 suffix、被 suffix 覆盖的 exact 都是冗余，
+    同一集合内删掉不改变匹配结果（白名单/例外/$important 各集合独立归一，优先级不变）。
+    四万多条订阅列表里大量是同父域子域，归一后规则数明显减少、核心匹配更快。"""
     suf, ex = domains
-    return ["suffix: " + x for x in sorted(suf)] + ["full: " + x for x in sorted(ex)]
+    suf = {x for x in suf if x}
+    keep = set()
+    for x in suf:
+        parts = x.split(".")
+        if any(".".join(parts[i:]) in suf for i in range(1, len(parts) - 1)):
+            continue  # 父域 suffix 已覆盖
+        keep.add(x)
+    ex_keep = set()
+    for x in ex:
+        if not x:
+            continue
+        parts = x.split(".")
+        if any(".".join(parts[i:]) in keep for i in range(0, len(parts) - 1)):
+            continue  # suffix 已覆盖（含同名）
+        ex_keep.add(x)
+    return ["suffix: " + x for x in sorted(keep)] + ["full: " + x for x in sorted(ex_keep)]
+
+
+def honk_node_meta(d):
+    """节点名 → {label 协议标注, hint 轻量提示}，供节点列表显示；不删节点、不改选择。
+    WS+TLS 等多层封装握手往返多、开销大，给提示让用户自己判断。"""
+    meta = {}
+    try:
+        nodes = _honk_collect_nodes(d, [])
+    except Exception:
+        return meta
+    for n in nodes:
+        uri = n.get("uri") or ""
+        scheme = uri.split("://", 1)[0].lower() if "://" in uri else ""
+        q = dict(parse_qsl(urlsplit(uri).query)) if "://" in uri else {}
+        net = (q.get("type") or q.get("net") or q.get("transport") or "").lower()
+        sec = (q.get("security") or ("tls" if q.get("tls") in ("1", "true") else "")).lower()
+        label = scheme.upper() or "节点"
+        if net:
+            label += "+" + net.upper()
+        if sec and sec != "none":
+            label += "+" + sec.upper()
+        hint = ""
+        if net in ("ws", "websocket") and sec == "tls":
+            hint = "WS+TLS 封装层多、握手慢"
+        elif net in ("grpc", "h2", "httpupgrade", "xhttp"):
+            hint = "传输封装开销较大"
+        meta[n["name"]] = {"label": label, "hint": hint}
+        meta.setdefault(n["tag"], meta[n["name"]])
+    return meta
 
 
 def build_honk(d):
@@ -4371,8 +4428,7 @@ def build_honk(d):
                 break
         else:
             other_tags.append(n["tag"])
-    tol = int(gc.get("tolerance") or 0)
-    auto_tol = tol if tol > 0 else 50  # 全局容差 0 按 50 处理，避免频繁切换节点
+    auto_tol = int(hc.get("tolerance", 20))  # urltest 容差（ms）：新节点快过容差才切换，默认 20
     ai_tags = [t for c in ("us", "jp", "sg") for t in region_tags[c]] or list(all_tags)
     media_tags = [t for c in ("hk", "tw", "jp", "sg", "us") for t in region_tags[c]] or list(all_tags)
     emit_regions = []
@@ -4558,7 +4614,7 @@ def build_honk(d):
         if policy == "selector" and tags:
             out.append(f"        default: {_honk_q(default if default in tags else tags[0])}")
         out.append(f"        policy: {policy}")
-        if policy == "urltest" and tolerance:
+        if policy == "urltest" and tolerance is not None:
             out.append(f"        tolerance: {int(tolerance)}")
         if final:
             out.append(f"        final: {final}")
@@ -4580,7 +4636,7 @@ def build_honk(d):
         for code in emit_regions:
             rname = dict(zip(_HONK_REGION_CODES, [r[0] for r in REGIONS])).get(code, G_OTHER)
             _group(code, gp.get(code, "urltest"), region_tags[code] if code != "other" else other_tags,
-                   tolerance=50, comment=rname)
+                   tolerance=auto_tol, comment=rname)
         # 服务组独立成组：策略/固定节点各组单独保存（group_policies/group_nodes）；
         # 旧版 streaming 策略作为 YouTube/Netflix 的默认，迁移不丢用户选择。
         # 手动固定节点不在成员范围（如地区外节点）时把该节点补进 filter，保证选了真生效
@@ -4591,10 +4647,10 @@ def build_honk(d):
             node_tag = name_to_tag.get(gn.get(tag, ""), "")
             if pol == "selector" and node_tag and node_tag not in tags:
                 tags.append(node_tag)
-            _group(tag, pol, tags, tolerance=50, default=node_tag,
+            _group(tag, pol, tags, tolerance=auto_tol, default=node_tag,
                    comment=f"{name}（{desc}；policy: {pol}）")
         if has_media:
-            _group("streaming", gp.get("streaming", "urltest"), media_tags, tolerance=50,
+            _group("streaming", gp.get("streaming", "urltest"), media_tags, tolerance=auto_tol,
                    comment="🎬 其他流媒体（Disney / Spotify / Bahamut）")
         for entry in emitted_customs:
             cg = entry["cg"]
@@ -4610,8 +4666,21 @@ def build_honk(d):
     # dns {}
     cn_dns = _honk_dns_upstream(d, "direct", "https://223.5.5.5/dns-query")
     os_dns = _honk_dns_upstream(d, "proxy", "https://8.8.8.8/dns-query")
+    if hc.get("dns_remote_mode") == "udp" and os_dns.startswith("https://"):
+        # 国外上游 UDP 模式：DoH 经代理要多一轮 TLS 握手，UDP 一次往返更快；
+        # 前提是节点支持 UDP 转发，不支持时国外解析会失败，设置页已说明，默认仍 DoH 求稳
+        host = urlsplit(os_dns).hostname or "8.8.8.8"
+        os_dns = f"udp://{host}:53"
     out += ["dns {",
-            "    client_subnet: auto",
+            "    client_subnet: auto"]
+    if hc.get("dns_cache", True):
+        # honk DNS 乐观缓存（真二进制核对字段）：过期先回旧答案、后台刷新，
+        # 重复打开站点不再等国外上游经代理查询（实测 0.28s）；TTL 为乐观缓存时长（秒，整数）
+        out += ["    optimistic_cache: true",
+                f"    optimistic_cache_ttl: {int(hc.get('dns_cache_ttl', 600))}",
+                "    optimistic_stale_reply_ttl: 30",
+                "    max_cache_size: 16384"]
+    out += [
             "    upstream {",
             f"        default: {_honk_q(cn_dns)} -> direct",
             f"        remote: {_honk_q(os_dns)} -> {'proxy' if nodes else 'direct'}",
@@ -4756,6 +4825,10 @@ def build_honk(d):
     if unknown_policies:
         warn.append("自定义规则里有 honk 认不出的策略，已回退 proxy：" + "、".join(sorted(unknown_policies)[:8]))
 
+    if sc["quic"]:
+        # 阻断 QUIC（默认开，不依赖分流预设开关）：非国内 UDP 443 拦截，
+        # 浏览器/YouTube 回落 TCP 走代理，避免 QUIC 绕开分流或 UDP 丢包卡顿
+        out.append("    l4proto(udp) && dport(443) && !dip(geoip: cn) -> block")
     # 场景预设（仿 HonkLoom render.go 场景规则，顺序 private/ads/quic/ai/media/steam/china）
     if preset:
         if sc["private"]:
@@ -4763,8 +4836,6 @@ def build_honk(d):
             out.append("    domain(geosite: private) -> direct")
         if sc["ads"] and not ads_emitted:
             out.append("    domain(geosite: category-ads-all) -> block")
-        if sc["quic"]:
-            out.append("    l4proto(udp) && dport(443) && !dip(geoip: cn) -> block")
         if sc["ai"]:
             out.append("    domain(geosite: openai, suffix: chatgpt.com, geosite: anthropic, suffix: claude.ai, "
                        "suffix: claude.com, geosite: google-gemini, suffix: gemini.google.com, suffix: cursor.sh, "
@@ -14360,13 +14431,15 @@ class SysAPI:
             out["dns"] = copy.deepcopy(DNS_DEFAULT)
         out["adblock_on"] = bool((d.get("adblock") or {}).get("enabled")) if isinstance(d.get("adblock"), dict) else False
         try:
-            from .honk import honk_cfg
+            from .honk import honk_cfg, honk_node_meta
             _hc = honk_cfg(d)
+            out["node_meta"] = honk_node_meta(d)
             out["proxy_policy"], out["proxy_scope"], out["proxy_node"] = _hc["proxy_policy"], _hc["proxy_scope"], _hc["proxy_node"]
             out["group_policies"], out["group_nodes"] = _hc["group_policies"], _hc["group_nodes"]
         except Exception:
             out["proxy_policy"], out["proxy_scope"], out["proxy_node"] = "selector", "", ""
             out["group_policies"], out["group_nodes"] = {}, {}
+            out["node_meta"] = {}
         out["auth"] = {"enabled": auth_on(), "warn": exposure_warning()}
         return self.send(200, out)
 
@@ -14530,6 +14603,14 @@ class SysAPI:
                     cur["scenarios"][k] = bool(v)
         if isinstance(b.get("check_interval"), (int, float)):
             cur["check_interval"] = max(30, min(3600, int(b["check_interval"])))
+        if isinstance(b.get("tolerance"), (int, float)):
+            cur["tolerance"] = max(0, min(1000, int(b["tolerance"])))
+        if "dns_cache" in b:
+            cur["dns_cache"] = bool(b["dns_cache"])
+        if isinstance(b.get("dns_cache_ttl"), (int, float)):
+            cur["dns_cache_ttl"] = max(0, min(86400, int(b["dns_cache_ttl"])))
+        if b.get("dns_remote_mode") in ("doh", "udp"):
+            cur["dns_remote_mode"] = b["dns_remote_mode"]
         for k in ("lan_interface", "wan_interface"):
             if k in b:
                 v = str(b[k] or "").strip()

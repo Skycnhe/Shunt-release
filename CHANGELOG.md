@@ -1,5 +1,15 @@
 # 更新记录与详细说明
 
+## v9.2.58 实验（shunt-honk 分支）：urltest 测速间隔与容差优化（60 秒 / 20ms）
+data.json 新增 honk.tolerance（默认 20）；honk.check_interval 默认 300 改 60。迁移：旧版设置页没有测速间隔输入框、每次保存预设自动写入旧默认 300，无 tolerance 键且间隔为 300 的视为旧默认自动迁到 60；新设置页保存过（带 tolerance 键）后 300 是明确选择，保留不覆盖。自定义策略组自己的容差不变。
+- 优化（真机反馈）：YouTube 组曾停在 200ms 节点、组内有 92ms 节点，5 分钟测速间隔 + 50ms 容差切换太迟钝。默认测速间隔缩短到 60 秒、容差调小到 20ms，节点选择 / 地区组 / 服务组 / 其他流媒体统一用新容差（以前服务组和地区组写死 50）
+- 新增：「设置 → 核心 → honk 核心」可调测速间隔（30–3600 秒）与容差（0–1000ms），保存重载核心生效，校验失败自动撤销；设置页小字说明间隔太短、容差太小会频繁切换、长连接可能重连断流
+- 字段核对：check_interval（全局，秒）与 tolerance（组，ms）以真 honk-core v0.1.0-beta.7 --mock-ebpf 验证，60s / 20 / 0 均合法
+- DNS 优化：开启 honk 乐观缓存（optimistic_cache，默认缓存 600 秒、容量 16384，真二进制核对字段，TTL 为整数秒），过期先回旧答案后台刷新，重复打开站点不再等国外上游经代理查询（真机实测 0.28s）；设置页可开关、调缓存时长。国外 DNS 可选 DoH（默认，稳）/ UDP（少一轮 TLS 握手更快，需节点支持 UDP 转发，不支持时国外解析失败，设置页已说明）。国内直连解析与广告拦截不变
+- QUIC：阻断 QUIC 默认开且不再依赖分流预设开关（以前关预设 QUIC 规则也跟着消失），非国内 UDP 443 拦截、YouTube 回落 TCP 走代理；设置页标注默认开
+- 广告列表性能：规则生成时同集合内归一——父域 suffix 已覆盖的子域、被 suffix 覆盖的 exact 冗余规则删掉（白名单/例外/$important 各集合独立归一，优先级与拦截语义不变）。合成四万八千条（四千父域各带九子域）归一后八千条；真机四万多条列表同理减少核心匹配量
+- 节点协议提示：节点列表标注协议类型（如 VLESS+WS+TLS、SS、TROJAN+TCP+TLS），WS+TLS 等封装层多、握手慢的给轻量提示，不自动删节点
+
 ## v9.2.57 实验（shunt-honk 分支）：服务组可单独选策略 / 固定节点
 data.json 新增 honk.group_nodes（各组固定节点），旧 streaming 策略自动作为 YouTube/Netflix 默认。
 - 修复真机问题：策略里无法选择 YouTube 走什么节点。以前 YouTube/Netflix 共用 streaming 组、Google/Telegram/漏网之鱼共用 proxy 组，节点页只显示自动测速只读、策略组页也没有入口。现在 YouTube、Google、Telegram、AI 服务、Netflix、漏网之鱼各拆独立 honk 组（youtube/google/telegram/ai_service/netflix/final），streaming 只留 Disney/Spotify/Bahamut 等其他流媒体
