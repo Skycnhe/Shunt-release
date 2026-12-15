@@ -7,6 +7,8 @@ command="/usr/local/bin/honk-core"
 command_args="-c /etc/honk/config.dae"
 command_background="yes"
 pidfile="/run/shunt-core.pid"
+# 停止时先 SIGTERM 等 15 秒让 honk-core 卸载 eBPF 程序、恢复网卡，超时再 SIGKILL（直接杀掉可能残留 eBPF / 路由，断网）
+retry="TERM/15/KILL/5"
 output_log="/var/log/mihomo.log"
 error_log="/var/log/mihomo.log"
 # eBPF 核心需要锁内存（部分系统默认 8MB 不够加载程序）

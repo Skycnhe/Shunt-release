@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.58"
+PANEL_VERSION = "9.3.1"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -379,7 +379,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.58"
+PANEL_VERSION = "9.3.1"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -3744,13 +3744,13 @@ import base64
 import gzip
 import hashlib
 import io
+import ipaddress
 import json
 import os
 import re
 import shutil
 import socket
 import subprocess
-import tarfile
 import threading
 import time
 import urllib.request
@@ -3795,6 +3795,16 @@ HONK_POLICIES = ("selector", "urltest", "fallback", "loadbalance")
 # http/https 代理节点会让整份配置 fatal，只能跳过
 _HONK_LINK_SCHEMES = {"ss", "vmess", "vless", "trojan", "hysteria2", "hy2", "tuic", "anytls",
                       "socks", "socks5", "socks5h"}
+
+
+def honk_region_code(name):
+    """地区名（🇯🇵 日本 / 🌐 其他）→ honk 组 tag（jp / other）；认不出返回空串"""
+    if name == G_OTHER:
+        return "other"
+    for code, (rname, _) in zip(_HONK_REGION_CODES, REGIONS):
+        if rname == name:
+            return code
+    return ""
 
 
 def detect_lan_interface():
@@ -4241,6 +4251,11 @@ def _honk_domain_arg(x):
     for pfx in ("+.", "*.", "."):
         if s.startswith(pfx):
             s = s[len(pfx):]
+    if s and not s.isascii():  # 中文等国际化域名转 punycode：DNS 查询 / SNI 里都是 xn-- 形式，原样写进规则永远匹配不上
+        try:
+            s = ".".join(p.encode("idna").decode("ascii") if p and not p.isascii() else p for p in s.split("."))
+        except UnicodeError:
+            return ""
     if not s or not re.fullmatch(r"[a-z0-9_\\-]+(\\.[a-z0-9_\\-]+)+", s):
         return ""
     return s
@@ -4437,7 +4452,6 @@ def build_honk(d):
         emit_regions = [c for c in codes if region_tags[c]]
         if gc.get("other", True) and other_tags:
             emit_regions.append("other")
-    has_ai = bool(nodes and preset and sc["ai"])
     has_media = bool(nodes and preset and sc["media"])
 
     # 内置组名 → 节点 tag 列表（自定义组成员展开用；honk 组不能嵌套，只能展开到节点）
@@ -4631,12 +4645,15 @@ def build_honk(d):
            default=name_to_tag.get(hc["proxy_node"], ""),
            comment=G_SEL + f"（policy: {proxy_pol}" + (f"，范围 {hc['proxy_scope']}" if scope_tags else "") + "）")
     if nodes:
-        _group("auto", gp.get("auto", "urltest"), all_tags, tolerance=auto_tol, comment=G_AUTO)
-        _group("manual", gp.get("manual", "selector"), all_tags, tolerance=auto_tol, comment=G_MANUAL)
+        _group("auto", gp.get("auto", "urltest"), all_tags, tolerance=auto_tol, comment=G_AUTO,
+               default=name_to_tag.get(hc["group_nodes"].get("auto", ""), ""))
+        _group("manual", gp.get("manual", "selector"), all_tags, tolerance=auto_tol, comment=G_MANUAL,
+               default=name_to_tag.get(hc["group_nodes"].get("manual", ""), ""))
         for code in emit_regions:
             rname = dict(zip(_HONK_REGION_CODES, [r[0] for r in REGIONS])).get(code, G_OTHER)
-            _group(code, gp.get(code, "urltest"), region_tags[code] if code != "other" else other_tags,
-                   tolerance=auto_tol, comment=rname)
+            rtags = list(region_tags[code] if code != "other" else other_tags)
+            _group(code, gp.get(code, "urltest"), rtags, tolerance=auto_tol, comment=rname,
+                   default=name_to_tag.get(hc["group_nodes"].get(code, ""), ""))
         # 服务组独立成组：策略/固定节点各组单独保存（group_policies/group_nodes）；
         # 旧版 streaming 策略作为 YouTube/Netflix 的默认，迁移不丢用户选择。
         # 手动固定节点不在成员范围（如地区外节点）时把该节点补进 filter，保证选了真生效
@@ -4772,7 +4789,7 @@ def build_honk(d):
 
     # 用户自定义规则
     match_target = None
-    unknown_policies, unsupported_types, ruleset_names = set(), set(), []
+    unknown_policies, unsupported_types, ruleset_names, bad_values = set(), set(), [], []
     for raw in d.get("rules") or []:
         line = str(raw or "").strip()
         if not line or line.startswith("#"):
@@ -4782,7 +4799,7 @@ def build_honk(d):
         if rtype == "MATCH" and len(parts) >= 2:
             match_target = _policy_target(parts[1]) or "proxy"
             continue
-        if len(parts) < 3:
+        if len(parts) < 3 or rtype in ("AND", "OR", "NOT"):  # 逻辑规则里有逗号，不能按逗号拆出策略（以前多报一条「认不出的策略」）
             unsupported_types.add(rtype or line[:20])
             continue
         value, policy = parts[1], parts[2]
@@ -4795,20 +4812,34 @@ def build_honk(d):
         v = value.replace("'", "").replace("(", "").replace(")", "").replace("{", "").replace("}", "").strip()
         if not v:
             continue
-        if rtype == "DOMAIN":
-            out.append(f"    domain(full: {_honk_domain_arg(v) or v.lower()}) -> {target}")
-        elif rtype == "DOMAIN-SUFFIX":
-            out.append(f"    domain(suffix: {_honk_domain_arg(v) or v.lower().lstrip('.')}) -> {target}")
+        if rtype in ("DOMAIN", "DOMAIN-SUFFIX"):
+            dv = _honk_domain_arg(v)
+            if not dv:  # 以前原样写进配置：带空格等的值规则永远不生效，个别字符还会让整份配置校验失败、什么都保存不了
+                bad_values.append(line)
+                continue
+            out.append(f"    domain({'full' if rtype == 'DOMAIN' else 'suffix'}: {dv}) -> {target}")
         elif rtype == "DOMAIN-KEYWORD":
-            out.append(f"    domain(keyword: {v}) -> {target}")
-        elif rtype == "GEOSITE":
-            out.append(f"    domain(geosite: {v.lower()}) -> {target}")
-        elif rtype == "GEOIP":
-            out.append(f"    dip(geoip: {v.lower()}) -> {target}")
-        elif rtype in ("IP-CIDR", "IP-CIDR6"):
-            out.append(f"    dip({_honk_q(v) if ':' in v else v}) -> {target}")
-        elif rtype == "SRC-IP-CIDR":
-            out.append(f"    sip({_honk_q(v) if ':' in v else v}) -> {target}")
+            kv = v.lower()
+            if not all(ch.isalnum() or ch in "._-" for ch in kv):
+                bad_values.append(line)
+                continue
+            out.append(f"    domain(keyword: {kv}) -> {target}")
+        elif rtype in ("GEOSITE", "GEOIP"):
+            gv = v.lower()
+            if rtype == "GEOIP" and gv == "lan":
+                gv = "private"  # mihomo 的 GEOIP,LAN 在 honk / v2ray geoip 里叫 private
+            if not re.fullmatch(r"[a-z0-9_.@!\\-]+", gv):
+                bad_values.append(line)
+                continue
+            out.append(f"    {'domain(geosite' if rtype == 'GEOSITE' else 'dip(geoip'}: {gv}) -> {target}")
+        elif rtype in ("IP-CIDR", "IP-CIDR6", "SRC-IP-CIDR"):
+            try:
+                net = str(ipaddress.ip_network(v, strict=False))
+            except ValueError:
+                bad_values.append(line)
+                continue
+            fn = "sip" if rtype == "SRC-IP-CIDR" else "dip"
+            out.append(f"    {fn}({_honk_q(net) if ':' in net else net}) -> {target}")
         elif rtype == "DST-PORT" and re.fullmatch(r"\\d+(?:-\\d+)?", v):
             out.append(f"    dport({v}) -> {target}")
         elif rtype == "PROCESS-NAME" and re.fullmatch(r"[A-Za-z0-9_.\\-]+", v):
@@ -4822,6 +4853,8 @@ def build_honk(d):
                     + ("…" if len(ruleset_names) > 6 else ""))
     if unsupported_types:
         warn.append("honk 不支持的自定义规则类型已跳过：" + "、".join(sorted(unsupported_types)[:8]))
+    if bad_values:
+        warn.append("自定义规则的值不合法，honk 里已跳过：" + "、".join(bad_values[:5]) + ("…" if len(bad_values) > 5 else ""))
     if unknown_policies:
         warn.append("自定义规则里有 honk 认不出的策略，已回退 proxy：" + "、".join(sorted(unknown_policies)[:8]))
 
@@ -5078,6 +5111,7 @@ def honk_install(gh="", force=False, progress=None):
         raise ValueError(f"SHA256SUMS 里没有 {asset} 的校验值，已中止安装")
     data = _honk_download(f"{base}/{asset}", gh, 200 << 20, progress=progress, lo=10, hi=80, digest=digest)
     binary = None
+    import tarfile  # 按需导入：只有下载 honk-core 用到，面板常驻不加载（省内存）
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tf:
         for m in tf.getmembers():
             if m.isfile() and os.path.basename(m.name) == "honk-core":
@@ -13587,9 +13621,13 @@ class NodesAPI:
             pol = gp.get(tag) or (gp.get("streaming") if tag in ("youtube", "netflix") else None) or "urltest"
             builtin.append({"tag": tag, "name": name, "policy": pol, "node": gn.get(tag, ""),
                             "members": len(names), "desc": desc, "service": True})
-        for r in regions:
-            builtin.append({"tag": "", "name": auto_name(r["name"]), "policy": "urltest", "members": r["total"]})
-        return self.send(200, {"cfg": gcfg(d), "region_groups": d["region_groups"], "custom": d["custom_groups"],
+        from .honk import honk_region_code
+        for r in regions:  # 地区竞技组也可切策略 / 固定节点（以前生成配置认 group_policies 里的地区键，接口却拒绝，界面只能看不能改）
+            code = honk_region_code(r["name"])
+            builtin.append({"tag": code, "name": auto_name(r["name"]), "policy": gp.get(code, "urltest") if code else "urltest",
+                            "node": gn.get(code, "") if code else "", "members": r["total"]})
+        cfg = dict(gcfg(d), tolerance=hc["tolerance"])  # 容差以 honk.tolerance 为准（与「设置 → 核心 → honk 核心」同一个值）
+        return self.send(200, {"cfg": cfg, "region_groups": d["region_groups"], "custom": d["custom_groups"],
                                "regions": regions, "groups": gnames, "manual": names, "nodes": names,
                                "meta": meta, "core": "honk", "fork": False, "types": GROUP_TYPES, "strategies": LB_STRATEGIES,
                                "builtin": builtin, "honk_policies": list(HONK_POLICIES),
@@ -13606,8 +13644,10 @@ class NodesAPI:
             return self.send(400, {"message": "策略只能是 selector / urltest / fallback / loadbalance"})
         from .honk import HONK_SERVICE_GROUPS
         tag = str(b.get("tag") or "proxy")
-        if tag not in ("proxy", "auto", "manual", "streaming") + tuple(t for t, _, _, _ in HONK_SERVICE_GROUPS):
+        from .honk import _HONK_REGION_CODES
+        if tag not in ("proxy", "auto", "manual", "streaming", "other") + tuple(t for t, _, _, _ in HONK_SERVICE_GROUPS) + tuple(_HONK_REGION_CODES):
             return self.send(400, {"message": "不支持切换策略的组：" + tag})
+        clear = bool(b.get("clear"))  # 取消固定节点（回到组内第一个 / 自动）
         scope = str(b.get("scope") or "")[:60]
         node = str(b.get("node") or "")[:200]
 
@@ -13619,10 +13659,18 @@ class NodesAPI:
                 h["proxy_policy"], h["proxy_scope"] = pol, scope
                 if node:
                     h["proxy_node"] = node
+                elif clear:
+                    h.pop("proxy_node", None)
             else:
-                h.setdefault("group_policies", {})[tag] = pol
+                gps = h.get("group_policies") if isinstance(h.get("group_policies"), dict) else {}
+                gps[tag] = pol
+                h["group_policies"] = gps
+                gns = h.get("group_nodes") if isinstance(h.get("group_nodes"), dict) else {}
                 if node:
-                    h.setdefault("group_nodes", {})[tag] = node
+                    gns[tag] = node
+                elif clear:
+                    gns.pop(tag, None)
+                h["group_nodes"] = gns
         prev = update(fn)
         ok, msg = reload_core(prev)
         label = {"selector": "手动选择", "urltest": "最低延迟", "fallback": "故障转移",
@@ -13655,6 +13703,10 @@ class NodesAPI:
             d["groups_cfg"] = gc
             if "region_groups" in b:
                 d["region_groups"] = bool(b["region_groups"])
+            if "tolerance" in b:  # honk 生成配置只读 honk.tolerance：策略组页的容差写到同一处，以前这里改了不生效
+                h = d.get("honk") if isinstance(d.get("honk"), dict) else {}
+                h["tolerance"] = gc["tolerance"]
+                d["honk"] = h
         test = load()
         fn(test)
         errs = validate_groups(test)
@@ -14357,7 +14409,6 @@ from urllib.parse import parse_qs
 
 from .errlog import log_err
 from . import base, share, stats
-from . import gguard
 from .base import (
     CERT, DEFAULT_EXCLUDE, DNS_DEFAULT, KEY, PANEL_VERSION, PROXY_MODES, UPD_STATE, upd_begin,
     upd_busy_msg, WD_HOLD, WD_INTERVAL
@@ -14669,13 +14720,10 @@ class SysAPI:
     def api_warp_unsupported(self, m, p, b, q):
         return self.send(400, {"message": "honk 专用版不支持 WARP 节点", "unsupported": True})
 
-    @api_route("/api/gguard", "GET")
-    def api_gguard_get(self, m, p, b, q):
-        return self.send(*gguard.api_get())
-
-    @api_route("/api/gguard", "POST")
-    def api_gguard_post(self, m, p, b, q):
-        return self.send(*gguard.api_post(b if isinstance(b, dict) else {}))
+    @api_route("/api/gguard", "GET", "POST")
+    def api_gguard_unsupported(self, m, p, b, q):
+        # honk 生成配置没有「🛡️ Google 专用」组：以前开关只会重载核心、什么都不变，后台还每 10 分钟去切一个不存在的组
+        return self.send(400, {"message": "honk 专用版不支持 Google 专用组（🔍 Google 是独立服务组，可在策略组页单独选策略 / 固定节点）", "unsupported": True})
 
     @api_route("/api/landing", "GET", "POST")
     def api_landing_unsupported(self, m, p, b, q):
@@ -14993,14 +15041,13 @@ class SysAPI:
     @api_route("/api/bwtest/run", "POST")
     def api_bwtest_run(self, m, p, b, q):
         from . import bwtest as bw_mod
-        ok = bw_mod.run_round_bg()
+        bw_mod.run_round_bg()
         return self.send(400, {"ok": False, "message": bw_mod.UNSUPPORTED})
 
     @api_route("/api/bwtest/cfg", "PUT")
     def api_bwtest_cfg(self, m, p, b, q):
         from . import bwtest as bw_mod
         cfg = bw_mod.bw_cfg()
-        old_nodes = [str(n) for n in (cfg.get("nodes") or [])]
         if "enabled" in b:
             cfg["enabled"] = bool(b["enabled"])
         if "interval" in b:
@@ -15507,7 +15554,7 @@ _SRC['shunt.cli'] = '''"""命令行入口与面板启动（honk 专用版）"""
 import os, signal, ssl, sys, threading, time
 
 from .errlog import log_err
-from . import adblock, gguard, stats
+from . import adblock, stats
 from .base import CERT, KEY, PANEL_DIR, PORT
 from .data import load, update
 from .core_common import write_core_file
@@ -15630,7 +15677,7 @@ def main():
     STATS = stats.STATS = Stats()
     AD_STATS = adblock.AD_STATS = AdStats()
     for target, args in ((STATS.loop, ()), (monitor_loop, ()), (AD_STATS.loop, ()), (AD_STATS.dns_loop, ()), (live_loop, ("/traffic",)),
-                         (live_loop, ("/memory",)), (log_loop, ()), (sched_loop, ()), (rdns_loop, ()), (startup_migrate, ()), (gguard.loop, ())):
+                         (live_loop, ("/memory",)), (log_loop, ()), (sched_loop, ()), (rdns_loop, ()), (startup_migrate, ())):
         threading.Thread(target=target, args=args, daemon=True).start()
     try:
         opt_migrate_confd()

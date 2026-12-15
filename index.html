@@ -1244,7 +1244,7 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
       <button class="btn g" onclick="setAllOpen(true)">全部展开</button><button class="btn g" onclick="setAllOpen(false)">全部收起</button>
       <div class="seg" id="nview" role="group" aria-label="节点显示方式"><button data-v="card" onclick="setNView('card')" title="卡片">卡片</button><button data-v="list" onclick="setNView('list')" title="紧凑列表">列表</button></div>
       <button class="btn g" id="test-all" onclick="testAll(this)">全部测速</button><button class="btn g" onclick="loadProxies()">刷新</button></div>
-    <div class="nfilter"><span id="nf-r" class="row" style="gap:6px;flex-wrap:wrap"></span><span class="sp"></span><span class="mut small">点击组标题展开 / 收起，点击节点切换；自动测速 / 故障转移组点选节点可“固定”</span></div>
+    <div class="nfilter"><span id="nf-r" class="row" style="gap:6px;flex-wrap:wrap"></span><span class="sp"></span><span class="mut small">点击组标题展开 / 收起，点击节点切换；自动测速 / 故障转移组要固定节点，请到「策略组」页把它改成「手动选择」并选节点</span></div>
     <div class="card" id="pol-card"><div class="row"><h3 class="sp" style="margin:0">策略选择</h3><span class="mut small pdesc">各分流组当前使用的节点 / 分组，直接下拉切换</span>
       <button class="btn g sm" onclick="go('策略组')">管理策略组</button></div>
       <div id="policies" class="pgrid"></div></div>
@@ -1265,7 +1265,6 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
       <div id="gc-box">
       <div class="opt"><div class="sp"><div class="t">识别扩展地区</div><div class="dsc">韩国、英国、德国、法国、荷兰、加拿大、澳大利亚、俄罗斯、印度、土耳其、东南亚、南美等</div></div><label class="sw sm"><input type="checkbox" id="gc-extra"><span></span></label></div>
       <div class="opt"><div class="sp"><div class="t">「🌐 其他」分组</div><div class="dsc">收纳未识别出地区的节点（<code>🌐 其他竞技</code>）</div></div><label class="sw sm"><input type="checkbox" id="gc-other"><span></span></label></div>
-      <div class="opt"><div class="sp"><div class="t">🛡️ Google 专用组</div><div class="dsc">Google / YouTube 只走名字里不带中国 / 中转字样的节点；关闭后不再生成这组，🔍 Google、📹 YouTube 改回默认选项。点了直接保存并重载</div></div><label class="sw sm"><input type="checkbox" id="gc-gg"><span></span></label></div>
       <div class="opt"><div class="sp"><div class="t">测速容差</div><div class="dsc">新节点比当前节点快超过该值才切换（竞技 / 全局自动选择）；健康检查间隔在「设置 → 核心 → honk 核心」里调</div></div>
         <input id="gc-tol" type="number" min="0" max="1000" style="width:86px" title="容差 ms"><span class="mut small">ms</span></div>
       <div class="opt"><div class="sp"><div class="t">测速地址</div></div><input id="gc-url" style="width:min(100%,300px)"></div>
@@ -1274,7 +1273,7 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
     </div>
     <div>
     <div class="card"><div class="row"><h3 class="sp" style="margin:0">内置策略组</h3></div>
-      <div class="mut small" style="margin-top:4px">🚀 节点选择可选手动选节点 / 最低延迟 / 故障转移 / 负载均衡（honk loadbalance 不区分轮询与哈希）；地区竞技组固定最低延迟。切换后重新生成配置并重载核心</div>
+      <div class="mut small" style="margin-top:4px">🚀 节点选择可选手动选节点 / 最低延迟 / 故障转移 / 负载均衡（honk loadbalance 不区分轮询与哈希）；地区竞技组、服务组同样可切策略，选「手动选择」时可固定节点。切换后重新生成配置并重载核心</div>
       <div class="tw mt"><table><thead><tr><th>名称</th><th>策略</th><th>成员</th></tr></thead><tbody id="builtin-list"></tbody></table></div></div>
     <div class="card"><div class="row"><h3 class="sp" style="margin:0">自定义策略组</h3><button class="btn sm" onclick="newCG()">＋ 新建策略组</button></div>
       <div class="mut small" style="margin-top:4px">可在自定义规则中引用（honk 组不能嵌套，成员里的分组会自动展开成节点）；开启“加入分流组候选”的组会出现在 YouTube / AI / Netflix 等分流组的候选里（不再加入「🚀 节点选择」）</div>
@@ -2202,7 +2201,8 @@ async function pickName(i,n){const g=GL[i],p=PROXIES[g];if(!p)return;
   if(SVC[g]&&!isGroup(n))return pickSelStrategy('node:'+n,SVC[g][0]);  // 服务组选节点：固定到该服务组
   if(!lbConfirm(g,n))return;
   if(p.type==='LoadBalance'){toast('负载均衡组按策略自动分配连接，不能手动指定节点');return}
-  if(!['Selector','URLTest','Fallback'].includes(p.type)){toast('该组不支持手动切换');return}
+  // honk 的自动测速 / 故障转移组不支持临时固定（Clash API 回 selection is unsupported）：引导到策略组页改成手动选择
+  if(p.type!=='Selector'){toast(`honk 不支持临时固定「${g}」的节点：到「策略组」页把它改成「手动选择」并选节点`);return}
   try{await core('/proxies/'+encodeURIComponent(g),'PUT',{name:n});
     toast(p.type==='Selector'?`${g} → ${n}`:`${g} 已固定为 ${n}（点 📌 取消固定恢复自动）`);loadProxies()}catch(e){toast(e.message)}}
 function pick(i,j){pickName(i,GALL[i][j])}
@@ -2266,18 +2266,18 @@ async function loadGroupsPage(){try{[GI]=await Promise.all([api('/api/groups'),l
   GCF=Object.assign({},GI.cfg,{on:GI.region_groups});renderGC();renderRegions();renderBuiltin();renderCGList();if(CGF)renderCGSChosen();ggLoad()}
 const HPOL={selector:'手动选择',urltest:'最低延迟（自动测速）',fallback:'故障转移',loadbalance:'轮询 / 哈希（负载均衡）'};
 function renderBuiltin(){const el=$('#builtin-list');if(!el)return;
-  el.innerHTML=(GI.builtin||[]).map(g=>`<tr><td><b style="font-weight:600">${esc(g.name)}</b>${g.desc?`<div class="mut small">${esc(g.desc)}</div>`:''}${g.scope?`<div class="mut small">范围：${esc(g.scope)}</div>`:''}${g.node&&g.policy==='selector'?`<div class="mut small">固定节点：${esc(g.node)}</div>`:''}</td>
-    <td>${g.tag?`<select onchange="saveBuiltinPol('${g.tag}',this.value)">${Object.entries(HPOL).map(([v,l])=>`<option value="${v}" ${v===g.policy?'selected':''}>${l}</option>`).join('')}</select>`
-      +(g.policy==='selector'?`<div style="margin-top:4px"><select onchange="saveBuiltinNode('${g.tag}',this.value)">${(GI.nodes||[]).map(n=>`<option value="${esc(n)}" ${n===g.node?'selected':''}>${esc(n)}</option>`).join('')}</select></div>`:'')
+  el.innerHTML=(GI.builtin||[]).map(g=>`<tr><td style="white-space:normal"><b style="font-weight:600">${esc(g.name)}</b>${g.desc?`<div class="mut small">${esc(g.desc)}</div>`:''}${g.scope?`<div class="mut small">范围：${esc(g.scope)}</div>`:''}${g.node&&g.policy==='selector'?`<div class="mut small">固定节点：${esc(g.node)}</div>`:''}</td>
+    <td>${g.tag?`<select style="max-width:170px" onchange="saveBuiltinPol('${g.tag}',this.value)">${Object.entries(HPOL).map(([v,l])=>`<option value="${v}" ${v===g.policy?'selected':''}>${l}</option>`).join('')}</select>`
+      +(g.policy==='selector'?`<div style="margin-top:4px"><select style="max-width:170px" onchange="saveBuiltinNode('${g.tag}',this.value)"><option value="" ${g.node?'':'selected'}>默认（组内第一个节点）</option>${(GI.nodes||[]).map(n=>`<option value="${esc(n)}" ${n===g.node?'selected':''}>${esc(n)}</option>`).join('')}</select></div>`:'')
       :`<span class="tag k-auto">${esc(HPOL[g.policy]||g.policy)}</span>`}</td>
-    <td>${g.members} 个节点</td></tr>`).join('')
+    <td style="white-space:nowrap">${g.members} 个</td></tr>`).join('')
     ||'<tr><td colspan="3" class="mut">还没有节点，添加订阅后这里会显示各策略组</td></tr>'}
 async function saveBuiltinPol(tag,pol){try{toast('正在切换策略并重载核心…');
   const g=(GI.builtin||[]).find(x=>x.tag===tag);
   const j=await api('/api/proxy-policy','POST',{tag,policy:pol,node:(g&&g.node)||''});toast(j.message);await loadGroupsPage()}
   catch(e){toast(e.message);loadGroupsPage()}}
 async function saveBuiltinNode(tag,node){try{toast('正在固定节点并重载核心…');
-  const j=await api('/api/proxy-policy','POST',{tag,policy:'selector',node});toast(j.message);await loadGroupsPage()}
+  const j=await api('/api/proxy-policy','POST',node?{tag,policy:'selector',node}:{tag,policy:'selector',clear:true});toast(j.message);await loadGroupsPage()}
   catch(e){toast(e.message);loadGroupsPage()}}
 // 🛡️ Google 专用组开关：后端早有 /api/gguard，以前页面上没有入口，关不掉
 async function ggLoad(){const cb=$('#gc-gg');if(!cb)return;let j;try{j=await api('/api/gguard')}catch(e){return}cb.checked=!!j.on;
@@ -2910,7 +2910,7 @@ async function honkPreset(){const sc={};document.querySelectorAll('.honk-sc').fo
     lan_interface:($('#honk-lan')||{}).value||'',wan_interface:($('#honk-wan')||{}).value||''});toast(j.message);loadHonkCore()}catch(e){toast(e.message)}}
 async function honkSnap(){try{const j=await api('/api/honk/snapshots','POST',{action:'save'});toast(j.message)}catch(e){toast(e.message)}}
 async function honkSnaps(){const el=$('#honk-snaps');if(!el)return;try{const j=await api('/api/honk/snapshots');
-  el.innerHTML=j.snapshots.length?j.snapshots.map(x=>`<div class="row"><span class="sp">${esc(x.label||x.id)} <span class="mut">${x.time?new Date(x.time*1000).toLocaleString():''}</span></span><button class="btn g sm" onclick="honkRestore('${esc(x.id)}')">恢复</button></div>`).join(''):'<span class="mut">还没有快照</span>'}catch(e){el.textContent=e.message}}
+  el.innerHTML=j.snapshots.length?j.snapshots.map(x=>`<div class="row"><span class="sp">${esc(x.label||x.id)} <span class="mut">${x.time?new Date(x.time*1000).toLocaleString():''}</span></span><button class="btn g sm" onclick="honkRestore(${jsq(x.id)})">恢复</button></div>`).join(''):'<span class="mut">还没有快照</span>'}catch(e){el.textContent=e.message}}
 async function honkRestore(id){if(!confirm('恢复这份 honk 配置快照？核心会重启。'))return;
   try{const j=await api('/api/honk/snapshots','POST',{action:'restore',id});toast(j.message)}catch(e){toast(e.message)}}
 // 网络诊断
