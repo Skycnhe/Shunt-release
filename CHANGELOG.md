@@ -1,5 +1,13 @@
 # 更新记录与详细说明
 
+## v9.3.2 实验（shunt-honk 分支）：DNS 上游修复、局域网主机名解析、在线更新校验清单、CI
+data.json 格式不变。只用 honk 已支持的能力（规则集 / 自定义 DNS 策略 / 带宽择优 / 链式代理等 honk 不支持的不加），改动都用真 honk-core v0.1.0-beta.7 --mock-ebpf 校验过。
+- 修复：DNS 页填裸 IPv6 上游（如 2400:3200::1）会写成 udp://2400:3200::1（没方括号、没端口），整份配置校验失败；现在写成 udp://[2400:3200::1]:53，带端口的 [v6]:port、v4:port 也按原端口输出；不是 IP 的裸写法跳过并换下一个上游
+- 修复：局域网私有域名（geosite:private，如 router.lan、nas.local）固定发给 127.0.0.1:53，旁路由本机没跑 DNS 时全部解析失败；现在本机 53 端口有 DNS 在监听就照旧用本机，否则用 /etc/resolv.conf 里第一个非回环 nameserver（一般是主路由），都没有才退回 127.0.0.1
+- 修复（公开仓库）：shunt-honk 分支的 SHA256SUMS 只列了 14 个文件、缺 update-files.txt，面板「检查更新」的 SHA256SUMS 线路每条都报「内容不完整」，只能走 GitHub API（未登录每小时 60 次、国内常不通），加速镜像形同虚设；现在按 publish.sh 口径列出分支全部文件；顺带删掉误提交进公开仓库的 __pycache__/server.cpython-312.pyc（约 720 KB）
+- CI：Check 工作流接上 shunt-honk（构建一致性、pyflakes、单元测试、脚本语法、生成 config.dae；corecheck 用真 honk-core 校验）；清掉 26 个未使用的导入
+- 测试：恢复设置 / 快照 / 版本备份的订阅缓存处理、面板代码缓存与惰性导入这些仍在用的功能，旧用例按 honk 版改写后重新启用（不再跳过）；新增 DNS 上游与局域网 DNS 用例
+
 ## v9.3.1 实验（shunt-honk 分支）：代码检查与测试修复——自定义规则校验、地区组策略、失效开关、停止保护
 data.json 格式不变。用真 honk-core v0.1.0-beta.7 --mock-ebpf 校验各类生成配置（节点协议、自定义组、规则、广告拦截、IPv6、无节点、DNS UDP 等十余种组合）并接上模拟核心逐页巡检（桌面 / 手机，无脚本错误）后修了下面这些。
 - 修复：自定义规则里的中文域名（DOMAIN / DOMAIN-SUFFIX，以及广告拦截自定义黑白名单）原样写进配置，DNS 查询和 SNI 都是 xn-- 形式，规则永远不命中；现在转成 punycode

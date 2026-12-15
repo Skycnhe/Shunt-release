@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.3.1"
+PANEL_VERSION = "9.3.2"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -379,7 +379,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.3.1"
+PANEL_VERSION = "9.3.2"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -4237,8 +4237,61 @@ def _honk_dns_upstream(d, key, default):
             return x
         if "://" in x:  # tls/quic/h3 等 honk 上游不支持，跳过
             continue
-        return f"udp://{x}:53" if ":" not in x.rsplit("]", 1)[-1] else f"udp://{x}"
+        u = _honk_bare_dns(x)
+        if u:
+            return u
     return default
+
+
+def _honk_bare_dns(x):
+    """裸地址上游 → udp://：1.2.3.4 / 1.2.3.4:5353 / 2400:3200::1 / [2400:3200::1]:53。
+    以前裸 IPv6 直接拼成 udp://2400:3200::1（没方括号、没端口），honk 校验整份配置失败；不是合法地址返回空串"""
+    x = x.strip()
+    m = re.fullmatch(r"\\[([0-9a-fA-F:.]+)\\](?::(\\d{1,5}))?", x)
+    host, port = (m.group(1), m.group(2)) if m else (x, None)
+    if not m and x.count(":") == 1:
+        host, port = x.split(":")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return ""
+    port = int(port or 53)
+    if not 0 < port < 65536:
+        return ""
+    return f"udp://[{ip}]:{port}" if ip.version == 6 else f"udp://{ip}:{port}"
+
+
+RESOLV_CONF = os.environ.get("PANEL_RESOLV", "/etc/resolv.conf")
+
+
+def _honk_local_dns():
+    """局域网私有域名（geosite:private，如 router.lan、nas.local）的上游。
+    本机 53 端口有 DNS 在监听（dnsmasq 等）就用 127.0.0.1；没有时（旁路由常见）用 /etc/resolv.conf 里
+    第一个非回环 nameserver（一般是主路由，认得局域网主机名）；都没有才退回 127.0.0.1。
+    以前固定 127.0.0.1:53，本机没跑 DNS 时局域网主机名全部解析失败"""
+    try:
+        for f in ("/proc/net/udp", "/proc/net/udp6"):
+            with open(f) as fh:
+                for ln in fh.readlines()[1:]:
+                    parts = ln.split()
+                    if len(parts) > 1 and parts[1].rsplit(":", 1)[-1] == "0035":
+                        return "udp://127.0.0.1:53"
+    except OSError:
+        pass
+    try:
+        with open(RESOLV_CONF) as fh:
+            for ln in fh:
+                p = ln.split()
+                if len(p) >= 2 and p[0] == "nameserver":
+                    try:
+                        ip = ipaddress.ip_address(p[1].split("%", 1)[0])
+                    except ValueError:
+                        continue
+                    if not ip.is_loopback and not ip.is_unspecified:
+                        return _honk_bare_dns(str(ip))
+    except OSError:
+        pass
+    return "udp://127.0.0.1:53"
 
 
 def _honk_domain_arg(x):
@@ -4698,7 +4751,7 @@ def build_honk(d):
             "    upstream {",
             f"        default: {_honk_q(cn_dns)} -> direct",
             f"        remote: {_honk_q(os_dns)} -> {'proxy' if nodes else 'direct'}",
-            "        local: 'udp://127.0.0.1:53' -> direct",
+            f"        local: {_honk_q(_honk_local_dns())} -> direct",
             "    }",
             "    routing {",
             "        request {"]
