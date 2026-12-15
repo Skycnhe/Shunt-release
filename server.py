@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.53"
+PANEL_VERSION = "9.2.54"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -367,7 +367,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.53"
+PANEL_VERSION = "9.2.54"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -6647,7 +6647,7 @@ import hashlib, os, re, shlex, shutil, time, urllib.request, urllib.error
 
 from .errlog import log_err
 from .base import BASE, PANEL_VERSION, UA, UPD_STATE, dl_check, local_file, read_full, upd_begin, upd_busy_msg
-from .core_update import gh_api, gh_mode, gh_order, gh_prefixes, GhRateLimit, open_url
+from .core_update import core_alive, gh_api, gh_mode, gh_order, gh_prefixes, GhRateLimit, open_url
 from .sysopt import proxy_opener, sh
 from .https import restart_self
 from .update_guard import start_update_guard
@@ -6867,7 +6867,8 @@ def fetch_raw(f, gh, commit=None, sha=None, algo="git", raw=None):
                     raise ValueError(f"文件校验失败（与 {src} 不一致，可能被加速镜像篡改或发布中途更换）")
             return data
         except Exception as e:
-            errs.append(f"{u.split('/')[2]}{'(代理)' if use_proxy else '(直连)'}: {str(e)[:120]}")
+            route = "(本机代理)" if use_proxy and core_alive() else "(直连)"
+            errs.append(f"{u.split('/')[2]}{route}: {str(e)[:120]}")
     raise IOError(f"下载 {f} 失败：" + "；".join(errs))  # 每条线路的失败原因都列出，便于判断是代理还是直连的问题
 
 
@@ -6908,9 +6909,133 @@ def remote_version(src):
     return m.group(1).decode() if m else "?"
 
 
+def _ver_key(v):
+    """版本号比较键：9.2.54 -> (9, 2, 54)；解析不了返回空元组"""
+    nums = re.findall(r"\\d+", str(v or ""))
+    return tuple(int(x) for x in nums[:4])
+
+
+def _local_digest(f, algo):
+    try:
+        with open(local_file(f), "rb") as fh:
+            data = fh.read()
+    except OSError:
+        return ""
+    return hashlib.sha256(data).hexdigest() if algo == "sha256" else git_blob_sha(data)
+
+
+def _check_fetch(url, timeout=12):
+    """检查更新专用下载：本机流量经 honk eBPF 透明代理分流（核心在跑时标注本机代理，
+    并跳过本地 DNS 的 SSRF 校验，避免国内 DNS 污染误拦 GitHub 域名）"""
+    via = core_alive()
+    dl_check(url, via_proxy=via)
+    req = urllib.request.Request(url + ("&" if "?" in url else "?") + "t=" + str(int(time.time())),
+                                 headers={"User-Agent": UA, "Cache-Control": "no-cache"})
+    with proxy_opener(via).open(req, timeout=timeout) as r:
+        return pu_read(r, PU_MAX)
+
+
+def _route_name(pre):
+    return f"加速镜像 {pre.split('/')[2]}" if pre else ("本机代理（honk 透明分流）" if core_alive() else "直连")
+
+
+def panel_check(gh="", channel="honk"):
+    """轻量检查更新（不全量下载面板文件）：先取 SHA256SUMS 与本地文件哈希比对，
+    有变更才下载 server.py 读远端版本号；清单拿不到再退 GitHub API 树比对。
+    按下载方式三档逐源重试（auto 加速→本机代理/直连，proxy 只加速，direct 只本机代理/直连），
+    一条路失败自动换下一条。返回 (成功与否, info)，info.status 区分 update / latest / error，
+    检查失败绝不报成「已是最新」。"""
+    ch = channel if channel in CHANNELS else "stable"
+    name = {"preview": "预览版", "honk": "honk 实验版"}.get(ch, "正式版")
+    raw = panel_raw(ch)
+    _, repo, br = raw_parts(raw)
+    base_info = {"current": PANEL_VERSION, "remote": "", "changed": [], "source": raw,
+                 "channel": ch, "commit": "", "verified": False, "verify": "none"}
+    if not repo:
+        return False, {**base_info, "status": "error",
+                       "message": f"检查更新失败：更新地址 PANEL_RAW（{raw}）不是 raw.githubusercontent.com 地址"}
+    errs = []
+    # 第一路：SHA256SUMS（小文件，逐源重试）
+    sums, used = {}, ""
+    for pre in gh_order(gh):
+        try:
+            got = parse_sums(_check_fetch(f"{pre}{RAW_HOST}{repo}/{br}/{SUMS_FILE}").decode("utf-8", "replace"))
+            if got and "server.py" in got and UPD_LIST in got:
+                sums, used = got, pre
+                break
+            errs.append(f"{_route_name(pre)}: {SUMS_FILE} 内容不完整")
+        except Exception as e:
+            errs.append(f"{_route_name(pre)}: {str(e)[:140]}")
+    if sums:
+        flist = []
+        try:  # 部署清单从同一条线路取并按 SHA256SUMS 校验，清单决定比对哪些文件
+            data = _check_fetch(f"{used}{RAW_HOST}{repo}/{br}/{UPD_LIST}")
+            if hashlib.sha256(data).hexdigest() == sums[UPD_LIST]:
+                for ln in data.decode("utf-8", "replace").splitlines():
+                    f = ln.split("#", 1)[0].strip()
+                    if f and f in sums and re.fullmatch(r"[\\w.\\-]+(/[\\w.\\-]+)*", f) and ".." not in f.split("/"):
+                        flist.append(f)
+        except Exception:
+            flist = []
+        if "server.py" not in flist or "index.html" not in flist:
+            flist = [f for f in UPD_FILES if f in sums]
+        changed = [f for f in flist if _local_digest(f, "sha256") != sums.get(f, "")]
+        info = {**base_info, "changed": changed, "verified": True, "verify": "sha256sums",
+                "via": _route_name(used)}
+        if not changed:
+            return True, {**info, "remote": PANEL_VERSION, "status": "latest",
+                          "message": f"已是最新 v{PANEL_VERSION}（经{_route_name(used)}核对）"}
+        # 有变更：只下载 server.py 读远端版本号（按同一顺序逐源，校验 sha256）
+        for pre in gh_order(gh):
+            try:
+                data = _check_fetch(f"{pre}{RAW_HOST}{repo}/{br}/server.py", timeout=25)
+                if hashlib.sha256(data).hexdigest() != sums["server.py"]:
+                    errs.append(f"{_route_name(pre)}: server.py 校验不一致（镜像缓存旧版）")
+                    continue
+                info["remote"] = remote_version(data)
+                info["via"] = _route_name(pre)
+                break
+            except Exception as e:
+                errs.append(f"{_route_name(pre)}: 下载 server.py {str(e)[:120]}")
+        if not info["remote"]:
+            info["remote"] = "?"
+            info["note"] = "远端版本号没读到（" + "；".join(errs[-3:]) + "），但文件哈希已确认有变更"
+        newer = _ver_key(info["remote"]) > _ver_key(PANEL_VERSION)
+        return True, {**info, "status": "update",
+                      "message": (f"有新版 v{info['remote']}" if newer else f"有 {len(changed)} 个文件可更新（远端 v{info['remote']}）")
+                                 + f"（经{info['via']}核对）"}
+    # 第二路：GitHub API（直连经 honk 本机代理，Token 只发给 api.github.com）
+    commit, shas = panel_manifest(ch, errs)
+    if commit and shas:
+        try:
+            flist = remote_file_list(gh, commit, shas, "git", raw)
+        except Exception:
+            flist = [f for f in UPD_FILES if f in shas]
+        changed = [f for f in flist if _local_digest(f, "git") != shas.get(f, "")]
+        info = {**base_info, "changed": changed, "verified": True, "verify": "github",
+                "commit": commit[:10], "via": _route_name("")}
+        if not changed:
+            return True, {**info, "remote": PANEL_VERSION, "status": "latest",
+                          "message": f"已是最新 v{PANEL_VERSION}（经 GitHub API 核对）"}
+        try:
+            info["remote"] = remote_version(fetch_raw("server.py", gh, commit, shas.get("server.py"), "git", raw))
+        except Exception as e:
+            info["remote"] = "?"
+            info["note"] = f"远端版本号没读到（{str(e)[:160]}），但文件哈希已确认有变更"
+        newer = _ver_key(info["remote"]) > _ver_key(PANEL_VERSION)
+        return True, {**info, "status": "update",
+                      "message": (f"有新版 v{info['remote']}" if newer else f"有 {len(changed)} 个文件可更新（远端 v{info['remote']}）")
+                                 + "（经 GitHub API 核对）"}
+    return False, {**base_info, "status": "error",
+                   "message": f"检查更新失败（不是已是最新）：{name}通道各线路都没通——" + "；".join(errs)
+                              + "。可换下载方式（自动 / GH 加速 / 直连）重试，或用一键安装命令更新"}
+
+
 def self_update(apply=False, gh="", channel="stable"):
     """检查 / 应用 GitHub 上的新版面板：下载全部文件 → 校验 → 备份 → 替换 → 重启面板"""
-    # 只检查不替换时不占用忙标志；真正更新时与内核更新 / 切换 / 回滚互斥（内核替换到一半时重启面板会留下半截二进制）
+    if not apply:  # 只检查：轻量核对（SHA256SUMS / API 哈希比对），不再全量下载 12 个文件，慢线路也不会超时误报
+        return panel_check(gh, channel)
+    # 真正更新时与内核更新 / 切换 / 回滚互斥（内核替换到一半时重启面板会留下半截二进制）
     if apply and not upd_begin("panel"):
         return False, {"message": upd_busy_msg()}
     ch = channel if channel in CHANNELS else "stable"
@@ -14324,7 +14449,7 @@ class SysAPI:
     def api_selfupdate_get(self, m, p, b, q):
         d = load()
         ok, info = self_update(False, d.get("gh_proxy") or "", d.get("update_channel") or "stable")
-        return self.send(200 if ok else 502, info)
+        return self.send(200, info)  # 检查结果三状态（update/latest/error）都在 info.status，失败原因可见、不与已最新混淆
 
     @api_route("/api/selfupdate", "POST")
     def api_selfupdate_post(self, m, p, b, q):
