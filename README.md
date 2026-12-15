@@ -2,7 +2,7 @@
 
 <h1 align="center">Shunt 分流</h1>
 
-<p align="center">Alpine 旁路由一键透明代理 + Web 管理面板，支持 mihomo / mihomo Smart / sing-box（官方与 reF1nd / MiChongs 魔改版）内核</p>
+<p align="center">Alpine 旁路由一键透明代理 + Web 管理面板，支持 mihomo / mihomo Smart / sing-box（官方与 reF1nd / MiChongs 魔改版）内核；实验分支另支持 honk eBPF 内核</p>
 
 <p align="center">📖 <b>详细使用说明（每个功能的入口和操作步骤）：<a href="https://skycnhe.github.io/Shunt-release/">skycnhe.github.io/Shunt-release</a></b></p>
 
@@ -18,6 +18,7 @@ Shunt 装在 **Alpine Linux 旁路由**（软路由、PVE / ESXi 虚拟机、LXC
 | --- | --- | --- | --- |
 | 正式版 | **v9.2.5** | [`shunt`](https://github.com/Skycnhe/Shunt-release/tree/shunt)（默认） | 稳定版，有 Docker 镜像和离线包 |
 | 预览版 | **v9.2.7** | [`shunt-preview`](https://github.com/Skycnhe/Shunt-release/tree/shunt-preview) | 最新改动，版本号形如 `9.2.7-preview.N+提交号`；无 Docker / 离线包 |
+| honk 实验版 | **v9.2.45** | [`shunt-honk`](https://github.com/Skycnhe/Shunt-release/tree/shunt-honk) | honk eBPF 内核 + HonkLoom 分流预设；宿主机需内核 6.12+、BTF、bpffs，说明见 [README-HONK.md](README-HONK.md) |
 
 - 本页是 **`shunt`** 分支的说明，本分支的改动见 [CHANGELOG.md](CHANGELOG.md)。
 - 两个通道在面板「设置 → 备份与更新 → 面板更新」里随时切换，订阅和设置保留。
@@ -46,6 +47,12 @@ wget -qO- https://ghfast.top/https://raw.githubusercontent.com/Skycnhe/Shunt-rel
 
 # 国外网络
 wget -qO- https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt-preview/install.sh | PANEL_BRANCH=shunt-preview sh
+```
+
+**honk 实验版**（自动补依赖、下载 honk-core musl 静态版并校验；装完更新通道自动设为 honk 实验版，宿主机 / PVE LXC 特权准备见 [README-HONK.md](README-HONK.md)）
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt-honk/install.sh | PANEL_BRANCH=shunt-honk SHUNT_HONK=1 sh
 ```
 
 装完打开 `http://旁路由IP:8080`（默认无密码、只允许局域网访问）。

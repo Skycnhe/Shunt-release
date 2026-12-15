@@ -1,9 +1,14 @@
 #!/sbin/openrc-run
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Shunt 代理核心（服务名 shunt-core）：按 /etc/mihomo-panel/core 选择 mihomo、mihomo Smart 或 sing-box（面板「设置 → 核心 → 内核」切换）
+# Shunt 代理核心（服务名 shunt-core）：按 /etc/mihomo-panel/core 选择 mihomo、mihomo Smart、sing-box 或 honk（面板「设置 → 核心 → 内核」切换）
 CORE=$(cat /etc/mihomo-panel/core 2>/dev/null)
 name="shunt-core"
-if [ "$CORE" = "singbox" ] && [ -x /usr/local/bin/sing-box ]; then
+if [ "$CORE" = "honk" ] && [ -x /usr/local/bin/honk-core ]; then
+  description="honk proxy core"
+  command="/usr/local/bin/honk-core"
+  command_args="--config /etc/honk/config.dae --disable-timestamp"
+  export DAE_LOCATION_ASSET=/etc/honk/geo  # geosite.dat / geoip.dat 所在目录
+elif [ "$CORE" = "singbox" ] && [ -x /usr/local/bin/sing-box ]; then
   description="sing-box proxy core"
   command="/usr/local/bin/sing-box"
   command_args="run --disable-color -c /etc/sing-box/config.json -D /etc/sing-box"
@@ -36,7 +41,7 @@ PREP=/run/shunt-core.prep  # 面板（或 --gen）刚生成好配置时写下的
 # 面板按钮 / 看门狗 / 定时任务重启时，面板已在自己的进程里生成好配置并写了 $PREP（2 分钟内有效）：跳过 --gen，
 # 省掉一次 Python 启动（每次要编译、导入整个面板，路由器上约 0.3～1 秒）。开机、SSH 里 rc-service 时照旧 --gen
 start_pre() {
-  [ -s /var/log/mihomo.log ] && { { echo "===== $(date '+%F %T') 启动前，上次运行的最后 200 行 ====="; tail -n 200 /var/log/mihomo.log; } >> /var/log/mihomo.log.prev; tail -n 600 /var/log/mihomo.log.prev > /var/log/mihomo.log.prev.t && mv -f /var/log/mihomo.log.prev.t /var/log/mihomo.log.prev; } 2>/dev/null; : > /var/log/mihomo.log; modprobe tun 2>/dev/null; mkdir -p /etc/sing-box
+  [ -s /var/log/mihomo.log ] && { { echo "===== $(date '+%F %T') 启动前，上次运行的最后 200 行 ====="; tail -n 200 /var/log/mihomo.log; } >> /var/log/mihomo.log.prev; tail -n 600 /var/log/mihomo.log.prev > /var/log/mihomo.log.prev.t && mv -f /var/log/mihomo.log.prev.t /var/log/mihomo.log.prev; } 2>/dev/null; : > /var/log/mihomo.log; modprobe tun 2>/dev/null; mkdir -p /etc/sing-box /etc/honk/geo
   if [ -f "$PREP" ] && [ $(( $(date +%s) - $(stat -c %Y "$PREP" 2>/dev/null || echo 0) )) -lt 120 ]; then return 0; fi
   rm -f "$PREP"
   python3 /opt/mihomo-panel/server.py --gen >/dev/null || ewarn "生成配置失败，沿用上一次的配置启动"
@@ -46,6 +51,9 @@ start_pre() {
 # 加载大规则集超过 1 秒时规则又先挂上、流量被导向还没监听的端口。现在 tproxy.sh 每 0.1 秒查一次端口（最多 10 秒），
 # 核心进程退出则不挂规则（局域网保持直连，不被导向不存在的端口）；参数直接读 $PREP，不再起一次 Python
 start_post() {
+  # honk 用 eBPF 自己做透明代理，不需要 tproxy.sh 的 nftables 规则：跳过挂规则，并撤掉切内核前残留的旧规则
+  # （tproxy.sh apply 里也有同样的 honk 判断，这里直接撤，省掉等端口的逻辑）
+  if [ "$CORE" = "honk" ]; then /opt/mihomo-panel/tproxy.sh stop >/dev/null 2>&1; rm -f "$PREP"; return 0; fi
   _tpe=""; [ -f "$PREP" ] && _tpe="$PREP"
   TPENV_FILE="$_tpe" WAIT_PID="$pidfile" /opt/mihomo-panel/tproxy.sh apply || ewarn "透明代理规则未加载（核心已退出，或内核缺少 nftables / TProxy 模块？），可改用 TUN 模式"
   rm -f "$PREP"
@@ -57,7 +65,7 @@ stop_pre() { _cmd_fix; nft delete table inet mihomo_panel 2>/dev/null; return 0;
 # 切换内核后 /etc/mihomo-panel/core 已是新内核，上面的 command 指向新程序；OpenRC 记下的启动命令被 zap 清掉（服务状态卡住时
 # 面板会自动 zap）后，停止时按「pid 文件 + 新程序」匹配不上旧核心，报 no matching processes、旧核心继续占着端口，新核心起不来。
 # 停止前按 pid 文件里进程的实际程序改写 command（只认这几个内核程序；内核更新后程序被替换显示的「 (deleted)」去掉）
-CORE_BINS="/usr/local/bin/mihomo /usr/local/bin/mihomo-smart /usr/local/bin/sing-box"
+CORE_BINS="/usr/local/bin/mihomo /usr/local/bin/mihomo-smart /usr/local/bin/sing-box /usr/local/bin/honk-core"
 _cmd_fix() {
   _p=$(cat "$pidfile" 2>/dev/null)
   case "$_p" in ''|*[!0-9]*) return 0;; esac

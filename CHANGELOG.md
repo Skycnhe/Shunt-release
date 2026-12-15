@@ -1,7 +1,10 @@
 # 更新记录与详细说明
 
-## v9.2.44 正式：「广告拦截」和规则集 ads 同时开着时提示重复
-data.json 格式不变。
-- 新增提示：「广告拦截」页打开、同时规则集里还有拦广告的规则集（目标是 REJECT、内容含 GEOSITE category-ads*，如预设 ads）时，两边都在拦广告。广告拦截页顶部显示「规则集里的 X 也在拦广告，和这里重复」，规则页该规则集下也给出同样提示，建议删掉规则集、只用带白名单的「广告拦截」页（规则集排在内置分流之前，白名单管不到它）。/api/adblock 新增 dup_rs
-- 测试：tests/test_ad_dup.py
-
+## v9.2.45 实验（shunt-honk 分支）：新增 honk 核心后端（eBPF 透明代理）
+data.json 新增 honk 字段（分流策略预设开关），其余格式不变。本条目只在 shunt-honk 实验分支，不进正式版。
+- 新增第四个内核 honk（daeuniverse/honk honk-core，musl 静态版 Alpine / Debian 通用，x86_64 / aarch64）：设置 → 核心 → 内核切换里选择，切换时自动下载 honk-core 与 geosite/geoip 数据、生成并校验 config.dae、失败自动切回原内核；要求宿主机内核 6.12+、BTF、bpffs，PVE LXC 需特权容器
+- 分流：订阅由面板下载解析（ssr / snell 跳过），策略组映射为 proxy / auto（urltest 自动最低延迟）/ manual / 地区组 / 自定义组，自定义规则与广告拦截（category-ads-all + 黑白名单）直接映射，DNS 国内直连 / 国外经代理分流
+- HonkLoom 分流策略预设：ai_service（AI 服务）、streaming（流媒体）组与私有直连 / 广告拒绝 / QUIC 阻断 / Steam 直连 / 国内直连场景开关，在内核卡片里可开关
+- 系统体检（内核 / BTF / bpffs / NFQUEUE / IP 转发 / 冲突代理）、配置快照（保留 15 份可恢复）、应用新配置后 60 秒断网自动回滚
+- 不支持：链式代理、节点聚合、7890 mixed 代理口、FakeIP、自定义屏蔽清单订阅、规则集 RULE-SET（honk 模式下忽略并在兼容提示里明说）
+- 安装：README-HONK.md 有一键安装命令与 PVE 宿主机 / LXC 特权准备命令

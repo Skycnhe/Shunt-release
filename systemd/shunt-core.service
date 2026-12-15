@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Shunt 代理核心（Debian / Ubuntu 的 systemd 版，与 Alpine 的 init.d/shunt-core 对应；v9.2.0）
-# 按 /etc/mihomo-panel/core 选择 mihomo、mihomo Smart 或 sing-box；启动前生成配置，起来后挂透明代理规则，停止前先撤规则
+# 按 /etc/mihomo-panel/core 选择 mihomo、mihomo Smart、sing-box 或 honk；启动前生成配置，起来后挂透明代理规则
+# （honk 用 eBPF 自行透明代理，不挂 nftables 规则），停止前先撤规则
 [Unit]
-Description=Shunt proxy core (mihomo / sing-box)
+Description=Shunt proxy core (mihomo / sing-box / honk)
 After=network-online.target nftables.service
 Wants=network-online.target
 
@@ -17,6 +18,14 @@ ExecStopPost=/opt/mihomo-panel/systemd/shunt-core.sh stoppost
 TimeoutStopSec=25
 KillMode=mixed
 LimitNOFILE=1048576
+# honk（eBPF）需要 CAP_BPF / CAP_NET_ADMIN / CAP_SYS_ADMIN 等权限加载 BPF 程序、挂 tc 钩子：
+# 本服务默认以 root 运行（没有 User=），权限天然齐全；下面把能力集显式写明——
+# CapabilityBoundingSet 限定 root 也只能用这些能力（清单含 mihomo / sing-box 与 ExecStartPre 里 modprobe 需要的，
+# 不要删减）；AmbientCapabilities 在改成非 root 用户运行时把 eBPF 需要的能力传给核心进程。
+# LimitMEMLOCK 放开：BPF map 要锁定内存，默认 8MB 上限会让 honk 加载失败
+CapabilityBoundingSet=CAP_BPF CAP_NET_ADMIN CAP_SYS_ADMIN CAP_PERFMON CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_SYS_RESOURCE CAP_IPC_LOCK CAP_SYS_MODULE CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_CHOWN CAP_FOWNER CAP_KILL CAP_SETUID CAP_SETGID CAP_MKNOD CAP_SYS_PTRACE CAP_AUDIT_WRITE
+AmbientCapabilities=CAP_BPF CAP_NET_ADMIN CAP_SYS_ADMIN CAP_PERFMON CAP_NET_RAW CAP_SYS_RESOURCE
+LimitMEMLOCK=infinity
 # 不让 systemd 自动拉起：核心故障由面板的看门狗处理（重启、修不好切直连），与 Alpine 一致
 Restart=no
 

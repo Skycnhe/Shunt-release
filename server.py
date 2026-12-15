@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.44"
+PANEL_VERSION = "9.2.45"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -41,6 +41,7 @@ MODULES = [
     "sb_rules",
     "sb_dns",
     "sb_config",
+    "honk",
     "sb_switch",
     "panel_update",
     "backup",
@@ -371,7 +372,7 @@ DEFAULT = {"secret": "", "mode": "rule", "tproxy": True, "subs": [], "rules": []
            "nodes": [], "ipv6": False, "https": False, "allow_public": False, "allow_hosts": [], "watchdog": True, "tg_token": "", "tg_chat": "",
            "proxy_mode": "", "tun": TUN_DEFAULT, "log_limit": 5, "adblock": AB_DEFAULT, "dns": DNS_DEFAULT,
            "devices": {}, "schedule": SCHED_DEFAULT, "groups_cfg": GROUPS_DEFAULT, "custom_groups": [], "sniffer": True,
-           "gh_proxy": "", "gh_token": "", "core": "mihomo", "schema": 0, "sysopt": [], "sysopt_orig": {}, "sysopt_mods": []}
+           "gh_proxy": "", "gh_token": "", "core": "mihomo", "honk": {}, "schema": 0, "sysopt": [], "sysopt_orig": {}, "sysopt_mods": []}
 TESTS = [
     {"name": "Google", "url": "https://www.google.com/generate_204"},
     {"name": "YouTube", "url": "https://www.youtube.com/generate_204"},
@@ -390,7 +391,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.44"
+PANEL_VERSION = "9.2.45"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -2128,7 +2129,7 @@ def provider_nodes(fresh=False):
     if not fresh and PROV["data"] is not None and now - PROV["t"] < 60:
         return PROV["data"]
     data = None
-    if active_core() == "singbox":  # sing-box 的订阅由面板下载解析，节点名直接取缓存
+    if active_core() in ("singbox", "honk"):  # sing-box / honk 的订阅由面板下载解析，节点名直接取缓存
         data = sb_provider_nodes(load())
         prov_set(now, data)
         return data
@@ -2328,7 +2329,7 @@ def sub_orig_nodes(d):
     """{订阅名: 节点原名集合}，只含当前确实可用的节点（已删除的不算）；某订阅还不知道节点（没下载过 / 核心没加载）时不在结果里。
     sing-box：面板缓存里的原名；mihomo：核心 / 文件缓存里的 provider 节点名（provider 不改名，就是原名）"""
     out = {}
-    if active_core(d) == "singbox":
+    if active_core(d) in ("singbox", "honk"):
         for s in d["subs"]:
             c = sb_sub_cache(s["name"])
             if c.get("updated") or c.get("nodes"):
@@ -3859,6 +3860,7 @@ from .groups import PROV, lb_snap_get, lb_snap_refresh, lb_snap_set, provider_no
 from .mihomo import build_config, check_config, migrate_ruleset_cache, write_config
 from .sb_common import SB_CONF, active_core
 from .sb_config import build_singbox, check_sb_config, sb_fetch_missing, sb_hot_reload, sb_log_error, sb_rule_need, sb_running_current, sb_sync_assets, write_sb_config
+from .honk import HONK_CONF, build_honk, check_honk_config, honk_deadman, honk_snapshot, write_honk_config
 from .sysopt import svc_restart
 from .notify import WD, core_alive
 
@@ -3892,6 +3894,11 @@ def reload_core(prev=None, force=False):
     mihomo 热重载被拒、sing-box 重载后起不来。坏数据不会留在 data.json 里让 /api/state 一直 500"""
     try:  # sing-box：新引用的 GEO / 规则集文件先下载（锁外；已有文件时零开销）
         d = load()
+        if active_core(d) == "honk":
+            from .honk import honk_geo_sync
+            bad = honk_geo_sync(d.get("gh_proxy") or "")
+            if bad:
+                log_err("下载 honk GEO 数据", "；".join(bad)[:300])
         if active_core(d) == "singbox":
             bad = sb_fetch_missing(d)
             if bad:
@@ -4036,11 +4043,12 @@ def _rollback(prev, sb=None, applied=None):
     with LOCK:
         _revert_data(prev, applied)
         d = load()
+        kind = active_core(d)
         if sb is None:
-            sb = active_core(d) == "singbox"
-        final = SB_CONF if sb else os.path.join(CONF_DIR, "config.yaml")
+            sb = kind == "singbox"
+        final = SB_CONF if sb else (HONK_CONF if kind == "honk" else os.path.join(CONF_DIR, "config.yaml"))
         try:
-            (write_sb_config if sb else write_config)(d, final)
+            (write_sb_config if sb else (write_honk_config if kind == "honk" else write_config))(d, final)
         except Exception as e:  # 旧数据本身也生成不了：保留磁盘上原来的配置文件
             log_err("回滚后重写配置", e)
     return sb, final
@@ -4059,6 +4067,8 @@ def _gen_config(d, sb, tmp):
         migrate_ruleset_cache(d)
     except Exception as e:
         log_err("规则集缓存改名", e)
+    if sb == "honk":
+        return write_honk_config(d, tmp)
     if sb:
         try:  # 广告 / 白名单列表改动后，先把对应的 sing-box 规则集文件转换好，否则这些规则会被跳过
             need = {k: v for k, v in sb_rule_need(d).items() if v.get("kind") == "adblock"}
@@ -4079,7 +4089,7 @@ def clean_stale_tmp(now=None):
     只删 2 分钟前的，防别的进程（--gen 自检）正在写"""
     now = now or time.time()
     n = 0
-    for final in (SB_CONF, os.path.join(CONF_DIR, "config.yaml")):
+    for final in (SB_CONF, HONK_CONF, os.path.join(CONF_DIR, "config.yaml")):
         dr, base = os.path.split(final)
         try:
             names = os.listdir(dr)
@@ -4119,11 +4129,12 @@ def _reload_core(prev, force=False):
                 if getattr(_RELOAD_ST, "stack", None):
                     _RELOAD_ST.stack[-1]["applied"] = applied
                 ver = config_version()
-                sb = active_core(d) == "singbox"
-                final = SB_CONF if sb else os.path.join(CONF_DIR, "config.yaml")
+                kind = active_core(d)
+                sb = kind == "singbox"
+                final = SB_CONF if sb else (HONK_CONF if kind == "honk" else os.path.join(CONF_DIR, "config.yaml"))
                 tmp = f"{final}.new{next(_TMP_SEQ)}"  # 唯一临时文件：并发重载各用各的，不互相覆盖
-                _gen_config(d, sb, tmp)
-                check = check_sb_config if sb else check_config
+                _gen_config(d, "honk" if kind == "honk" else sb, tmp)
+                check = check_honk_config if kind == "honk" else (check_sb_config if sb else check_config)
                 if last:
                     ok, err = check(tmp)
             if not last:
@@ -4138,6 +4149,8 @@ def _reload_core(prev, force=False):
                     os.remove(tmp)  # 校验期间 data.json 被改过：这份配置已过时，丢掉重来
                     tmp = None
                     continue
+                if kind == "honk" and not force and _same_file(tmp, final):
+                    os.remove(tmp); tmp = None; unchanged = True; break
                 if sb and not force and sb_running_current() and (
                         _same_file(tmp, final) or (old_snap is not None and _same_except_lb(tmp, final))):
                     os.remove(tmp)  # 不替换：保留原文件的修改时间，sb_running_current 下次还能判断
@@ -4145,6 +4158,11 @@ def _reload_core(prev, force=False):
                     unchanged = True
                     lb_snap_set(old_snap)  # 只差负载均衡成员（测速变了）：不为它断开全部连接，快照退回磁盘上配置所用的那份
                     break
+                if kind == "honk" and os.path.isfile(final) and not _same_file(tmp, final):
+                    try:
+                        honk_snapshot("重载前")  # 必须在替换前：快照存旧 config.dae，deadman 才能恢复到上一份可用配置
+                    except Exception as e:
+                        log_err("honk 配置快照", e)
                 os.replace(tmp, final)
                 tmp = None
                 break
@@ -4155,10 +4173,25 @@ def _reload_core(prev, force=False):
             except OSError:
                 pass
     if unchanged:
-        return True, "配置无变化，规则集文件已由 sing-box 自动重新加载（连接不中断）"
+        return True, "配置无变化，未重载核心（连接不中断）"
     if WD["manual_stop"]:  # 用户手动停止了核心：只写配置，不替用户把核心拉起来（与 refresh_regions 一致）
         return True, "配置已保存；核心已手动停止，下次启动时生效"
     retest_soon()
+    if kind == "honk":
+        wd_hold(45, "honk 重载配置")
+        svc_restart(timeout=90)
+        for _ in range(30):
+            time.sleep(1)
+            if core_alive():
+                break
+        else:
+            if prev is not None:
+                _rollback(prev, applied=applied)
+                svc_restart(timeout=90)
+                return False, "honk 启动失败，已撤销本次修改（完整日志见核心日志）"
+            return False, "honk 30 秒内未响应（完整日志见核心日志）"
+        honk_deadman()
+        return True, "honk 配置已重载（60 秒断网自动回滚保护中）"
     if sb:
         ok, msg = sb_hot_reload()
         if not ok and prev is not None:  # 配置能通过 sing-box check 但运行时启动失败（如内核缺少模块）：撤销并恢复
@@ -4217,6 +4250,16 @@ def refresh_regions():
     if not core_alive():  # 核心没在运行（可能是手动停止）时不重载，免得把它拉起来
         return False, "核心未运行"
     provider_nodes(fresh=True)
+    if active_core() == "honk":
+        try:
+            cur = open(HONK_CONF, encoding="utf-8").read()
+        except OSError:
+            cur = None
+        new = build_honk(load())[0]
+        if cur == new:
+            return True, "节点与地区分组无变化"
+        ok, msg = reload_core()
+        return ok, "已按最新订阅节点更新配置" if ok else msg
     if active_core() == "singbox":
         cur = read_json(SB_CONF, None)
         new = build_singbox(load())[0]
@@ -4273,14 +4316,19 @@ def _link():
     global retest_soon
     from .latency import retest_soon
 '''
-_SRC['shunt.corehttp'] = '''"""核心控制器 HTTP（叶子模块）：与 mihomo/sing-box 控制器 API 对话。
+_SRC['shunt.corehttp'] = '''"""核心控制器 HTTP（叶子模块）：与 mihomo/sing-box/honk 控制器 API 对话。
 
 从 core.py 拆出：只依赖 base、data，无环；core.py 及其他模块从这里导入。
+honk 的组 tag 是 ASCII（proxy/manual/auto/jp/ai_service/streaming/custom_*），
+面板内部与 UI 统一用中文组名（🚀 节点选择等）：本模块在请求/应答两端翻译，
+其余模块不用感知 honk 的组名差异。honk 模块只在调用时懒导入，避免循环导入。
 """
 import json
 import os
+import re
 import urllib.request
 import urllib.error
+from urllib.parse import quote, unquote
 
 from .base import CTRL, DATA_FILE, mass_begin, mass_end
 from .data import load
@@ -4288,7 +4336,7 @@ from .data import load
 DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # 访问本机控制器绝不走系统代理
 
 
-_SECRET=[None, ""]
+_SECRET = [None, ""]
 
 
 def ctrl_secret():
@@ -4303,7 +4351,97 @@ def ctrl_secret():
     return _SECRET[1]
 
 
+def _honk_maps():
+    """当前核心是 honk 时返回 (tag→面板组名, 面板组名→tag)，否则 (None, None)"""
+    try:
+        d = load()
+        if (d.get("core") or "mihomo") != "honk":
+            return None, None
+        from .honk import honk_group_aliases, honk_group_tags
+        return honk_group_aliases(d), honk_group_tags(d)
+    except Exception:
+        return None, None
+
+
+_HONK_TYPE = {"selector": "Selector", "urltest": "URLTest", "url_test": "URLTest", "load_balance": "LoadBalance", "loadbalance": "LoadBalance", "fallback": "Fallback",
+              "loadbalance": "LoadBalance", "score": "URLTest"}
+
+
+def _honk_req(path, body, tags):
+    """请求翻译：/proxies/<组>、/group/<组>/delay 路径里的面板组名 → honk tag；
+    PUT 选节点的 body.name 若是面板组名也翻译（节点原名不在 tags 里，不受影响）"""
+    m = re.match(r"^/(proxies|group)/([^/?]+)(/delay)?(\\?.*)?$", path)
+    if m:
+        name = unquote(m.group(2))
+        if name in tags:
+            path = "/" + m.group(1) + "/" + quote(tags[name], safe="") + (m.group(3) or "") + (m.group(4) or "")
+    if isinstance(body, dict) and isinstance(body.get("name"), str) and body["name"] in tags:
+        body = dict(body, name=tags[body["name"]])
+    return path, body
+
+
+def _honk_resp(raw, aliases):
+    """应答翻译：/proxies 的组键名/name/now/fixed/all、连接 chains 里的 honk tag → 面板组名；
+    组 type 小写（selector/urltest…）规范成 UI 认的 Selector/URLTest…。
+    只翻译组条目（有 all）与 direct/block 内置，节点原名不动"""
+    try:
+        j = json.loads(raw)
+    except Exception:
+        return raw
+    if not isinstance(j, dict):
+        return raw
+    changed = False
+
+    def tr(v):
+        return aliases.get(v, v) if isinstance(v, str) else v
+
+    px = j.get("proxies")
+    if isinstance(px, dict):
+        out = {}
+        for k, v in px.items():
+            if isinstance(v, dict) and ("all" in v or k in ("direct", "block", "GLOBAL")):
+                nk = tr(k)
+                v = dict(v)
+                if isinstance(v.get("name"), str):
+                    v["name"] = tr(v["name"])
+                if isinstance(v.get("now"), str):
+                    v["now"] = tr(v["now"])
+                if isinstance(v.get("fixed"), str):
+                    v["fixed"] = tr(v["fixed"])
+                if isinstance(v.get("all"), list):
+                    v["all"] = [tr(x) for x in v["all"]]
+                if isinstance(v.get("type"), str) and v["type"] in _HONK_TYPE:
+                    v["type"] = _HONK_TYPE[v["type"]]
+                out[nk] = v
+                changed = changed or nk != k
+            else:
+                out[k] = v
+        j["proxies"] = out
+    # 单个组查询 GET /proxies/<组>：顶层就是组对象
+    if isinstance(j.get("all"), list) and isinstance(j.get("name"), str):
+        j = dict(j)
+        j["name"] = tr(j["name"])
+        if isinstance(j.get("now"), str):
+            j["now"] = tr(j["now"])
+        if isinstance(j.get("fixed"), str):
+            j["fixed"] = tr(j["fixed"])
+        j["all"] = [tr(x) for x in j["all"]]
+        if isinstance(j.get("type"), str) and j["type"] in _HONK_TYPE:
+            j["type"] = _HONK_TYPE[j["type"]]
+        changed = True
+    conns = j.get("connections")
+    if isinstance(conns, list):
+        for c in conns:
+            if isinstance(c, dict) and isinstance(c.get("chains"), list):
+                c["chains"] = [tr(x) for x in c["chains"]]
+                changed = True
+    return json.dumps(j, ensure_ascii=False).encode() if changed else raw
+
+
 def core(method, path, body=None, timeout=10):
+    aliases, tags = _honk_maps()
+    if tags:
+        path, body = _honk_req(path, body, tags)
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(CTRL + path, data=data, method=method,
                                  headers={"Authorization": "Bearer " + ctrl_secret(), "Content-Type": "application/json"})
@@ -4311,7 +4449,8 @@ def core(method, path, body=None, timeout=10):
     tok = mass_begin() if mass else None
     try:
         with DIRECT_OPENER.open(req, timeout=timeout) as r:
-            return r.status, r.read()
+            raw = r.read()
+            return r.status, (_honk_resp(raw, aliases) if aliases else raw)
     except urllib.error.HTTPError as e:
         return e.code, e.read()
     except Exception as e:
@@ -4544,7 +4683,7 @@ SB_SUB_DIR = os.path.join(PANEL_DIR, "sb_subs")
 CORE_FILE = os.path.join(PANEL_DIR, "core")  # init.d/shunt-core 读取它决定启动哪个内核
 CORE_PID = os.environ.get("PANEL_CORE_PID", "/run/shunt-core.pid" if (os.path.isfile("/etc/init.d/shunt-core")
                                                                        or os.path.isfile("/etc/systemd/system/shunt-core.service")) else "/run/mihomo.pid")
-CORES = {"mihomo": "mihomo", "smart": "mihomo Smart", "singbox": "sing-box"}
+CORES = {"mihomo": "mihomo", "smart": "mihomo Smart", "singbox": "sing-box", "honk": "honk"}
 SB_GEO = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo"
 SB_REPO = os.environ.get("SB_REPO", "https://github.com/SagerNet/sing-box/releases")
 SB_API = os.environ.get("SB_API", "https://api.github.com/repos/SagerNet/sing-box/releases")
@@ -4567,7 +4706,13 @@ def active_core(d=None):
 
 
 def core_conf_path(kind=None):
-    return SB_CONF if (kind or active_core()) == "singbox" else os.path.join(CONF_DIR, "config.yaml")
+    k = kind or active_core()
+    if k == "singbox":
+        return SB_CONF
+    if k == "honk":
+        from .honk import HONK_CONF
+        return HONK_CONF
+    return os.path.join(CONF_DIR, "config.yaml")
 
 
 def write_core_file(kind):
@@ -7135,6 +7280,9 @@ def write_active_config(d=None):
     d = d or load()
     if active_core(d) == "singbox":
         return write_sb_config(d)
+    if active_core(d) == "honk":
+        from .honk import write_honk_config
+        return write_honk_config(d)
     return write_config(d)
 
 
@@ -7453,6 +7601,1344 @@ def sb_fake_rule_providers(d):
     return {"providers": out}
 
 '''
+_SRC['shunt.honk'] = '''"""honk-core 后端：把面板数据（手动节点 / 订阅缓存 / 自定义组 / 自定义规则 / 广告拦截）
+生成 honk 的 config.dae，并负责内核下载、GEO 数据、系统体检、配置快照与断网自动回滚。
+
+只做能直接映射到 honk 的功能：没有链式代理、聚合、7890 入站、FakeIP。
+实测（honk-core v0.1.0-beta.7 --mock-ebpf）：
+- 节点 tag 可用中文 / emoji 原名（单引号包裹），group filter: name('原名', ...) 能正确 resolve；
+- 组不能嵌套：filter: name('auto', ...) 只匹配节点，组名 resolve 出 0 个节点，
+  selector 也不能 PUT 选另一个组（400 selection is unsupported）。所以 proxy / manual
+  直接列全部节点，auto / 地区 / 自定义组是独立组，规则直接指向它们。
+"""
+import base64
+import gzip
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import tarfile
+import threading
+import time
+import urllib.request
+from urllib.parse import quote, unquote, urlsplit
+
+from .base import CTRL_PORT, DATA_FILE, G_AI, G_AUTO, G_DIRECT, G_FINAL, G_GG, G_MANUAL, G_NF, G_OTHER, G_SEL, G_TG, G_YT, PANEL_DIR, PORT, REGIONS
+from .data import auto_name, lb_dropped_names, lb_names, lb_old_name, region_label
+from .errlog import log_err
+from .groups import clean_custom_group, gcfg, rx, sb_sub_outbounds
+
+HONK_BIN = os.environ.get("HONK_BIN", "/usr/local/bin/honk-core")
+HONK_DIR = os.environ.get("HONK_DIR", "/etc/honk")
+HONK_CONF = os.environ.get("HONK_CONF", os.path.join(HONK_DIR, "config.dae"))
+HONK_GEO_DIR = os.environ.get("HONK_GEO_DIR", os.path.join(HONK_DIR, "geo"))
+HONK_REPO = "daeuniverse/honk"
+HONK_SCENARIOS = [
+    {"key": "private", "label": "私有地址直连", "desc": "局域网 / 私有网段与 geosite:private 直连（DNS 53 除外）"},
+    {"key": "ads", "label": "广告拦截", "desc": "geosite:category-ads-all 拦截（DNS 与流量）"},
+    {"key": "quic", "label": "阻断 QUIC", "desc": "非国内 UDP 443 拦截，迫使浏览器回落 TCP 走代理"},
+    {"key": "ai", "label": "AI 服务分流", "desc": "OpenAI / Claude / Gemini 等走 ai_service 组（美 / 日 / 新节点）"},
+    {"key": "media", "label": "流媒体分流", "desc": "Netflix / Disney / YouTube / Spotify / Bahamut 走 streaming 组"},
+    {"key": "steam", "label": "Steam 国内直连", "desc": "geosite:steam@cn 与 steamcontent.com 直连"},
+    {"key": "china", "label": "国内直连", "desc": "geoip:cn 与 geosite:cn / apple-cn 等直连"},
+]
+_HONK_REGION_CODES = ["hk", "tw", "jp", "sg", "us", "kr", "gb", "de", "fr", "nl", "ca",
+                      "au", "ru", "in", "tr", "my", "th", "vn", "ph", "ar", "br"]
+_HONK_GROUP_TAGS = {"proxy", "auto", "manual", "ai_service", "streaming", "direct", "block", "GLOBAL"}
+# 实测 beta.7 节点协议只有 socks5/socks4/socks4a/ss/trojan/anytls/vmess/vless/hysteria2/hysteria/hy2/tuic/juicity，
+# http/https 代理节点会让整份配置 fatal，只能跳过
+_HONK_LINK_SCHEMES = {"ss", "vmess", "vless", "trojan", "hysteria2", "hy2", "tuic", "anytls",
+                      "socks", "socks5", "socks5h"}
+
+
+def honk_cfg(d):
+    """d["honk"] 合并默认值；check_interval / deadman 单位秒"""
+    raw = d.get("honk") if isinstance(d, dict) else None
+    raw = raw if isinstance(raw, dict) else {}
+    sc = {"private": True, "ads": False, "quic": True, "ai": True, "media": True, "steam": True, "china": True}
+    if isinstance(raw.get("scenarios"), dict):
+        for k in sc:
+            if k in raw["scenarios"]:
+                sc[k] = bool(raw["scenarios"][k])
+
+    def _int(key, default, lo, hi):
+        try:
+            return max(lo, min(hi, int(raw.get(key))))
+        except (TypeError, ValueError):
+            return default
+
+    out = {"preset": bool(raw.get("preset", True)), "scenarios": sc,
+           "check_interval": _int("check_interval", 300, 30, 3600),
+           "deadman": _int("deadman", 60, 0, 3600)}
+    for k in ("lan_interface", "wan_interface"):  # 可选：手填接口名（逗号分隔），不填 honk 自动识别
+        v = str(raw.get(k) or "").strip()
+        if v and re.fullmatch(r"[A-Za-z0-9_.\\-,]+", v):
+            out[k] = v
+    return out
+
+
+def _honk_q(s):
+    """单引号包裹的配置值：去掉引号 / 换行 / 尾部反斜杠（会转义掉收尾引号）"""
+    return "'" + str(s).replace("'", "%27").replace("\\n", "").replace("\\r", "").rstrip("\\\\") + "'"
+
+
+def _honk_node_tag(name, idx, used, warn):
+    """节点 tag 直接用原名（中文 / emoji 可用）；含单引号 / 换行或与组 tag 冲突时才改名"""
+    tag = str(name or "").strip()
+    clean = tag.replace("'", "’").replace("\\n", " ").replace("\\r", " ").rstrip("\\\\").strip()
+    if not clean:
+        clean = f"n_{idx}"
+    if clean != tag:
+        warn.append(f"节点名含单引号 / 换行，honk 里改名为「{clean}」（原名「{tag}」）")
+    tag = clean
+    if tag in _HONK_GROUP_TAGS or tag in _HONK_REGION_CODES:
+        warn.append(f"节点名「{tag}」与 honk 策略组同名，改名为「{tag} (node)」")
+        tag = tag + " (node)"
+    base, k = tag, 2
+    while tag in used:
+        tag, k = f"{base} ({k})", k + 1
+    if tag != base:
+        warn.append(f"节点重名「{base}」，honk 里改名为「{tag}」")
+    used.add(tag)
+    return tag
+
+
+def _honk_group_tag(name, idx, used):
+    """组 tag 必须 ASCII（中文组名在 routing / dns 引用时 honk 报错）：提取 ASCII 部分，没有就 custom_<序号>"""
+    tag = re.sub(r"[^A-Za-z0-9_]+", "_", str(name or "")).strip("_")
+    if not tag:
+        tag = f"custom_{idx}"
+    elif tag[0].isdigit():
+        tag = "g_" + tag
+    base, k = tag, 2
+    while tag.lower() in {u.lower() for u in used}:
+        tag, k = f"{base}_{k}", k + 1
+    used.add(tag)
+    return tag
+
+
+def _honk_hostport(server, port):
+    server = str(server or "").strip()
+    if ":" in server and not server.startswith("["):
+        server = f"[{server}]"
+    return f"{server}:{int(port)}"
+
+
+def _honk_tls_params(p, sni_key="servername"):
+    """proxy 字典的 TLS 字段 → URI 查询参数 dict"""
+    q = {}
+    sni = p.get(sni_key) or p.get("sni") or p.get("servername")
+    if sni:
+        q["sni"] = str(sni)
+    if p.get("skip-cert-verify"):
+        q["allowInsecure"] = "1"
+    alpn = p.get("alpn")
+    if alpn:
+        q["alpn"] = ",".join(str(a) for a in alpn) if isinstance(alpn, list) else str(alpn)
+    fp = p.get("client-fingerprint")
+    if fp and fp != "none":
+        q["fp"] = "chrome" if fp == "random" else str(fp)
+    return q
+
+
+def _honk_transport_params(p):
+    """proxy 字典的传输层 → (type, 查询参数)"""
+    net = str(p.get("network") or "tcp").lower()
+    q = {}
+    if net == "ws":
+        o = p.get("ws-opts") or {}
+        q["path"] = str(o.get("path") or "/")
+        host = (o.get("headers") or {}).get("Host")
+        if host:
+            q["host"] = str(host[0] if isinstance(host, list) else host)
+        return ("httpupgrade" if o.get("v2ray-http-upgrade") else "ws"), q
+    if net == "grpc":
+        q["serviceName"] = str((p.get("grpc-opts") or {}).get("grpc-service-name") or "")
+        return "grpc", q
+    if net in ("h2", "http"):
+        o = p.get("h2-opts") or p.get("http-opts") or {}
+        path = o.get("path") or "/"
+        q["path"] = str(path[0] if isinstance(path, list) else path)
+        host = o.get("host") or (o.get("headers") or {}).get("Host")
+        if host:
+            q["host"] = str(host[0] if isinstance(host, list) else host)
+        return net, q
+    return "tcp", q
+
+
+def _honk_qs(q):
+    items = [(k, v) for k, v in q.items() if v not in (None, "")]
+    return ("?" + "&".join(f"{k}={quote(str(v), safe='')}" for k, v in items)) if items else ""
+
+
+def _honk_uri_from_proxy(p, name):
+    """订阅节点 proxy 字典（mihomo 字段，见 links.py / sb_nodes.py）→ 分享 URI；不支持抛 ValueError"""
+    if p.get("dialer-proxy") and p["dialer-proxy"] != "DIRECT":
+        raise ValueError("链式代理（dialer-proxy）honk 不支持")
+    t = str(p.get("type") or "").lower()
+    server, port = p.get("server"), p.get("port")
+    if not server or not port:
+        raise ValueError("缺少服务器或端口")
+    hp = _honk_hostport(server, port)
+    frag = "#" + quote(str(name), safe="")
+    if t == "ss":
+        userinfo = base64.urlsafe_b64encode(
+            f"{p.get('cipher') or ''}:{p.get('password') or ''}".encode()).decode().rstrip("=")
+        q = {}
+        pl, po = p.get("plugin"), p.get("plugin-opts") or {}
+        if pl == "obfs":
+            q["plugin"] = f"obfs-local;obfs={po.get('mode', 'http')};obfs-host={po.get('host', 'bing.com')}"
+        elif pl == "v2ray-plugin":
+            parts = [f"mode={po.get('mode', 'websocket')}"]
+            if po.get("host"):
+                parts.append(f"host={po['host']}")
+            if po.get("path"):
+                parts.append(f"path={po['path']}")
+            if po.get("tls"):
+                parts.append("tls")
+            q["plugin"] = "v2ray-plugin;" + ";".join(parts)
+        elif pl:
+            raise ValueError(f"ss 插件 {pl} 不支持")
+        return f"ss://{userinfo}@{hp}{_honk_qs(q)}{frag}"
+    if t == "vmess":
+        net, tq = _honk_transport_params(p)
+        j = {"v": "2", "ps": str(name), "add": str(server), "port": str(int(port)),
+             "id": str(p.get("uuid") or ""), "aid": str(int(p.get("alterId") or 0)),
+             "scy": str(p.get("cipher") or "auto"), "net": "h2" if net == "http" else net,
+             "type": "http" if net == "http" and not p.get("tls") else "none",
+             "host": tq.get("host", ""), "path": tq.get("path") or tq.get("serviceName", ""),
+             "tls": "tls" if p.get("tls") else "", "sni": str(p.get("servername") or p.get("sni") or "")}
+        if p.get("alpn"):
+            j["alpn"] = ",".join(str(a) for a in p["alpn"]) if isinstance(p["alpn"], list) else str(p["alpn"])
+        if p.get("client-fingerprint"):
+            j["fp"] = str(p["client-fingerprint"])
+        return "vmess://" + base64.b64encode(json.dumps(j, ensure_ascii=False).encode()).decode()
+    if t in ("vless", "trojan"):
+        q = _honk_tls_params(p, "sni" if t == "trojan" else "servername")
+        ro = p.get("reality-opts") or {}
+        if ro:
+            q.update(security="reality", pbk=str(ro.get("public-key") or ""), sid=str(ro.get("short-id") or ""))
+            q.setdefault("fp", "chrome")
+        elif p.get("tls") or t == "trojan":
+            q["security"] = "tls"
+        net, tq = _honk_transport_params(p)
+        q.update(tq)
+        q["type"] = net
+        if t == "vless":
+            q["encryption"] = str(p.get("encryption") or "none")
+            if p.get("flow"):
+                q["flow"] = str(p["flow"])
+            user = quote(str(p.get("uuid") or ""), safe="")
+        else:
+            user = quote(str(p.get("password") or ""), safe="")
+        return f"{t}://{user}@{hp}{_honk_qs(q)}{frag}"
+    if t == "hysteria2":
+        q = _honk_tls_params(p, "sni")
+        if "allowInsecure" in q:
+            q["insecure"] = q.pop("allowInsecure")
+        q.pop("fp", None)
+        if p.get("obfs") and p["obfs"] != "none":
+            q["obfs"] = str(p["obfs"])
+            q["obfs-password"] = str(p.get("obfs-password") or "")
+        if p.get("ports"):
+            q["mport"] = str(p["ports"]).replace(":", "-")
+        hop = p.get("hop-interval") or p.get("hop_interval")
+        if hop:
+            q["hop_interval"] = str(hop)
+        return f"hysteria2://{quote(str(p.get('password') or ''), safe='')}@{hp}{_honk_qs(q)}{frag}"
+    if t == "tuic":
+        q = _honk_tls_params(p, "sni")
+        q.pop("fp", None)
+        q.setdefault("alpn", "h3")
+        q["congestion_control"] = str(p.get("congestion-controller") or "bbr")
+        q["udp_relay_mode"] = str(p.get("udp-relay-mode") or "native")
+        if p.get("disable-sni"):
+            q["disable_sni"] = "1"
+        user = quote(str(p.get("uuid") or ""), safe="")
+        pw = quote(str(p.get("password") or ""), safe="")
+        return f"tuic://{user}:{pw}@{hp}{_honk_qs(q)}{frag}"
+    if t == "anytls":
+        q = _honk_tls_params(p, "sni")
+        return f"anytls://{quote(str(p.get('password') or ''), safe='')}@{hp}{_honk_qs(q)}{frag}"
+    if t == "http":
+        raise ValueError("http 代理协议 honk 不支持")
+    if t == "socks5":
+        user = ""
+        if p.get("username"):
+            user = quote(str(p["username"]), safe="") + ":" + quote(str(p.get("password") or ""), safe="") + "@"
+        return f"socks5://{user}{hp}{frag}"
+    if t in ("ssr", "snell"):
+        raise ValueError(f"{t} 协议 honk 不支持")
+    raise ValueError(f"{t or '未知'} 协议 honk 不支持")
+
+
+def _honk_sb_to_proxy(o):
+    """sing-box 格式订阅的原始 outbound（_sb）→ mihomo 字段字典，再走 _honk_uri_from_proxy"""
+    if o.get("detour"):
+        raise ValueError("链式代理（detour）honk 不支持")
+    t = str(o.get("type") or "").lower()
+    t = {"shadowsocks": "ss", "socks": "socks5"}.get(t, t)
+    p = {"type": t, "server": o.get("server"), "port": o.get("server_port")}
+    for k in ("uuid", "password", "username", "flow", "alter_id", "security", "method",
+              "congestion_control", "udp_relay_mode", "obfs"):
+        if o.get(k) is not None:
+            p[k] = o[k]
+    if t == "ss":
+        p["cipher"] = o.get("method")
+        if o.get("plugin"):
+            opts = dict((x.split("=", 1) + [""])[:2] for x in str(o.get("plugin_opts") or "").split(";") if x)
+            if o["plugin"] in ("obfs-local", "simple-obfs", "obfs"):
+                p["plugin"] = "obfs"
+                p["plugin-opts"] = {"mode": opts.get("obfs", "http"), "host": opts.get("obfs-host", "bing.com")}
+            elif o["plugin"] == "v2ray-plugin":
+                p["plugin"] = "v2ray-plugin"
+                p["plugin-opts"] = {"mode": opts.get("mode", "websocket"), "host": opts.get("host", ""),
+                                    "path": opts.get("path", "/"), "tls": "tls" in opts}
+            else:
+                raise ValueError(f"ss 插件 {o['plugin']} 不支持")
+    if t == "vmess":
+        p["cipher"], p["alterId"] = o.get("security") or "auto", o.get("alter_id") or 0
+    if t == "tuic":
+        p["congestion-controller"] = o.get("congestion_control") or "bbr"
+        p["udp-relay-mode"] = o.get("udp_relay_mode") or "native"
+    if t == "hysteria2":
+        if isinstance(o.get("obfs"), dict):
+            p["obfs"] = o["obfs"].get("type")
+            p["obfs-password"] = o["obfs"].get("password")
+        ports = o.get("server_ports")
+        if ports:
+            p["ports"] = ",".join(str(x).replace(":", "-") for x in (ports if isinstance(ports, list) else [ports]))
+    tls = o.get("tls") or {}
+    if tls.get("enabled"):
+        p["tls"] = True
+        if tls.get("server_name"):
+            p["servername"] = p["sni"] = tls["server_name"]
+        if tls.get("insecure"):
+            p["skip-cert-verify"] = True
+        if tls.get("alpn"):
+            p["alpn"] = tls["alpn"]
+        if tls.get("disable_sni"):
+            p["disable-sni"] = True
+        utls = tls.get("utls") or {}
+        if utls.get("fingerprint"):
+            p["client-fingerprint"] = utls["fingerprint"]
+        reality = tls.get("reality") or {}
+        if reality.get("enabled"):
+            p["reality-opts"] = {"public-key": reality.get("public_key") or "", "short-id": reality.get("short_id") or ""}
+    tr = o.get("transport") or {}
+    tt = str(tr.get("type") or "").lower()
+    if tt in ("ws", "httpupgrade"):
+        p["network"] = "ws"
+        p["ws-opts"] = {"path": tr.get("path") or "/",
+                        "headers": {"Host": tr["host"]} if tr.get("host") else {},
+                        "v2ray-http-upgrade": tt == "httpupgrade"}
+    elif tt == "grpc":
+        p["network"] = "grpc"
+        p["grpc-opts"] = {"grpc-service-name": tr.get("service_name") or ""}
+    elif tt == "http":
+        p["network"] = "h2"
+        p["h2-opts"] = {"path": tr.get("path") or "/", "host": tr.get("host") or []}
+    elif tt:
+        raise ValueError(f"传输方式 {tt} 不支持")
+    return p
+
+
+def _honk_collect_nodes(d, warn):
+    """手动节点（原 link）+ 订阅节点（sb_sub_outbounds 字典转 URI）。
+    返回 [{name 显示名, tag, uri, sub 订阅名或 None, orig 订阅原名}]"""
+    nodes, used, skipped = [], set(), []
+    for n in d.get("nodes") or []:
+        if not isinstance(n, dict):
+            continue
+        proxy = n.get("proxy") or {}
+        name = str(proxy.get("name") or "").strip()
+        link = str(n.get("link") or "").strip()
+        scheme = link.split("://", 1)[0].lower() if "://" in link else ""
+        if scheme in ("ssr", "snell"):
+            skipped.append(f"{name or scheme}（{scheme} 协议 honk 不支持）")
+            continue
+        if link and scheme in _HONK_LINK_SCHEMES:
+            uri = link.replace("\\n", "").replace("\\r", "")
+        elif proxy:
+            try:
+                uri = _honk_uri_from_proxy(proxy, name)
+            except ValueError as e:
+                skipped.append(f"{name or '手动节点'}（{e}）")
+                continue
+        else:
+            skipped.append(f"{name or '手动节点'}（没有可用链接）")
+            continue
+        if not name:
+            name = unquote(urlsplit(link).fragment) if link else ""
+        tag = _honk_node_tag(name, len(nodes) + 1, used, warn)
+        nodes.append({"name": name or tag, "tag": tag, "uri": uri, "sub": None, "orig": name or tag})
+    try:
+        sub_out = sb_sub_outbounds(d)
+    except Exception as e:
+        sub_out = {}
+        warn.append(f"读取订阅节点缓存失败，honk 配置里没有订阅节点：{e}")
+    for sub_name, lst in sub_out.items():
+        for disp_name, p in lst:
+            try:
+                proxy = _honk_sb_to_proxy(p["_sb"]) if isinstance(p, dict) and p.get("_sb") else p
+                uri = _honk_uri_from_proxy(proxy, disp_name)
+            except ValueError as e:
+                skipped.append(f"{disp_name}（{e}）")
+                continue
+            tag = _honk_node_tag(disp_name, len(nodes) + 1, used, warn)
+            nodes.append({"name": disp_name, "tag": tag, "uri": uri, "sub": sub_name,
+                          "orig": str(p.get("name") or disp_name)})
+    if skipped:
+        warn.append(f"honk 跳过 {len(skipped)} 个节点：" + "、".join(skipped[:8]) + ("…" if len(skipped) > 8 else ""))
+    return nodes
+
+
+def _honk_dns_upstream(d, key, default):
+    """dns.direct / dns.proxy 第一个可用上游：direct 取第一个 https DoH，proxy 取第一个（去掉 #策略组后缀）"""
+    lst = ((d.get("dns") or {}).get(key) or []) if isinstance(d.get("dns"), dict) else []
+    cands = [str(x).split("#", 1)[0].strip() for x in lst if str(x).strip()]
+    if key == "direct":
+        cands = [x for x in cands if x.startswith("https://")]
+    for x in cands:
+        if "://" in x:
+            return x
+        return f"udp://{x}:53" if ":" not in x.rsplit("]", 1)[-1] else f"udp://{x}"
+    return default
+
+
+def _honk_domain_arg(x):
+    """自定义黑白名单域名清洗：去 +. / *. 前缀与 scheme / 路径，只留合法域名"""
+    s = str(x or "").strip().lower()
+    s = re.sub(r"^https?://", "", s).split("/")[0].split(":")[0]
+    for pfx in ("+.", "*.", "."):
+        if s.startswith(pfx):
+            s = s[len(pfx):]
+    if not s or not re.fullmatch(r"[a-z0-9_\\-]+(\\.[a-z0-9_\\-]+)+", s):
+        return ""
+    return s
+
+
+def _honk_custom_tags(d, warn=None):
+    """自定义组 tag 分配（build_honk 与 honk_group_aliases 共用，保证映射与实际生成一致）：
+    按 d["custom_groups"] 顺序、同一 _honk_group_tag 逻辑；无效组跳过且不占 tag"""
+    customs, used = [], set(_HONK_GROUP_TAGS) | set(_HONK_REGION_CODES) | {"other"}
+    for i, cg in enumerate(d.get("custom_groups") or [], 1):
+        if not isinstance(cg, dict):
+            continue
+        try:
+            cg = clean_custom_group(cg)
+        except ValueError as e:
+            if warn is not None:
+                warn.append(f"自定义组「{cg.get('name') or i}」无效，honk 里跳过：{e}")
+            continue
+        customs.append({"cg": cg, "tag": _honk_group_tag(cg["name"], i, used)})
+    return customs
+
+
+def honk_group_aliases(d):
+    """honk Clash API 组 tag → 面板组名：{proxy: 🚀 节点选择, jp: 🇯🇵 日本竞技, custom_1: 自定义组原名, ...}
+    主线在 /api/px 与 /api/core 代理层用它把 honk 返回的 ASCII tag 翻译回面板中文组名。
+    含全部可能生成的组（无节点 / 预设关时部分组实际不生成，翻译层只对 API 里出现的 tag 用即可）"""
+    out = {"proxy": G_SEL, "manual": G_MANUAL, "auto": G_AUTO, "ai_service": G_AI,
+           "streaming": G_YT, "direct": "DIRECT", "block": "REJECT", "GLOBAL": "GLOBAL"}
+    for code, (rname, _) in zip(_HONK_REGION_CODES, REGIONS):
+        out[code] = auto_name(rname)
+    out["other"] = auto_name(G_OTHER)
+    for entry in _honk_custom_tags(d):
+        out[entry["tag"]] = entry["cg"]["name"]
+    return out
+
+
+def honk_group_tags(d):
+    """面板组名 → honk 组 tag（honk_group_aliases 的反向，另含同义组名：
+    🎬 Netflix / 📹 YouTube 都 → streaming，🔍 Google / 📲 Telegram / 🐟 漏网之鱼 → proxy，
+    地区竞技 / 哈希 / 轮询 / 负载均衡等变体 → 地区 tag，DIRECT → direct，REJECT → block）"""
+    out = {v: k for k, v in honk_group_aliases(d).items()}
+    out.update({G_NF: "streaming", G_GG: "proxy", G_TG: "proxy", G_FINAL: "proxy", G_DIRECT: "direct",
+                "DIRECT": "direct", "REJECT": "block", "REJECT-DROP": "block"})
+    for code, (rname, _) in zip(_HONK_REGION_CODES, REGIONS):
+        label = region_label(rname)[1]
+        for nm in (rname, auto_name(rname, "自动优选"), rname + "自动", lb_old_name(rname), label,
+                   *lb_names(rname), *lb_dropped_names(rname)):
+            out.setdefault(nm, code)
+    for nm in (G_OTHER, auto_name(G_OTHER, "自动优选"), lb_old_name(G_OTHER), "其他", *lb_names(G_OTHER)):
+        out.setdefault(nm, "other")
+    return out
+
+
+def build_honk(d):
+    """面板数据 → (config.dae 文本, warnings)"""
+    warn = []
+    hc = honk_cfg(d)
+    gc = gcfg(d)
+    sc = hc["scenarios"]
+    preset = hc["preset"]
+    nodes = _honk_collect_nodes(d, warn)
+    all_tags = [n["tag"] for n in nodes]
+    name_to_tag = {}
+    for n in nodes:
+        name_to_tag.setdefault(n["name"], n["tag"])
+        name_to_tag.setdefault(n["tag"], n["tag"])
+    # 地区归属：按 REGIONS 顺序第一个命中的正则
+    region_tags = {code: [] for code in _HONK_REGION_CODES}
+    other_tags = []
+    region_rx = [(code, rx(flt)) for code, (_, flt) in zip(_HONK_REGION_CODES, REGIONS)]
+    for n in nodes:
+        for code, r in region_rx:
+            if r and r.search(n["name"]):
+                region_tags[code].append(n["tag"])
+                break
+        else:
+            other_tags.append(n["tag"])
+    tol = int(gc.get("tolerance") or 0)
+    auto_tol = tol if tol > 0 else 50  # 全局容差 0 在 mihomo / sing-box 也按 50 处理（见 groups.group_opts）
+    ai_tags = [t for c in ("us", "jp", "sg") for t in region_tags[c]] or list(all_tags)
+    media_tags = [t for c in ("hk", "tw", "jp", "sg", "us") for t in region_tags[c]] or list(all_tags)
+    emit_regions = []
+    if nodes and d.get("region_groups", True):
+        codes = _HONK_REGION_CODES if gc.get("extra", True) else _HONK_REGION_CODES[:5]
+        emit_regions = [c for c in codes if region_tags[c]]
+        if gc.get("other", True) and other_tags:
+            emit_regions.append("other")
+    has_ai = bool(nodes and preset and sc["ai"])
+    has_media = bool(nodes and preset and sc["media"])
+
+    # 内置组名 → 节点 tag 列表（自定义组成员展开用；honk 组不能嵌套，只能展开到节点）
+    builtin_tags = {
+        G_SEL: all_tags, G_MANUAL: all_tags, G_AUTO: all_tags, G_GG: all_tags, G_TG: all_tags, G_FINAL: all_tags,
+        G_YT: media_tags, G_NF: media_tags, G_AI: ai_tags, "GLOBAL": all_tags,
+    }
+    region_name_tags = {}
+    for code, (rname, _) in zip(_HONK_REGION_CODES, REGIONS):
+        label = region_label(rname)[1]
+        for nm in (rname, auto_name(rname), auto_name(rname, "自动优选"), rname + "自动",
+                   lb_old_name(rname), label, *lb_names(rname), *lb_dropped_names(rname)):
+            region_name_tags.setdefault(nm, region_tags[code])
+    for nm in (G_OTHER, auto_name(G_OTHER), lb_old_name(G_OTHER), "其他", *lb_names(G_OTHER)):
+        region_name_tags.setdefault(nm, other_tags)
+
+    # 自定义组：先分配 tag，再递归展开成员（节点 / 内置组 / 地区组 / 其他自定义组都展开成节点）
+    customs = _honk_custom_tags(d, warn)
+    sub_nodes_by_key = {}
+    for n in nodes:
+        if n["sub"] is not None:
+            sub_nodes_by_key.setdefault((n["sub"], n["orig"]), []).append(n["tag"])
+    unknown_members = set()
+    resolved = {}
+
+    def _resolve_custom(name, stack):
+        if name in resolved:
+            return resolved[name]
+        entry = next((c for c in customs if c["cg"]["name"] == name), None)
+        if entry is None or name in stack:
+            return [], None
+        cg = entry["cg"]
+        tags, marker = [], None
+
+        def _add(ts):
+            for t in ts:
+                if t not in tags:
+                    tags.append(t)
+
+        for m in cg["proxies"]:
+            if m in ("DIRECT", "COMPATIBLE"):
+                marker = marker or "direct"
+            elif m in ("REJECT", "REJECT-DROP"):
+                marker = marker or "block"
+            elif m == G_DIRECT:
+                marker = marker or "direct"
+            elif m in name_to_tag:
+                _add([name_to_tag[m]])
+            elif m in builtin_tags:
+                _add(builtin_tags[m])
+            elif m in region_name_tags:
+                _add(region_name_tags[m])
+            elif any(c["cg"]["name"] == m for c in customs):
+                sub_tags, sub_marker = _resolve_custom(m, stack + (name,))
+                _add(sub_tags)
+                marker = marker or sub_marker
+            else:
+                unknown_members.add(m)
+        if cg["subs"]:
+            pool = [n for n in nodes if n["sub"] is not None]
+            if cg["filter"]:
+                r = rx(cg["filter"])
+                pool = [n for n in pool if r and r.search(n["orig"])]
+            _add([n["tag"] for n in pool])
+        for pick in cg["sub_nodes"]:
+            _add(sub_nodes_by_key.get((pick["sub"], pick["name"]), []))
+        resolved[name] = (tags, marker)
+        return tags, marker
+
+    emitted_customs = []
+    for entry in customs:
+        tags, marker = _resolve_custom(entry["cg"]["name"], ())
+        entry["tags"], entry["marker"] = tags, marker
+        if tags or marker:
+            emitted_customs.append(entry)
+            if marker and tags:
+                warn.append(f"自定义组「{entry['cg']['name']}」含 {'DIRECT' if marker == 'direct' else 'REJECT'} 成员："
+                            f"honk 组里不能放 direct/block，已改为 final: {marker}（节点全不可用时才走它）")
+        else:
+            warn.append(f"自定义组「{entry['cg']['name']}」在 honk 里没有可用成员，已跳过，引用它的规则回退 proxy")
+    if unknown_members:
+        warn.append("自定义组里有 honk 认不出的成员，已忽略：" + "、".join(sorted(unknown_members)[:8]))
+    custom_tag_by_name = {c["cg"]["name"]: c["tag"] for c in emitted_customs}
+    if nodes:
+        warn.append("honk 不支持组嵌套：proxy 直接列全部节点需手动选节点，自动测速请用 auto / 地区组"
+                    "（规则可直接指向它们，自定义组与流媒体 / AI 规则已自动指向对应组）")
+    else:
+        warn.append("没有可用节点：honk 只生成直连配置，全部流量直连")
+
+    def _policy_target(policy):
+        """规则策略名 → honk 出站（组 tag / direct / block）；认不出返回 None"""
+        p = str(policy or "").strip()
+        if p in ("DIRECT", "COMPATIBLE") or p == G_DIRECT:
+            return "direct"
+        if p in ("REJECT", "REJECT-DROP"):
+            return "block"
+        if p in (G_SEL, G_GG, G_TG, G_FINAL, "GLOBAL"):
+            return "proxy"
+        if p == G_MANUAL:
+            return "manual" if nodes else "proxy"
+        if p == G_AUTO:
+            return "auto" if nodes else "proxy"
+        if p in (G_YT, G_NF):
+            return "streaming" if has_media else "proxy"
+        if p == G_AI:
+            return "ai_service" if has_ai else "proxy"
+        if p in custom_tag_by_name:
+            return custom_tag_by_name[p]
+        for code, (rname, _) in zip(_HONK_REGION_CODES, REGIONS):
+            label = region_label(rname)[1]
+            if p in (rname, auto_name(rname), auto_name(rname, "自动优选"), rname + "自动",
+                     lb_old_name(rname), label, *lb_names(rname), *lb_dropped_names(rname)):
+                return code if code in emit_regions else "proxy"
+        if p in (G_OTHER, auto_name(G_OTHER), lb_old_name(G_OTHER), "其他", *lb_names(G_OTHER)):
+            return "other" if "other" in emit_regions else "proxy"
+        return None
+
+    ab = d.get("adblock") if isinstance(d.get("adblock"), dict) else {}
+    ads_on = bool(ab.get("enabled")) or (preset and sc["ads"])
+    mode = {"rule": "Rule", "global": "Global", "direct": "Direct"}.get(str(d.get("mode") or "rule").lower(), "Rule")
+    secret = str(d.get("secret") or "")
+    if secret and ("'" in secret or "\\n" in secret):
+        warn.append("面板 secret 含单引号 / 换行，honk Clash API 未设置 secret")
+        secret = ""
+
+    out = ["# Generated by Shunt panel for honk-core. Do not edit by hand.",
+           "# honk groups cannot nest: proxy/manual list nodes directly; auto/region/custom groups are standalone.", ""]
+    out.append("global {")
+    out.append(f"    wan_interface: {hc.get('wan_interface') or 'auto'}")
+    if hc.get("lan_interface"):
+        out.append(f"    lan_interface: {_honk_q(hc['lan_interface'])}")
+    out += ["    log_level: info",
+            "    dial_mode: domain",
+            "    auto_config_kernel_parameter: true",
+            f"    data_dir: {_honk_q(HONK_DIR)}",
+            f"    tcp_check_url: {_honk_q(gc.get('url') or 'https://www.gstatic.com/generate_204')}",
+            "    tcp_check_http_method: HEAD",
+            f"    check_interval: {hc['check_interval']}s",
+            "    bootstrap_resolver: '1.1.1.1:53'",
+            "    nfqueue_enable: true",
+            "}", ""]
+    out.append("experimental {")
+    out.append("    clash_api {")
+    out.append(f"        external_controller: '127.0.0.1:{CTRL_PORT}'")
+    if secret:
+        out.append(f"        secret: {_honk_q(secret)}")
+    out.append(f"        default_mode: {mode}")
+    out.append("    }")
+    out.append("    cache_file {")
+    out.append("        enabled: true")
+    out.append("    }")
+    out.append("}")
+    out.append("")
+    if nodes:
+        out.append("node {")
+        for n in nodes:
+            if n["tag"] != n["name"]:
+                out.append(f"    # {n['name']}")
+            out.append(f"    {_honk_q(n['tag'])}: {_honk_q(n['uri'])}")
+        out.append("}")
+        out.append("")
+
+    def _group(tag, policy, tags, tolerance=None, final="direct", comment=""):
+        if comment:
+            out.append(f"    # {comment}")
+        out.append(f"    {tag} {{")
+        if tags:
+            out.append("        filter: name(" + ", ".join(_honk_q(t) for t in tags) + ")")
+        else:
+            out.append("        filter: name('__honk_empty__')")
+        if policy == "selector" and tags:
+            out.append(f"        default: {_honk_q(tags[0])}")
+        out.append(f"        policy: {policy}")
+        if policy == "urltest" and tolerance:
+            out.append(f"        tolerance: {int(tolerance)}")
+        if final:
+            out.append(f"        final: {final}")
+        out.append("    }")
+
+    out.append("group {")
+    _group("proxy", "selector", all_tags, comment=G_SEL + "（honk 组不能嵌套，直接列全部节点）")
+    if nodes:
+        _group("auto", "urltest", all_tags, tolerance=auto_tol, comment=G_AUTO)
+        _group("manual", "selector", all_tags, comment=G_MANUAL)
+        for code in emit_regions:
+            rname = dict(zip(_HONK_REGION_CODES, [r[0] for r in REGIONS])).get(code, G_OTHER)
+            _group(code, "urltest", region_tags[code] if code != "other" else other_tags,
+                   tolerance=50, comment=rname)
+        if has_ai:
+            _group("ai_service", "urltest", ai_tags, tolerance=50, comment=G_AI)
+        if has_media:
+            _group("streaming", "urltest", media_tags, tolerance=50, comment=G_YT + " / " + G_NF)
+        for entry in emitted_customs:
+            cg = entry["cg"]
+            policy = {"select": "selector", "url-test": "urltest", "fallback": "fallback",
+                      "load-balance": "loadbalance"}[cg["type"]]
+            ctol = cg.get("tolerance")
+            ctol = auto_tol if ctol is None else int(ctol)
+            _group(entry["tag"], policy, entry["tags"], tolerance=ctol,
+                   final=entry["marker"] or "direct", comment=cg["name"])
+    out.append("}")
+    out.append("")
+
+    # dns {}
+    cn_dns = _honk_dns_upstream(d, "direct", "https://223.5.5.5/dns-query")
+    os_dns = _honk_dns_upstream(d, "proxy", "https://8.8.8.8/dns-query")
+    out += ["dns {",
+            "    client_subnet: auto",
+            "    upstream {",
+            f"        default: {_honk_q(cn_dns)} -> direct",
+            f"        remote: {_honk_q(os_dns)} -> {'proxy' if nodes else 'direct'}",
+            "        local: 'udp://127.0.0.1:53' -> direct",
+            "    }",
+            "    routing {",
+            "        request {"]
+    if ads_on:
+        out.append("            qname(geosite: category-ads-all) -> reject")
+    out += ["            qname(geosite: private) -> local",
+            "            qname(geosite: cn) -> default",
+            "            fallback: remote",
+            "        }",
+            "        response {",
+            "            upstream(remote) -> accept",
+            "            qname(geosite: private) -> accept",
+            "            ip(geoip: cn) -> accept",
+            "            fallback: remote",
+            "        }",
+            "    }",
+            "}", ""]
+
+    # routing {}
+    out.append("routing {")
+    out.append("    dip(224.0.0.0/3, 'ff00::/8') -> direct")
+    out.append("    pname(mihomo, sing-box, clash, honk-core) -> direct(must)")
+    out.append("    pname(dnsmasq) && l4proto(udp) && dport(53) -> direct(must)")
+    out.append(f"    sport({PORT}, 22) -> direct(must)")
+    out.append("    l4proto(udp) && dport(123) -> direct")
+    out.append("    domain(connectivitycheck.gstatic.com, msftconnecttest.com) -> direct")
+
+    def _domain_rules(domains, target):
+        clean = [x for x in dict.fromkeys(_honk_domain_arg(v) for v in domains or []) if x]
+        for i in range(0, len(clean), 50):
+            chunk = clean[i:i + 50]
+            out.append("    domain(" + ", ".join("suffix: " + x for x in chunk) + f") -> {target}")
+        return len(clean)
+
+    ads_emitted = False
+    if ab.get("enabled"):
+        _domain_rules(ab.get("white"), "direct")
+        _domain_rules(list(ab.get("black") or []) + list(ab.get("black_cn") or []) + list(ab.get("black_proxy") or []), "block")
+        if ab.get("lists"):
+            warn.append("honk 不支持订阅广告拦截清单，已跳过清单，只用 geosite:category-ads-all + 自定义黑白名单")
+    if ads_on:
+        out.append("    domain(geosite: category-ads-all) -> block")
+        ads_emitted = True
+
+    # 用户自定义规则
+    match_target = None
+    unknown_policies, unsupported_types, ruleset_names = set(), set(), []
+    for raw in d.get("rules") or []:
+        line = str(raw or "").strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = [x.strip() for x in line.split(",")]
+        rtype = parts[0].upper()
+        if rtype == "MATCH" and len(parts) >= 2:
+            match_target = _policy_target(parts[1]) or "proxy"
+            continue
+        if len(parts) < 3:
+            unsupported_types.add(rtype or line[:20])
+            continue
+        value, policy = parts[1], parts[2]
+        if policy.lower() in ("no-resolve", "src") and len(parts) >= 4:
+            value, policy = ",".join(parts[1:-2]), parts[-2]
+        target = _policy_target(policy)
+        if target is None:
+            unknown_policies.add(policy)
+            target = "proxy"
+        v = value.replace("'", "").replace("(", "").replace(")", "").replace("{", "").replace("}", "").strip()
+        if not v:
+            continue
+        if rtype == "DOMAIN":
+            out.append(f"    domain(full: {_honk_domain_arg(v) or v.lower()}) -> {target}")
+        elif rtype == "DOMAIN-SUFFIX":
+            out.append(f"    domain(suffix: {_honk_domain_arg(v) or v.lower().lstrip('.')}) -> {target}")
+        elif rtype == "DOMAIN-KEYWORD":
+            out.append(f"    domain(keyword: {v}) -> {target}")
+        elif rtype == "GEOSITE":
+            out.append(f"    domain(geosite: {v.lower()}) -> {target}")
+        elif rtype == "GEOIP":
+            out.append(f"    dip(geoip: {v.lower()}) -> {target}")
+        elif rtype in ("IP-CIDR", "IP-CIDR6"):
+            out.append(f"    dip({_honk_q(v) if ':' in v else v}) -> {target}")
+        elif rtype == "SRC-IP-CIDR":
+            out.append(f"    sip({_honk_q(v) if ':' in v else v}) -> {target}")
+        elif rtype == "DST-PORT" and re.fullmatch(r"\\d+(?:-\\d+)?", v):
+            out.append(f"    dport({v}) -> {target}")
+        elif rtype == "PROCESS-NAME" and re.fullmatch(r"[A-Za-z0-9_.\\-]+", v):
+            out.append(f"    pname({v}) -> {target}")
+        elif rtype == "RULE-SET":
+            ruleset_names.append(v)
+        else:
+            unsupported_types.add(rtype)
+    if ruleset_names:
+        warn.append("honk 不支持规则集（RULE-SET），已跳过：" + "、".join(ruleset_names[:6])
+                    + ("…" if len(ruleset_names) > 6 else ""))
+    if unsupported_types:
+        warn.append("honk 不支持的自定义规则类型已跳过：" + "、".join(sorted(unsupported_types)[:8]))
+    if unknown_policies:
+        warn.append("自定义规则里有 honk 认不出的策略，已回退 proxy：" + "、".join(sorted(unknown_policies)[:8]))
+
+    # 场景预设（仿 HonkLoom render.go 场景规则，顺序 private/ads/quic/ai/media/steam/china）
+    if preset:
+        if sc["private"]:
+            out.append("    dip(geoip: private) && !dport(53) -> direct(must)")
+            out.append("    domain(geosite: private) -> direct")
+        if sc["ads"] and not ads_emitted:
+            out.append("    domain(geosite: category-ads-all) -> block")
+        if sc["quic"]:
+            out.append("    l4proto(udp) && dport(443) && !dip(geoip: cn) -> block")
+        if sc["ai"]:
+            out.append("    domain(geosite: openai, suffix: chatgpt.com, geosite: anthropic, suffix: claude.ai, "
+                       "suffix: claude.com, geosite: google-gemini, suffix: gemini.google.com, suffix: cursor.sh, "
+                       f"suffix: cursor.com, geosite: category-ai-!cn) -> {'ai_service' if has_ai else 'proxy'}")
+        if sc["media"]:
+            out.append("    domain(geosite: netflix, geosite: disney, geosite: youtube, geosite: spotify, "
+                       f"geosite: bahamut) -> {'streaming' if has_media else 'proxy'}")
+        if sc["steam"]:
+            out.append("    domain(geosite: steam@cn, suffix: steamcontent.com) -> direct")
+        if sc["china"]:
+            out.append("    dip(geoip: cn) && !dport(53) -> direct(must)")
+            out.append("    domain(geosite: cn, geosite: apple-cn, geosite: category-games@cn, "
+                       "geosite: category-ai-cn, geosite: onedrive) -> direct")
+    out.append(f"    fallback: {match_target or ('proxy' if nodes else 'direct')}")
+    out.append("}")
+    return "\\n".join(out) + "\\n", warn
+
+
+def write_honk_config(d, path=None):
+    """生成并写入 config.dae（0600，目录不存在先建），返回路径"""
+    path = path or HONK_CONF
+    text, _ = build_honk(d)
+    folder = os.path.dirname(os.path.abspath(path))
+    os.makedirs(folder, exist_ok=True)
+    tmp = path + f".tmp{os.getpid()}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+    return path
+
+
+def honk_version(binp=None):
+    """跑 honk-core -v 解析版本号（如 v0.1.0-beta.7），失败返回空串"""
+    binp = binp or HONK_BIN
+    if not os.path.isfile(binp):
+        return ""
+    try:
+        r = subprocess.run([binp, "-v"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    m = re.search(r"v\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.\\-]+)?", (r.stdout or "") + (r.stderr or ""))
+    return m.group(0) if m and r.returncode == 0 else ""
+
+
+def _honk_free_port():
+    s = socket.socket()
+    try:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+    finally:
+        s.close()
+
+
+def check_honk_config(path, binp=None):
+    """用 honk-core --mock-ebpf 启动校验配置（beta.7 没有 validate 子命令）。
+    临时副本里把 Clash API 端口、tproxy_port 换成随机高端口、data_dir 换临时目录，
+    避免和运行中的核心抢端口 / 抢状态库。返回 (ok, err)"""
+    binp = binp or HONK_BIN
+    if not os.path.isfile(binp):
+        return False, f"honk-core 未安装（{binp} 不存在），请先在「内核更新」里下载"
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except OSError as e:
+        return False, f"读不到 honk 配置 {path}：{e}"
+    import tempfile
+    tmpdir = tempfile.mkdtemp(prefix="honk-check-")
+    try:
+        text = re.sub(r"(external_controller:\\s*')[^']*(')",
+                      lambda m: f"{m.group(1)}127.0.0.1:{_honk_free_port()}{m.group(2)}", text)
+        if re.search(r"^\\s*tproxy_port:", text, re.M):
+            text = re.sub(r"^(\\s*tproxy_port:)\\s*\\d+", lambda m: f"{m.group(1)} {_honk_free_port()}", text, flags=re.M)
+        elif re.search(r"^global\\s*\\{", text, re.M):
+            text = re.sub(r"^global\\s*\\{", "global {\\n    tproxy_port: %d" % _honk_free_port(), text, count=1, flags=re.M)
+        else:
+            text = "global {\\n    tproxy_port: %d\\n}\\n" % _honk_free_port() + text
+        if re.search(r"^\\s*data_dir:", text, re.M):
+            text = re.sub(r"^(\\s*data_dir:)\\s*'[^']*'", lambda m: f"{m.group(1)} '{tmpdir}'", text, flags=re.M)
+        cfg = os.path.join(tmpdir, "config.dae")
+        with open(cfg, "w", encoding="utf-8") as f:
+            f.write(text)
+        env = dict(os.environ)
+        if os.path.isdir(HONK_GEO_DIR):
+            env["DAE_LOCATION_ASSET"] = HONK_GEO_DIR
+        log_path = os.path.join(tmpdir, "check.log")
+        with open(log_path, "wb") as logf:
+            proc = subprocess.Popen([binp, "--mock-ebpf", "-c", cfg], stdout=logf, stderr=subprocess.STDOUT, env=env)
+            deadline, running_since = time.time() + 20, None
+            try:
+                while time.time() < deadline:
+                    if proc.poll() is not None:
+                        break
+                    try:
+                        with open(log_path, encoding="utf-8", errors="ignore") as f:
+                            seen = f.read()
+                    except OSError:
+                        seen = ""
+                    if "fatal error" in seen or "\\nError:" in seen:
+                        break
+                    if "honk-core is running" in seen:
+                        # 地址占用类 fatal 紧跟在 running 之后出现（实测约 2ms），多等 1 秒确认还活着
+                        running_since = running_since or time.time()
+                        if time.time() - running_since >= 1:
+                            return True, ""
+                    time.sleep(0.2)
+                else:
+                    if proc.poll() is None:
+                        return True, ""  # 20 秒还没退出也没有 fatal：大 GEO 数据加载慢，按通过处理
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.SubprocessError:
+                        proc.kill()
+        with open(log_path, encoding="utf-8", errors="ignore") as f:
+            out = f.read()
+        if "honk-core is running" in out and "fatal error" not in out and "\\nError:" not in out and proc.returncode in (0, -15, None):
+            return True, ""
+        errs = [ln.strip() for ln in out.splitlines() if "fatal error" in ln or ln.startswith("Error:")]
+        if not errs:
+            errs = [ln.strip() for ln in out.splitlines() if ln.strip()][-5:]
+        return False, ("；".join(errs) or f"honk-core 校验启动失败（退出码 {proc.returncode}）")[:500]
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def _honk_open_url(url, gh, timeout=60):
+    """复用 core_update.open_url（加速地址 → 代理 → 直连）；honk 排在 core_update 之前，只能延迟 import"""
+    try:
+        from .core_update import open_url
+        return open_url(url, gh, timeout=timeout)
+    except ImportError:
+        u = (gh.rstrip("/") + "/" + url) if gh else url
+        return urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "Shunt"}), timeout=timeout)
+
+
+def honk_remote_version(gh=""):
+    """daeuniverse/honk 最新 v* 版（跳过 debug* / 草稿），如 v0.1.0-beta.7；失败抛 IOError"""
+    errs = []
+    try:
+        from .core_update import gh_get
+        rel = gh_get(f"https://api.github.com/repos/{HONK_REPO}/releases?per_page=20",
+                     opener=lambda u, g, timeout=15, headers=None: _honk_open_url(u, gh, timeout=timeout))
+        for x in rel if isinstance(rel, list) else []:
+            tag = str((x or {}).get("tag_name") or "")
+            if tag.startswith("v") and not x.get("draft"):
+                return tag
+        errs.append("GitHub API 里没有 v* 版本")
+    except Exception as e:
+        errs.append(str(e)[:160])
+    try:
+        from .core_update import gh_atom_tags
+        tags = gh_atom_tags(f"https://github.com/{HONK_REPO}/releases",
+                            opener=lambda u, g, timeout=15, headers=None: _honk_open_url(u, gh, timeout=timeout))
+        for tag in tags:
+            if tag.startswith("v"):
+                return tag
+        errs.append("发布页里没有 v* 版本")
+    except Exception as e:
+        errs.append(str(e)[:160])
+    raise IOError("获取 honk-core 最新版本失败：" + "；".join(errs))
+
+
+def _honk_download(url, gh, limit, progress=None, lo=0, hi=100):
+    with _honk_open_url(url, gh, timeout=120) as r:
+        total = int(r.headers.get("Content-Length") or 0)
+        buf, n = io.BytesIO(), 0
+        while True:
+            chunk = r.read(1 << 16)
+            if not chunk:
+                break
+            n += len(chunk)
+            if n > limit:
+                raise ValueError("下载文件异常过大，已中止")
+            buf.write(chunk)
+            if progress and total:
+                try:
+                    progress(int(lo + (hi - lo) * n / total))
+                except Exception:
+                    pass
+    if total and n < total:
+        raise ValueError(f"下载不完整 {n}/{total}")
+    return buf.getvalue()
+
+
+def honk_install(gh="", force=False, progress=None):
+    """下载 musl full 版 tar.gz，校验 SHA256SUMS 后只装 honk-core 二进制到 HONK_BIN（旧版备份 .bak）。
+    返回 (version, changed)；已是最新且不 force 时 changed=False。失败抛异常且不破坏现有二进制"""
+    arch = {"x86_64": "x86_64", "amd64": "x86_64", "aarch64": "aarch64", "arm64": "aarch64"}.get(os.uname().machine)
+    if not arch:
+        raise ValueError(f"honk-core 只支持 x86_64 / aarch64 架构，当前是 {os.uname().machine}")
+    ver = honk_remote_version(gh)
+    cur = honk_version()
+    if cur == ver and not force:
+        return ver, False
+    asset = f"honk-core-{ver}-{arch}-unknown-linux-musl-full.tar.gz"
+    base = f"https://github.com/{HONK_REPO}/releases/download/{ver}"
+    # SHA256SUMS 不走第三方加速镜像（校验值必须来自 GitHub 本身），tarball 才走加速
+    sums = _honk_download(base + "/SHA256SUMS", "", 1 << 20).decode("utf-8", "ignore")
+    digest = ""
+    for ln in sums.splitlines():
+        parts = ln.split()
+        if len(parts) >= 2 and parts[-1].lstrip("*") == asset and re.fullmatch(r"[0-9a-fA-F]{64}", parts[0]):
+            digest = parts[0].lower()
+            break
+    if not digest:
+        raise ValueError(f"SHA256SUMS 里没有 {asset} 的校验值，已中止安装")
+    data = _honk_download(f"{base}/{asset}", gh, 200 << 20, progress=progress, lo=10, hi=80)
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError("honk-core SHA256 与 SHA256SUMS 不一致（可能被加速镜像篡改），未做任何替换")
+    binary = None
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tf:
+        for m in tf.getmembers():
+            if m.isfile() and os.path.basename(m.name) == "honk-core":
+                binary = tf.extractfile(m).read()
+                break
+    if not binary:
+        raise ValueError(f"{asset} 里没有 honk-core 二进制")
+    folder = os.path.dirname(os.path.abspath(HONK_BIN))
+    os.makedirs(folder, exist_ok=True)
+    tmp = HONK_BIN + f".new{os.getpid()}"
+    try:
+        with open(tmp, "wb") as f:
+            f.write(binary)
+        os.chmod(tmp, 0o755)
+        if honk_version(tmp) != ver:
+            raise ValueError(f"下载的 honk-core 不能运行或版本不对（期望 {ver}，实测 {honk_version(tmp) or '无输出'}）")
+        if os.path.isfile(HONK_BIN):
+            shutil.copy2(HONK_BIN, HONK_BIN + ".bak")
+        os.replace(tmp, HONK_BIN)
+        tmp = None
+        if honk_version() != ver:  # 装完再验一次，失败回滚 .bak
+            if os.path.isfile(HONK_BIN + ".bak"):
+                shutil.copy2(HONK_BIN + ".bak", HONK_BIN)
+            raise ValueError("honk-core 安装后验证失败，已恢复旧版本")
+    finally:
+        if tmp and os.path.exists(tmp):
+            os.remove(tmp)
+    if progress:
+        try:
+            progress(100)
+        except Exception:
+            pass
+    return ver, True
+
+
+def honk_geo_sync(gh=""):
+    """下载 geosite.dat / geoip.dat（Loyalsoldier/v2ray-rules-dat）到 HONK_GEO_DIR；已有非空跳过。
+    返回错误列表（空 = 全部就绪）"""
+    errs = []
+    try:
+        os.makedirs(HONK_GEO_DIR, exist_ok=True)
+    except OSError as e:
+        return [f"建不了 GEO 目录 {HONK_GEO_DIR}：{e}"]
+    for name in ("geosite.dat", "geoip.dat"):
+        path = os.path.join(HONK_GEO_DIR, name)
+        if os.path.isfile(path) and os.path.getsize(path) > 0:
+            continue
+        url = f"https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/{name}"
+        try:
+            data = _honk_download(url, gh, 100 << 20)
+            if not data:
+                raise ValueError("下载到空文件")
+            tmp = path + f".tmp{os.getpid()}"
+            with open(tmp, "wb") as f:
+                f.write(data)
+            os.replace(tmp, path)
+        except Exception as e:
+            errs.append(f"{name} 下载失败：{str(e)[:200]}")
+    return errs
+
+
+_HONK_LXC_FIX = ("PVE LXC 容器配置（宿主机 /etc/pve/lxc/<CTID>.conf 追加后重启容器）：\\n"
+                 "lxc.apparmor.profile: unconfined\\n"
+                 "lxc.cap.drop:\\n"
+                 "lxc.mount.entry: bpffs sys/fs/bpf bpf defaults 0 0")
+
+
+def _honk_read(path):
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def honk_health():
+    """系统体检：[{name, ok, detail, fix}]，fix 是可粘贴执行的命令 / 配置"""
+    items = []
+    kernel = _honk_read("/proc/sys/kernel/osrelease").strip() or os.uname().release
+    m = re.match(r"(\\d+)\\.(\\d+)", kernel)
+    kver = (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+    items.append({"name": "内核版本", "ok": kver >= (6, 12),
+                  "detail": f"Linux {kernel}" + ("" if kver >= (6, 12) else "（honk-core 官方版要求 6.12+）"),
+                  "fix": "" if kver >= (6, 12) else "升级宿主机内核到 6.12+（PVE 升级 pve-kernel 后重启宿主机；"
+                         "OpenWrt 升到 25.12）。LXC 容器用的是宿主机内核，容器里改不了"})
+    btf = os.path.exists("/sys/kernel/btf/vmlinux")
+    items.append({"name": "BTF", "ok": btf,
+                  "detail": "/sys/kernel/btf/vmlinux 存在" if btf else "缺失（内核未开 CONFIG_DEBUG_INFO_BTF）",
+                  "fix": "" if btf else "换开 BTF 的宿主机内核（Debian / PVE 官方内核默认开）；"
+                         "先在宿主机确认：ls -lh /sys/kernel/btf/vmlinux"})
+    bpffs = " /sys/fs/bpf " in _honk_read("/proc/mounts")
+    items.append({"name": "bpffs", "ok": bpffs,
+                  "detail": "/sys/fs/bpf 已挂载" if bpffs else "/sys/fs/bpf 未挂载",
+                  "fix": "" if bpffs else "mount -t bpf bpffs /sys/fs/bpf\\n" + _HONK_LXC_FIX})
+    mods = {x: os.path.isdir(f"/sys/module/{x}") for x in
+            ("nft_queue", "nfnetlink_queue", "xt_NFQUEUE", "sch_ingress", "cls_bpf")}
+    config = ""
+    try:
+        with gzip.open("/proc/config.gz", "rt", errors="ignore") as f:
+            config = f.read()
+    except OSError:
+        pass
+    cfg_on = {k: bool(re.search(rf"^CONFIG_{k}=[ym]", config, re.M)) for k in
+              ("NFT_QUEUE", "NETFILTER_NETLINK_QUEUE", "NETFILTER_XT_TARGET_NFQUEUE", "NET_SCH_INGRESS", "NET_CLS_BPF")}
+    nfq_ok = mods["nft_queue"] or mods["nfnetlink_queue"] or cfg_on["NFT_QUEUE"] or cfg_on["NETFILTER_NETLINK_QUEUE"]
+    if not nfq_ok:
+        try:
+            lsmod = subprocess.run(["lsmod"], capture_output=True, text=True, timeout=5).stdout
+            nfq_ok = "nft_queue" in lsmod or "nfnetlink_queue" in lsmod
+        except (OSError, subprocess.SubprocessError):
+            pass
+    loaded = [k for k, v in mods.items() if v]
+    items.append({"name": "NFQUEUE", "ok": bool(nfq_ok),
+                  "detail": ("已加载模块：" + "、".join(loaded)) if loaded else
+                            ("内核已编译 NFQUEUE 支持" if nfq_ok else "未检测到 nft_queue / nfnetlink_queue"),
+                  "fix": "" if nfq_ok else "在宿主机执行：for m in nft_queue nfnetlink_queue xt_NFQUEUE sch_ingress cls_bpf; "
+                         "do modprobe $m 2>/dev/null; done\\n" + _HONK_LXC_FIX})
+    fwd = _honk_read("/proc/sys/net/ipv4/ip_forward").strip() == "1"
+    items.append({"name": "IPv4 转发", "ok": fwd,
+                  "detail": "net.ipv4.ip_forward=1" if fwd else "未启用（旁路由透明代理需要）",
+                  "fix": "" if fwd else "sysctl -w net.ipv4.ip_forward=1 && echo 'net.ipv4.ip_forward=1' >> /etc/sysctl.conf"})
+    ver = honk_version()
+    items.append({"name": "honk-core", "ok": bool(ver),
+                  "detail": f"{HONK_BIN} {ver}" if ver else f"{HONK_BIN} 不存在或不能运行",
+                  "fix": "" if ver else "在面板「内核更新」里下载安装 honk-core（musl 静态版）"})
+    conflicts = []
+    try:
+        for pid in os.listdir("/proc"):
+            if not pid.isdigit() or int(pid) == os.getpid():
+                continue
+            comm = _honk_read(f"/proc/{pid}/comm").strip()
+            if comm in ("sing-box", "mihomo", "clash", "clash-meta"):
+                conflicts.append(f"{comm}（pid {pid}）")
+    except OSError:
+        pass
+    items.append({"name": "冲突代理进程", "ok": not conflicts,
+                  "detail": "无" if not conflicts else "正在运行：" + "、".join(conflicts)
+                            + "（与 honk 同时做透明代理会冲突；切换核心后旧核心应已停）",
+                  "fix": "" if not conflicts else "确认已切换到 honk 后停掉旧核心进程（面板切换核心会自动停；"
+                         "手动装的用 kill 或其服务命令停）"})
+    geo_detail, geo_ok = [], True
+    for name in ("geosite.dat", "geoip.dat"):
+        path = os.path.join(HONK_GEO_DIR, name)
+        size = os.path.getsize(path) if os.path.isfile(path) else 0
+        geo_ok = geo_ok and size > 0
+        geo_detail.append(f"{name} {size // 1024} KB" if size else f"{name} 缺失")
+    items.append({"name": "GEO 数据", "ok": geo_ok, "detail": "、".join(geo_detail) + f"（{HONK_GEO_DIR}）",
+                  "fix": "" if geo_ok else "在面板触发 GEO 更新，或检查网络 / GitHub 加速地址后重试切换"})
+    return items
+
+
+def _honk_snap_dir():
+    return os.path.join(PANEL_DIR, "honk_snapshots")
+
+
+def honk_snapshot(label=""):
+    """把当前 HONK_CONF + data.json 存一份快照（保留最近 15 份），返回快照 id"""
+    base = _honk_snap_dir()
+    os.makedirs(base, exist_ok=True)
+    now = int(time.time())
+    sid = time.strftime("%Y%m%d-%H%M%S", time.localtime(now)) + f"-{now % 1000:03d}"
+    folder = os.path.join(base, sid)
+    k = 2
+    while os.path.exists(folder):
+        folder = os.path.join(base, f"{sid}-{k}")
+        k += 1
+    sid = os.path.basename(folder)
+    os.makedirs(folder)
+    for src, name in ((HONK_CONF, "config.dae"), (DATA_FILE, "data.json")):
+        dst = os.path.join(folder, name)
+        if os.path.isfile(src):
+            shutil.copy2(src, dst)
+        else:
+            open(dst, "w").close()
+        os.chmod(dst, 0o600)
+    with open(os.path.join(folder, "meta.json"), "w", encoding="utf-8") as f:
+        json.dump({"id": sid, "time": now, "label": str(label or "")}, f, ensure_ascii=False)
+    snaps = honk_snapshots()
+    for old in snaps[15:]:
+        shutil.rmtree(os.path.join(base, old["id"]), ignore_errors=True)
+    return sid
+
+
+def honk_snapshots():
+    """[{id, time, label}]，新到旧"""
+    base = _honk_snap_dir()
+    out = []
+    try:
+        names = os.listdir(base)
+    except OSError:
+        return out
+    for name in names:
+        folder = os.path.join(base, name)
+        if not os.path.isdir(folder):
+            continue
+        try:
+            with open(os.path.join(folder, "meta.json"), encoding="utf-8") as f:
+                meta = json.load(f)
+        except (OSError, ValueError):
+            meta = {}
+        out.append({"id": name, "time": int(meta.get("time") or os.path.getmtime(folder)),
+                    "label": str(meta.get("label") or "")})
+    out.sort(key=lambda x: (x["time"], x["id"]), reverse=True)
+    return out
+
+
+def honk_snapshot_restore(sid):
+    """把快照的 config.dae 写回 HONK_CONF（data.json 不自动恢复，路径放在 msg 里）。返回 (ok, msg)"""
+    sid = str(sid or "")
+    if not re.fullmatch(r"[A-Za-z0-9_.\\-]+", sid) or sid in (".", ".."):
+        return False, "快照 id 无效"
+    folder = os.path.join(_honk_snap_dir(), sid)
+    src = os.path.join(folder, "config.dae")
+    if not os.path.isfile(src):
+        return False, f"快照 {sid} 不存在"
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(HONK_CONF)), exist_ok=True)
+        tmp = HONK_CONF + f".tmp{os.getpid()}"
+        shutil.copy2(src, tmp)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, HONK_CONF)
+    except OSError as e:
+        return False, f"恢复快照失败：{e}"
+    return True, (f"已恢复 honk 配置快照 {sid} 到 {HONK_CONF}；"
+                  f"快照里的面板数据在 {os.path.join(folder, 'data.json')}（未自动恢复，需要时手动导入）")
+
+
+_HONK_DEADMAN = {"gen": 0}
+_HONK_DEADMAN_LOCK = threading.Lock()
+
+
+def _honk_core_alive(secret=""):
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{CTRL_PORT}/version")
+        if secret:
+            req.add_header("Authorization", "Bearer " + secret)
+        with urllib.request.urlopen(req, timeout=3) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def honk_deadman(d=None):
+    """应用新配置成功后调用：后台等 deadman 秒，期间周期检查核心 Clash API 与面板端口；
+    到期核心仍不通就恢复最近一份快照并重启核心。重复调用只保留最新一次（代次计数）"""
+    if d is None:
+        try:
+            from .data import load
+            d = load()
+        except Exception:
+            d = {}
+    hc = honk_cfg(d)
+    wait = hc["deadman"]
+    secret = str(d.get("secret") or "")
+    with _HONK_DEADMAN_LOCK:
+        _HONK_DEADMAN["gen"] += 1
+        gen = _HONK_DEADMAN["gen"]
+    if wait <= 0:
+        return
+
+    def _run():
+        deadline = time.time() + wait
+        while time.time() < deadline:
+            with _HONK_DEADMAN_LOCK:
+                if _HONK_DEADMAN["gen"] != gen:
+                    return  # 已有更新的一次应用，这次作废
+            _honk_core_alive(secret)
+            try:  # 面板自身可达性（只监测：面板挂了线程也活不了，重启核心救不了面板）
+                s = socket.create_connection(("127.0.0.1", PORT), timeout=2)
+                s.close()
+            except OSError:
+                pass
+            time.sleep(min(5, max(0.1, deadline - time.time())))
+        with _HONK_DEADMAN_LOCK:
+            if _HONK_DEADMAN["gen"] != gen:
+                return
+        if _honk_core_alive(secret):
+            return
+        snaps = honk_snapshots()
+        if not snaps:
+            log_err("honk 断网回滚", f"新配置应用 {wait} 秒后核心仍不通，且没有快照可恢复")
+            return
+        ok, msg = honk_snapshot_restore(snaps[0]["id"])
+        log_err("honk 断网回滚", f"新配置应用 {wait} 秒后核心仍不通，自动恢复最近快照：{msg}")
+        if ok:
+            try:
+                from .sysopt import svc_restart
+                svc_restart(timeout=90, why="honk 断网自动回滚")
+            except Exception as e:
+                log_err("honk 断网回滚重启", e)
+
+    threading.Thread(target=_run, daemon=True, name="honk-deadman").start()
+'''
 _SRC['shunt.sb_switch'] = '''"""内核切换"""
 import hashlib, io, os, re, shutil, shlex, threading, time
 
@@ -7687,6 +9173,9 @@ def core_label(kind, var=""):
 
 def core_bin(kind):
     """内核种类 → 程序路径"""
+    if kind == "honk":
+        from .honk import HONK_BIN
+        return HONK_BIN
     return SB_BIN if kind == "singbox" else mh_bin(kind)
 
 
@@ -7696,7 +9185,8 @@ def kill_old_cores(kind):
     已指向新程序（OpenRC 记下的启动命令被 zap 清掉时就会用它）：匹配不上，旧核心没停、继续占着端口，新核心起不来；
     旧核心照样应答控制接口，面板还以为切换成功了"""
     new = os.path.realpath(core_bin(kind))
-    old = tuple(b for b in {SB_BIN, mh_bin("mihomo"), mh_bin("smart")} if b and os.path.realpath(b) != new)
+    from .honk import HONK_BIN
+    old = tuple(b for b in {SB_BIN, HONK_BIN, mh_bin("mihomo"), mh_bin("smart")} if b and os.path.realpath(b) != new)
     return kill_core_procs(bins=old) if old else 0
 
 
@@ -7764,6 +9254,38 @@ def core_switch_job(kind, gh, variant=None):
                 os.remove(tmp)
                 raise ValueError("sing-box 配置校验失败，未切换：" + err)
             os.replace(tmp, SB_CONF)
+        elif kind == "honk":
+            from .honk import HONK_CONF, check_honk_config, honk_geo_sync, honk_health, honk_install, honk_snapshot, honk_version, write_honk_config
+            if not honk_version():
+                _cu("下载 honk", 5, "设备上还没有 honk-core，正在下载 musl 静态版（Alpine / Debian 通用）")
+                hv, _ = honk_install(gh)
+                _cu("下载 honk", 62, f"已下载 honk-core {hv}")
+            bad_health = [x for x in honk_health() if not x.get("ok") and x.get("name") in ("内核版本", "BTF", "bpffs")]
+            if bad_health:
+                raise ValueError("honk 运行条件不满足，未切换：" + "；".join(
+                    f"{x['name']}：{x.get('detail', '')}（{x.get('fix', '')}）" for x in bad_health)[:500])
+            d = load()
+            if d["subs"]:
+                _cu("下载订阅", 65, "honk 不能自己拉取订阅，由面板下载并解析节点")
+                ok, bad = sb_update_subs(d=d)
+                for x in ok + bad:
+                    _cu("下载订阅", None, x)
+                if not ok:
+                    raise ValueError("订阅全部下载失败，未切换：" + "；".join(bad)[:300])
+            _cu("GEO 数据", 75, "下载 honk 格式的 geosite / geoip 数据")
+            bad = honk_geo_sync(gh)
+            for x in bad[:5]:
+                _cu("GEO 数据", None, "✗ " + x)
+            tmp = write_honk_config(d, HONK_CONF + ".new")
+            ok, err = check_honk_config(tmp)
+            if not ok:
+                os.remove(tmp)
+                raise ValueError("honk 配置校验失败，未切换：" + err)
+            try:
+                honk_snapshot("切换到 honk 前")
+            except Exception:
+                pass
+            os.replace(tmp, HONK_CONF)
         else:
             if kind == "smart" and not bin_version(SMART_BIN):
                 _cu("安装 Smart 内核", 5, "设备上还没有 mihomo Smart，正在从 vernesong/mihomo 下载")
@@ -7891,6 +9413,45 @@ def sb_update_job(channel, gh, force=False):
         CORE_UPD["busy"] = False
 
 
+
+
+def honk_update_job(gh, force=False):
+    """honk-core 更新：下载 musl 静态版 → 校验当前配置 → 重启；失败恢复 .bak"""
+    from .honk import HONK_BIN, HONK_CONF, check_honk_config, honk_install, honk_version
+    try:
+        cur = honk_version()
+        _cu("获取版本", 3, "正在获取 honk-core 最新版本号")
+        nv, changed = honk_install(gh, force)
+        if not changed:
+            CORE_UPD.update(ok=True, message=f"已是最新版本 {nv}，无需更新")
+            return
+        if active_core() == "honk":
+            _cu("校验", 70, f"用 honk-core {nv} 检查当前配置")
+            ok, err = check_honk_config(HONK_CONF)
+            if not ok:
+                copy_replace(HONK_BIN + ".bak", HONK_BIN)
+                raise ValueError("新版 honk-core 不兼容当前配置，已恢复原版本：" + err)
+            if WD["manual_stop"]:
+                CORE_UPD.update(ok=True, message=f"honk-core 已从 {cur or '未安装'} 更新到 {nv}（{MANUAL_NOTE}）")
+                return
+            _cu("重启核心", 85, "正在重启核心")
+            svc_restart(timeout=90)
+            for _ in range(30):
+                time.sleep(1)
+                if core_alive():
+                    break
+            else:
+                log = core_fail_log()
+                copy_replace(HONK_BIN + ".bak", HONK_BIN)
+                svc_restart(timeout=90)
+                raise ValueError(f"新版 honk-core {nv} 30 秒内未响应，已恢复原版本。" + ("报错：" + log if log else ""))
+        CORE_UPD.update(ok=True, message=f"honk-core 已从 {cur or '未安装'} 更新到 {nv}")
+    except Exception as e:
+        CORE_UPD.update(ok=False, message=str(e))
+    finally:
+        CORE_UPD["pct"] = 100
+        _cu("完成" if CORE_UPD["ok"] else "失败", 100, CORE_UPD["message"])
+        CORE_UPD["busy"] = False
 '''
 _SRC['shunt.panel_update'] = '''"""面板在线更新"""
 import hashlib, os, re, shlex, shutil, time, urllib.request, urllib.error
@@ -7902,7 +9463,7 @@ from .sysopt import proxy_opener, sh
 from .https import restart_self
 from .update_guard import start_update_guard
 PANEL_RAW = os.environ.get("PANEL_RAW", "https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt")
-CHANNELS = ("stable", "preview")  # 更新通道：正式版（PANEL_RAW 分支）/ 预览版（同仓库「<分支>-preview」分支，由 tools/publish.sh --preview 发布）
+CHANNELS = ("stable", "preview", "honk")  # 更新通道：正式版 / 预览版（<分支>-preview）/ honk 实验版（<分支>-honk）
 CHANNEL = {"v": "stable"}  # panel_raw() 不带参数时的默认通道（兼容旧调用）；self_update 按参数传通道，不再改这个全局值（以前出错后会一直停在预览）
 SUMS_FILE = "SHA256SUMS"  # v9.2.2：tools/publish.sh 在发布分支里生成的 SHA-256 清单，GitHub API 限流 / 不通时用它校验
 RAW_HOST = "https://raw.githubusercontent.com/"
@@ -7924,6 +9485,8 @@ def panel_raw(channel=None):
     base = PANEL_RAW.strip().rstrip("/")
     if ch == "preview" and not base.endswith("-preview"):
         base += "-preview"
+    elif ch == "honk" and not base.endswith("-honk"):
+        base += "-honk"
     return base
 
 
@@ -8157,7 +9720,7 @@ def self_update(apply=False, gh="", channel="stable"):
     if apply and not upd_begin("panel"):
         return False, {"message": upd_busy_msg()}
     ch = channel if channel in CHANNELS else "stable"
-    name = "预览版" if ch == "preview" else "正式版"
+    name = {"preview": "预览版", "honk": "honk 实验版"}.get(ch, "正式版")
     raw = panel_raw(ch)
     errs = []  # 校验来源拿不到的原因（限流 / 线路不通 / 分支不存在 / 地址不是 GitHub），出错或不校验时如实告诉用户
     try:
@@ -8185,6 +9748,8 @@ def self_update(apply=False, gh="", channel="stable"):
                 msg += "。校验来源：" + why
             if ch == "preview":
                 msg += "。可稍后重试、切回正式版，或用一键安装命令（PANEL_BRANCH=<分支>-preview）直接装预览版"
+            elif ch == "honk":
+                msg += "。可稍后重试，或用 README-HONK.md 的一键安装命令重装 honk 实验版"
             raise ValueError(msg) from e
         verify = {"git": "github", "sha256": "sha256sums"}.get(algo, "none")
         info = {"current": PANEL_VERSION, "remote": remote_version(files["server.py"]), "changed": changed,
@@ -8643,7 +10208,7 @@ def run_check():
         universe = list(results)
         HEALTH_STATE["total"] = len(results)
         undecided = 0
-        if code == 200 and active_core() == "singbox":
+        if code == 200 and active_core() in ("singbox", "honk"):
             # sing-box 整组测速同时只测 10 个、共用超时，没轮到测的节点也不在结果里：缺席不等于失败，逐个补测；
             # 补测也没有结论的节点（核心重载中、预算内没测完）本轮不记录，免得把可用节点记一天失败
             fails = sum(1 for v in results.values() if not v)
@@ -10254,7 +11819,8 @@ def core_procs(bins=None):
         bins = CORE_BINS
     if bins is None:
         from .sb_common import SB_BIN
-        bins = (MIHOMO_BIN, SMART_BIN, SB_BIN)
+        from .honk import HONK_BIN
+        bins = (MIHOMO_BIN, SMART_BIN, SB_BIN, HONK_BIN)
     want = {os.path.realpath(b) for b in bins if b}
     out = []
     try:
@@ -12072,7 +13638,7 @@ def orig_names(d):
     from .sb_common import active_core
     out = set()
     for s in d.get("subs") or []:
-        if active_core(d) == "singbox":
+        if active_core(d) in ("singbox", "honk"):
             c = sb_sub_cache(s["name"])
             if not c.get("nodes"):
                 return None
@@ -12339,7 +13905,7 @@ _DELAY_LOCK = threading.Lock()
 
 def fix_global():
     """mihomo 的「全局」模式走内置 GLOBAL 组，它默认选第一项 DIRECT（全局模式反而不走代理）：没选过代理时指向「🚀 节点选择」"""
-    if active_core() == "singbox":  # sing-box 的 Global 已直接指向节点选择
+    if active_core() in ("singbox", "honk"):  # sing-box / honk 的 Global 已直接指向节点选择
         return
     g = core_json("/proxies/GLOBAL", timeout=5) or {}
     if g.get("now") in (None, "", "DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE") and G_SEL in (g.get("all") or []):
@@ -12503,7 +14069,7 @@ def proxies_merged():
 def prov_json(px=None):
     """订阅节点（mihomo /providers/proxies 格式）；sing-box 由面板按缓存拼出同样的结构。
     px：调用方刚取到的 /proxies（sing-box 拼结构时复用，不再为同一个请求向核心再要一次几百 KB 的 /proxies）"""
-    if active_core() == "singbox":
+    if active_core() in ("singbox", "honk"):
         return sb_fake_providers(load(), px)
     return core_json("/providers/proxies") or {}
 
@@ -13142,7 +14708,7 @@ def _node_proxies(d):
         if isinstance(p, dict) and p.get("name"):
             out[p["name"]] = p
     subs = [s for s in d.get("subs") or [] if isinstance(s, dict) and s.get("name")]
-    primary_sb = active_core(d) == "singbox"
+    primary_sb = active_core(d) in ("singbox", "honk")
 
     def from_sb_cache(names):
         from .groups import sb_sub_cache, sb_sub_outbounds
@@ -13270,7 +14836,7 @@ def _delays(pool=None):
     if pool is not None:
         if not pool:
             return {}, ""
-        if active_core() == "singbox":
+        if active_core() in ("singbox", "honk"):
             res = probe_nodes(list(pool), budget=90)
             return {n: v for n, v in res.items() if v}, ""
         # mihomo：/proxies/<名>（probe_nodes 逐个测用的接口）只认顶层代理和策略组，订阅（proxy-provider）节点一律 404，
@@ -13296,7 +14862,7 @@ def _delays(pool=None):
     results = merge_delay(members, code, data)
     if not results:
         return None, "手动选择组里没有节点"
-    if code == 200 and active_core() == "singbox":
+    if code == 200 and active_core() in ("singbox", "honk"):
         # sing-box 整组测速同时只测 10 个：缺席不等于失败，逐个补测；仍无结论的本轮不测带宽
         results = fill_absent(results, 120)
     return results, ""
@@ -14178,6 +15744,9 @@ def config_text(d):
 def ab_apply():
     """列表文件变化后让核心生效：配置结构没变时只刷新对应 rule-provider，否则走完整的校验 + 重载"""
     d = load()
+    if active_core(d) == "honk":  # honk 广告拦截走 category-ads-all + 自定义黑白名单，改完直接重载
+        AB_CACHE.clear()
+        return reload_core()
     if active_core(d) == "singbox":  # 广告列表转换成 sing-box 规则集后重载
         sb_sync_assets(d)
         AB_CACHE.clear()
@@ -14587,7 +16156,7 @@ class AdStats:
 
     def dns_probe(self):
         """经核心解析器查随机子域名（绕过缓存）：国内域名走直连 DNS、国外域名走代理 DNS，记录平均耗时"""
-        sb = active_core() == "singbox"  # sing-box 的 Clash API 没有 /dns/query，改为直接向 dns-in(1053) 发 UDP 查询
+        sb = active_core() in ("singbox", "honk")  # sing-box / honk 的 Clash API 没有 /dns/query，改为直接向 dns-in(1053) 发 UDP 查询
         ms = []
         for base in ("baidu.com", "google.com"):
             name = "shunt-%s.%s" % (secrets.token_hex(4), base)
@@ -15328,7 +16897,7 @@ def parse_ts(v):
 
 def sub_last_ok(name, d=None):
     """订阅最近一次成功拉取的时间：sing-box 看面板缓存（有节点才算）、mihomo 看内核的 updatedAt；拿不到返回 0"""
-    if active_core(d) == "singbox":
+    if active_core(d) in ("singbox", "honk"):
         c = sb_sub_cache(name)
         return int(c.get("updated") or 0) if isinstance(c, dict) and c.get("nodes") else 0
     j = core_json("/providers/proxies/" + quote(name, safe=""), timeout=5)
@@ -15391,7 +16960,7 @@ def sub_sched_view(d=None):
     st = sub_status()
     return {"daily": st.get("daily") or {}, "auto": st.get("auto") or {}, "busy": SUB_BUSY["what"],
             "pending": [SUB_SRC.get(k, k) for k in SCHED["sub_pending"]], "dedup_min": SUB_DEDUP // 60,
-            "auto_by": "panel" if active_core(d) == "singbox" else "core",
+            "auto_by": "panel" if active_core(d) in ("singbox", "honk") else "core",
             "retry_at": int(SCHED.get("sub_retry") or 0)}
 
 
@@ -15423,7 +16992,7 @@ def sub_dedup_win(d, sources):
     面板的「定时更新订阅」以前只跳过 30 分钟内更新过的，一天里两套各拉一遍（v9.2.31）。现在定时任务到点时，
     内核在半个自动更新间隔内（最多 12 小时）已经拉过的订阅不再重复拉取；sing-box 两者本来就是面板同一个任务"""
     win = SUB_DEDUP
-    if "daily" in sources and active_core(d) != "singbox":
+    if "daily" in sources and active_core(d) not in ("singbox", "honk"):
         iv = int(d.get("sub_interval") or 0)
         if iv > 0:
             win = max(win, min(iv // 2, SUB_DAILY_DEDUP_MAX))
@@ -15459,7 +17028,7 @@ def sub_job(sources=("manual",), names=None, dedup=False, wait=0):
             return True, f"全部订阅 {span}内刚更新过，不重复拉取", []
         _wait_core_ready()
         sel = _selections()
-        sb = active_core(d) == "singbox"
+        sb = active_core(d) in ("singbox", "honk")
         okl, bad = sb_update_subs(todo, d=d) if sb else mh_update_subs(todo)
         try:  # 一次下载只核对一次配置：有变化才重载（以前两套调度各重载一次）
             refresh_regions()
@@ -15510,6 +17079,13 @@ def run_task(name):
         ok, msg, failed = sub_job(**req)
         _SUB_REQ.failed = failed
         return ok, msg
+    if name == "geo_update" and active_core(d) == "honk":
+        from .honk import honk_geo_sync
+        bad = honk_geo_sync(d.get("gh_proxy") or "")
+        ok, msg = reload_core()
+        if bad:
+            return False, "部分 GEO 数据更新失败：" + "；".join(bad)[:200]
+        return ok, msg
     if name == "geo_update" and active_core(d) == "singbox":
         bad = sb_sync_assets(d, force=True)
         ok, msg = reload_core()
@@ -15539,7 +17115,7 @@ def run_task(name):
             members = manual_nodes(pg)  # 手动选择里的策略组（v9.2.6 起）不算节点
             keep = set(members)
             res = {k: v for k, v in res.items() if (not keep or k in keep) and isinstance(v, int) and not isinstance(v, bool) and v > 0} if isinstance(res, dict) else {}
-            if c2 == 200 and active_core() == "singbox":
+            if c2 == 200 and active_core() in ("singbox", "honk"):
                 # sing-box 整组测速同时只测 10 个、共用超时：没轮到测的节点不在结果里，也没有刷新延迟，逐个补测
                 res = fill_absent({m: res.get(m, 0) for m in members}, LATENCY_PROBE_BUDGET)
             n = sum(1 for v in res.values() if v > 0)
@@ -15587,7 +17163,7 @@ def sched_loop():
             mins = int(sc.get("latency") or 0)
             if mins and time.time() - SCHED["done"].get("latency", 0) >= mins * 60:
                 due.append("latency")
-            if active_core(d) == "singbox" and d["subs"] and "auto" not in pend:  # mihomo 的订阅由核心按间隔自动更新；sing-box 由面板代劳
+            if active_core(d) in ("singbox", "honk") and d["subs"] and "auto" not in pend:  # mihomo 的订阅由核心按间隔自动更新；sing-box 由面板代劳
                 iv = max(int(d.get("sub_interval") or 86400), 600)
                 last = min([sb_sub_cache(s["name"]).get("updated", 0) for s in d["subs"]] or [0])
                 if time.time() - max(last, SCHED["done"].get("sb_subs", 0)) >= iv:
@@ -15899,8 +17475,15 @@ def diagnose():
             item("配置校验 (sing-box check)", ok, "通过" if ok else err[-200:], "在设置中撤销最近的修改，或切回 mihomo")
         if SB_STATE["warn"]:
             item("sing-box 兼容提示", "warn", "；".join(SB_STATE["warn"])[:300], "详见 设置 → 核心 → 内核切换")
+    if active_core(d) == "honk":
+        from .honk import HONK_BIN, HONK_CONF, check_honk_config, honk_health
+        if os.path.isfile(HONK_BIN) and os.path.isfile(HONK_CONF):
+            ok, err = check_honk_config(HONK_CONF)
+            item("配置校验 (honk mock 启动)", ok, "通过" if ok else err[-200:], "在设置中撤销最近的修改，或恢复 honk 配置快照")
+        for x in honk_health():
+            item("honk " + x["name"], x["ok"], x.get("detail", ""), x.get("fix", ""))
     cfg = os.path.join(CONF_DIR, "config.yaml")
-    if not sb and os.path.isfile(mh_bin(active_core(d))) and os.path.isfile(cfg):
+    if not sb and active_core(d) != "honk" and os.path.isfile(mh_bin(active_core(d))) and os.path.isfile(cfg):
         ok, err = check_config(cfg)
         item("配置校验 (mihomo -t)", ok, "通过" if ok else err[-200:], "在设置中撤销最近的修改，或恢复备份")
     try:
@@ -16140,7 +17723,7 @@ def _leak_probe(name):
     """让核心解析一个随机子域名，触发上游查询。mihomo 用 /dns/query；sing-box 的 Clash API 没有这个接口，
     改为向 dns-in(1053) 发 TXT 查询（A / AAAA 在 fake-ip 模式下直接返回假地址，不会查上游）"""
     try:
-        if active_core() == "singbox":
+        if active_core() in ("singbox", "honk"):
             udp_dns_query(name, qtype=16, timeout=10)
         else:
             core("GET", f"/dns/query?name={name}&type=A", timeout=10)
@@ -16317,6 +17900,9 @@ def core_ready():
         code, _ = core("GET", "/version", timeout=3)
         if code != 200:
             return False
+        from .sb_common import active_core
+        if active_core() == "honk":  # honk 没有 mixed 入站口：只看控制接口，出口 IP 查询退化为直连结果
+            return True
         with socket.create_connection(("127.0.0.1", MIXED), timeout=2):
             return True
     except Exception:
@@ -16671,7 +18257,7 @@ def startup_migrate():
         time.sleep(2)
     else:
         return
-    cur = {} if active_core() == "singbox" else read_json(os.path.join(CONF_DIR, "config.yaml"), None) or {}
+    cur = {} if active_core() in ("singbox", "honk") else read_json(os.path.join(CONF_DIR, "config.yaml"), None) or {}
     old = set(legacy_map())
     if any(g.get("name") in old for g in cur.get("proxy-groups") or []):
         snapshot_selections()
@@ -18128,7 +19714,7 @@ def eb_api_post(b):
     return 200, dict(v, message=msg)
 '''
 _SRC['shunt.webapi_base'] = '''"""HTTP 接口公共部分：路由表 ROUTES / @api_route、敏感值打码、状态视图、订阅缓存同步、启停任务等（webapi*.py 共用）"""
-import json, os, threading, time
+import json, os, re, threading, time
 from urllib.parse import urlparse
 
 from .errlog import log_err
@@ -18354,6 +19940,13 @@ def config_view(d=None, masked=True):
     d = d or load()
     if active_core(d) == "singbox":
         cfg = build_singbox(d)[0]
+    elif active_core(d) == "honk":
+        from .honk import build_honk
+        txt, warns = build_honk(d)
+        if masked:  # 节点 URI 含密码/uuid：整行掩盖，只留节点名
+            txt = re.sub(r"(?m)^(\\s*'[^']+'|\\s*[\\w-]+):\\s*'[a-z][\\w+.\\-]*://[^']*'", r"\\1: '***'", txt)
+            txt = re.sub(r"(?m)^(\\s*secret:\\s*)'[^']*'", r"\\1'***'", txt)
+        return txt + ("\\n# 兼容提示：\\n" + "\\n".join("# " + w for w in warns) if warns else "")
     else:
         cfg = build_config(d)
     if masked:
@@ -18497,7 +20090,7 @@ def sub_nodes_view(d):
         for x in (g.get("sub_nodes") or []) if isinstance(g, dict) else []:
             if isinstance(x, dict):
                 refs.setdefault((x.get("sub"), x.get("name")), []).append(g.get("name"))
-    if active_core(d) == "singbox":
+    if active_core(d) in ("singbox", "honk"):
         lists = {k: [(tag, str(p.get("name") or "")) for tag, p in v] for k, v in sb_sub_outbounds(d).items()}
     else:
         pn = provider_nodes()
@@ -18562,7 +20155,7 @@ def rs_drop_removed(prev):
 
 def sub_refetch(names):
     """sing-box 下重新下载 sub_caches_sync 返回的订阅；返回附加提示（失败原因）"""
-    if not names or active_core() != "singbox":
+    if not names or active_core() not in ("singbox", "honk"):
         return ""
     _, bad = sb_update_subs(names)
     return ("；订阅下载失败（稍后自动重试或在订阅页手动更新）：" + "；".join(bad)[:300]) if bad else ""
@@ -18588,7 +20181,7 @@ def removed_only_left(name, flt, exc, gone):
 
 RESTORE_KEYS = ("mode", "tproxy", "subs", "rules", "rulesets", "bypass", "tests", "sub_interval", "region_groups",
                 "nodes", "ipv6", "watchdog", "tg_token", "tg_chat", "proxy_mode", "tun", "log_limit", "adblock", "dns",
-                "devices", "schedule", "groups_cfg", "custom_groups", "sniffer", "gh_proxy")
+                "devices", "schedule", "groups_cfg", "custom_groups", "sniffer", "gh_proxy", "honk")
 
 
 def renames_note(renames):
@@ -18606,6 +20199,9 @@ def probe_data(d):
             n["proxy"]["name"], n["proxy"]["type"], n["proxy"]["server"], n["proxy"]["port"]
         if active_core(d) == "singbox":
             build_singbox(d)
+        elif active_core(d) == "honk":
+            from .honk import build_honk
+            build_honk(d)
     except Exception as e:
         log_err("保存前检查配置", e)
         return f"数据格式不正确，未保存：{type(e).__name__}: {e}"[:300]
@@ -18912,7 +20508,7 @@ from .webapi_base import api_route, mask_url, unmask, parse_node_items, sub_node
 
 def _subs_update(self, names):
     """更新订阅并核对地区分组（持 schedule.SUB_LOCK 调用）"""
-    if active_core() == "singbox":
+    if active_core() in ("singbox", "honk"):
         okl, bad = sb_update_subs(names)
         ok2, msg2 = refresh_regions()
         msg = ("已更新：" + "；".join(okl) if not bad else "更新失败：" + "；".join(bad)) + ("；" + msg2 if msg2 and "无变化" not in msg2 else "")
@@ -18964,7 +20560,7 @@ class SubsAPI:
                 re.compile(pat)
             except re.error as e:
                 return self.send(400, {"message": f"正则表达式无效：{pat}（{e}）"})
-        if (cur and cur.get("url") == url and active_core() != "singbox"
+        if (cur and cur.get("url") == url and active_core() not in ("singbox", "honk")
                 and (flt, exc) != (cur.get("filter") or "", cur.get("exclude", DEFAULT_EXCLUDE) or "")
                 and removed_only_left(name, flt, exc, sub_removed(cur))):
             return self.send(400, {"message": f"按新的筛选 / 排除规则，订阅「{name}」只剩已从订阅删除的节点，mihomo 会因为订阅里一个节点都没有而加载失败；"
@@ -18989,7 +20585,7 @@ class SubsAPI:
         """订阅已写入 data.json 后的流程：清旧缓存 → 下载 / 重载核心。api_subs_post 与面板账号登录共用"""
         if not cur or cur.get("url") != url:  # 新订阅 / 换了链接：旧链接留下的 mihomo 缓存不能再用（sing-box 下载失败时也会拿它兜底）
             drop_provider_cache(name)
-        if active_core() == "singbox":  # 先由面板下载节点，再生成配置
+        if active_core() in ("singbox", "honk"):  # 先由面板下载节点，再生成配置
             okl, bad = sb_update_subs([name])
             ok, msg = reload_core(prev)
             if ok and bad:
@@ -19112,7 +20708,7 @@ class SubsAPI:
         if not info["n"]:
             return self.send(200, {"message": done(0)})
         ok, msg = reload_core(prev)
-        if ok and active_core() != "singbox":
+        if ok and active_core() not in ("singbox", "honk"):
             # mihomo 的订阅节点名单要等核心按新 exclude-filter 重新加载 provider 后才变：稍后按新名单再核对一次策略组
             # （刚恢复的节点被策略组勾选过时补进去）；核心没在运行时 refresh_regions 不会把它拉起来
             refresh_later(8)
@@ -19291,7 +20887,7 @@ class RulesAPI:
             d = load()
             d["mode"] = mode
             save(d)
-            sb = active_core(d) == "singbox"
+            sb = active_core(d) in ("singbox", "honk")
             write_active_config(d)
         core("PATCH", "/configs", {"mode": mode.capitalize() if sb else mode})
         if mode == "global":
@@ -19304,7 +20900,9 @@ class RulesAPI:
         meta = ab_meta()
         rep = adblock.AD_STATS.report() if adblock.AD_STATS else {"today": 0, "top": [], "lists": {}, "days": []}
         lists = [dict(l, **{k: v for k, v in (meta.get(l["id"]) or {}).items()}, hits=rep["lists"].get(l["id"], 0)) for l in d["adblock"]["lists"]]
-        if active_core(d) == "singbox":  # sing-box 的 clash_api 没有规则集信息：按已转换好的规则集文件统计
+        if active_core(d) == "honk":  # honk 广告拦截走 category-ads-all，无规则集命中统计
+            loaded = {}
+        elif active_core(d) == "singbox":  # sing-box 的 clash_api 没有规则集信息：按已转换好的规则集文件统计
             loaded = sb_ab_loaded(d) if d["adblock"].get("enabled") else {}
         else:
             prov = (core_json("/providers/rules") or {}).get("providers") or {}
@@ -19506,7 +21104,7 @@ class SysAPI:
         groups, gmeta = state_groups(d)
         out = {"running": "started" in st or code == 200, "version": version, "groups": groups, "group_meta": gmeta,
                "nodes": state_nodes(d), "default_exclude": DEFAULT_EXCLUDE, "sched_events": list(SCHED["events"])[:20], "sub_sched": sub_sched_view(d),
-               "panel_version": PANEL_VERSION, "update_channel": "preview" if d.get("update_channel") == "preview" else "stable", "core": active_core(d), "sb_fork": sb_is_fork(),
+               "panel_version": PANEL_VERSION, "update_channel": d.get("update_channel") if d.get("update_channel") in CHANNELS else "stable", "core": active_core(d), "sb_fork": sb_is_fork(),
                "tun_gvisor": sb_has_gvisor() if active_core(d) == "singbox" else mh_has_gvisor(mh_bin(active_core(d))),
                "tun_native": active_core(d) == "singbox" and sb_tun_native(),
                "wd": {"status": WD["status"], "last_check": WD["last_check"], "events": list(WD["events"]),
@@ -19663,10 +21261,12 @@ class SysAPI:
         if active_core(d) == "singbox" and not SB_STATE["warn"]:
             SB_STATE["warn"] = build_singbox(d)[1]
         from .core_cache import current_variant, status as cache_status
+        from .honk import build_honk, honk_cfg, honk_version
+        honk_warn = build_honk(d)[1] if active_core(d) == "honk" else []
         return self.send(200, {"core": active_core(d), "variant": current_variant(), "cache": cache_status(),
-                               "versions": {"mihomo": bin_version(MIHOMO_BIN), "smart": bin_version(SMART_BIN), "singbox": sb_version()}, "fork": sb_is_fork(),
-                               "lgbm": os.path.isfile(LGBM_FILE),
-                               "warn": SB_STATE["warn"] if active_core(d) == "singbox" else [], "busy": CORE_UPD["busy"]})
+                               "versions": {"mihomo": bin_version(MIHOMO_BIN), "smart": bin_version(SMART_BIN), "singbox": sb_version(), "honk": honk_version()}, "fork": sb_is_fork(),
+                               "lgbm": os.path.isfile(LGBM_FILE), "honk_cfg": honk_cfg(d),
+                               "warn": SB_STATE["warn"] if active_core(d) == "singbox" else honk_warn, "busy": CORE_UPD["busy"]})
 
     @api_route("/api/coreswitch", "POST")
     def api_coreswitch_post(self, m, p, b, q):
@@ -19703,6 +21303,48 @@ class SysAPI:
             return self.send(400, {"message": f"当前已经是 {CORES[kind] if kind != 'singbox' else SB_VARIANTS.get(current_variant(), ('sing-box',))[0]}"})
         ok, msg = core_job_start(core_switch_job, kind, gh, var)
         return self.send(200 if ok else 409, {"message": msg})
+
+    @api_route("/api/honk/health", "GET")
+    def api_honk_health_get(self, m, p, b, q):
+        from .honk import honk_health
+        return self.send(200, {"items": honk_health()})
+
+    @api_route("/api/honk/preset", "POST")
+    def api_honk_preset_post(self, m, p, b, q):
+        from .honk import HONK_SCENARIOS, honk_cfg
+        cur = honk_cfg(load())
+        if "preset" in b:
+            cur["preset"] = bool(b["preset"])
+        sc = b.get("scenarios")
+        if isinstance(sc, dict):
+            keys = {x["key"] for x in HONK_SCENARIOS}
+            for k, v in sc.items():
+                if k in keys:
+                    cur["scenarios"][k] = bool(v)
+        if isinstance(b.get("check_interval"), (int, float)):
+            cur["check_interval"] = max(30, min(3600, int(b["check_interval"])))
+        prev = load()
+        update(lambda d: d.__setitem__("honk", cur))
+        if active_core() == "honk":
+            return self.reply(*reload_core(prev=prev))
+        return self.reply(True, "honk 分流策略预设已保存，切换到 honk 核心时生效")
+
+    @api_route("/api/honk/snapshots", "GET")
+    def api_honk_snapshots_get(self, m, p, b, q):
+        from .honk import honk_snapshots
+        return self.send(200, {"snapshots": honk_snapshots()})
+
+    @api_route("/api/honk/snapshots", "POST")
+    def api_honk_snapshots_post(self, m, p, b, q):
+        from .honk import honk_snapshot, honk_snapshot_restore
+        if b.get("action") == "restore":
+            ok, msg = honk_snapshot_restore(str(b.get("id") or ""))
+            if ok and active_core() == "honk":
+                from .sysopt import svc_restart
+                svc_restart(timeout=90)
+            return self.reply(ok, msg)
+        sid = honk_snapshot(str(b.get("label") or "手动快照"))
+        return self.reply(True, f"已保存 honk 配置快照 {sid}")
 
     @api_route("/api/coreupdate", "GET")
     def api_coreupdate_get(self, m, p, b, q):
@@ -19753,7 +21395,7 @@ class SysAPI:
             if ch not in CHANNELS:
                 return self.send(400, {"message": "未知的更新通道"})
             update(lambda d: d.__setitem__("update_channel", ch))
-            return self.send(200, {"message": "已切换到" + ("预览版" if ch == "preview" else "正式版") + "通道", "channel": ch})
+            return self.send(200, {"message": "已切换到" + {"preview": "预览版", "honk": "honk 实验版"}.get(ch, "正式版") + "通道", "channel": ch})
         d = load()
         ok, info = self_update(True, d.get("gh_proxy") or "", d.get("update_channel") or "stable")
         return self.send(200 if ok else 500, info)
@@ -20542,11 +22184,15 @@ class H(NodesAPI, SubsAPI, RulesAPI, SysAPI, BaseHTTPRequestHandler):
             # 方法由核心判断；sing-box 下单独拦。统一在这里回 405，不经过核心
             return self.send(405, {"message": "该接口只支持 POST"})
         # 透传到 mihomo external-controller
-        if p.startswith("/api/core/") and active_core() == "singbox":
+        if p.startswith("/api/core/") and active_core() in ("singbox", "honk"):
             sub = p[len("/api/core"):]
             if sub == "/providers/proxies" and m == "GET":
                 return self.send(200, sb_fake_providers(load()))
             if sub == "/providers/rules" and m == "GET":
+                if active_core() == "honk":
+                    return self.send(200, {"providers": {r["name"]: {"name": r["name"], "type": "Rule", "vehicleType": "HTTP",
+                        "behavior": str(r.get("behavior") or "domain").capitalize(), "ruleCount": None, "updatedAt": ""}
+                        for r in load().get("rulesets") or []}})
                 return self.send(200, sb_fake_rule_providers(load()))
             if sub.startswith("/providers/proxies/") and m == "PUT":
                 okl, bad = sb_update_subs([unquote(sub.rsplit("/", 1)[1])])
@@ -20575,7 +22221,10 @@ class H(NodesAPI, SubsAPI, RulesAPI, SysAPI, BaseHTTPRequestHandler):
             # 局域网里打开的恶意网页用一个 <img src=…/api/core/configs/geo> 就能让面板强制重下全部规则集并重载核心
             if (sub.startswith("/providers/rules/") and m == "PUT") or (sub == "/configs/geo" and m == "POST"):
                 d = load()
-                if sub.startswith("/providers/rules/"):
+                if active_core() == "honk":
+                    from .honk import honk_geo_sync
+                    bad = honk_geo_sync(d.get("gh_proxy") or "")
+                elif sub.startswith("/providers/rules/"):
                     code, bad = sb_update_ruleset(d, unquote(sub[len("/providers/rules/"):]))
                     if code >= 400:
                         return self.send(code, {"message": "；".join(bad)})
@@ -20586,7 +22235,7 @@ class H(NodesAPI, SubsAPI, RulesAPI, SysAPI, BaseHTTPRequestHandler):
             if sub.startswith("/configs") and m == "PUT":
                 return self.reply(*reload_core(force=True))
             if sub == "/upgrade":
-                return self.send(400, {"message": "请在 设置 → 核心 → 内核更新 里更新 sing-box"})
+                return self.send(400, {"message": "请在 设置 → 核心 → 内核更新 里更新 " + CORES[active_core()]})
         if p.startswith("/api/core/providers/rules/") and m == "PUT":
             # v9.2.11：同地址被合并的规则集（配置里没有它的 rule-provider）更新实际生效的那个；以前 mihomo 回 404 resource not found
             nm = unquote(p[len("/api/core/providers/rules/"):])
@@ -20601,6 +22250,38 @@ class H(NodesAPI, SubsAPI, RulesAPI, SysAPI, BaseHTTPRequestHandler):
             if m_sel:
                 note_pick(unquote(m_sel.group(1)), b.get("name"))
             return self.send(code, raw or b"{}")
+        if p == "/api/coreupdate" and m == "GET" and (q1(parse_qs(q), "core") or active_core()) == "honk":
+            from .honk import HONK_BIN, honk_remote_version, honk_version
+            info = {"current": honk_version() or "未安装", "arch": os.uname().machine, "channel": "stable",
+                    "backup": honk_version(HONK_BIN + ".bak"), "remote": "", "busy": CORE_UPD["busy"], "core": "honk"}
+            try:
+                info["remote"] = honk_remote_version(load().get("gh_proxy") or "")
+            except Exception as e:
+                info["message"] = "获取最新版本失败：" + str(e)
+                return self.send(502, info)
+            info["latest"] = info["remote"] == honk_version()
+            return self.send(200, info)
+        if p == "/api/coreupdate" and m == "POST" and (b.get("core") or active_core()) == "honk":
+            from .honk import HONK_BIN, honk_version
+            from .sb_switch import honk_update_job
+            if b.get("action") == "rollback":
+                if not honk_version(HONK_BIN + ".bak"):
+                    return self.send(400, {"message": "没有可回滚的 honk-core 备份"})
+                if not upd_begin("core"):
+                    return self.send(409, {"message": upd_busy_msg()})
+                try:
+                    tmp = HONK_BIN + ".swap"
+                    shutil.copy2(HONK_BIN, tmp)
+                    os.replace(HONK_BIN + ".bak", HONK_BIN)
+                    os.replace(tmp, HONK_BIN + ".bak")
+                    manual = active_core() == "honk" and WD["manual_stop"]
+                    if active_core() == "honk" and not manual:
+                        svc_restart(timeout=90)
+                finally:
+                    CORE_UPD["busy"] = False
+                return self.reply(True, f"已回滚到 honk-core {honk_version()}" + (f"（{MANUAL_NOTE}）" if manual else ""))
+            ok, msg = core_job_start(honk_update_job, load().get("gh_proxy") or "", bool(b.get("force")))
+            return self.send(200 if ok else 409, {"message": msg})
         if p == "/api/coreupdate" and m == "GET" and (q1(parse_qs(q), "core") or active_core()) == "singbox":
             ch = q1(parse_qs(q), "channel", default="stable")
             if ch not in SB_CHANNELS:

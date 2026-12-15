@@ -9,6 +9,8 @@
 #          环境变量 TPENV_FILE：直接读这个文件里的参数（面板 / --gen 预先写好），不再起 Python 跑 --tpenv
 #          环境变量 WAIT_PID：核心 pid 文件。先等核心监听好端口再挂规则，核心已退出则不挂（init.d 的 start_post 用）
 #   leftovers  （或 stop leftovers）没有核心进程时清掉核心被 KILL 后残留的 TUN 策略路由与 auto-redirect 表（init.d 的 stop_post 用）
+# honk 核心（/etc/mihomo-panel/core 为 honk）用 eBPF 自己做透明代理，不需要本脚本的 nftables 规则：
+# apply 时直接撤掉旧规则并退出说明；stop / leftovers 照常（切回 mihomo / sing-box 前的清理仍靠它们）
 TPROXY_PORT=7893
 DNS_PORT=1053
 MARK=0x162
@@ -251,7 +253,7 @@ leftovers() {
   R4=$(ip -4 rule show 2>/dev/null | grep -c "lookup 2022"); R6=$(ip -6 rule show 2>/dev/null | grep -c "lookup 2022")
   [ -z "$T" ] && [ "${R4:-0}" = 0 ] && [ "${R6:-0}" = 0 ] && return 0
   command -v pidof >/dev/null 2>&1 || return 0
-  pidof mihomo mihomo-smart sing-box >/dev/null 2>&1 && return 0
+  pidof mihomo mihomo-smart sing-box honk-core >/dev/null 2>&1 && return 0
   echo "$T" | grep -q "inet sing-box" && nft delete table inet sing-box 2>/dev/null
   # inet mihomo：mihomo auto-redirect 的表（本脚本旧版的同名表含 bypass_mac，由 drop_legacy 处理，这里不碰）
   if echo "$T" | grep -q "inet mihomo" && ! nft list set inet mihomo bypass_mac >/dev/null 2>&1; then
@@ -281,6 +283,13 @@ case "$1" in
   status) status ;;
   leftovers) leftovers ;;
   apply)
+    # honk 模式：eBPF 已接管透明代理，nftables 规则只会和它打架。先撤旧规则（切内核前的残留）再退出；
+    # 必须在 load_env / wait_ready 之前判断——honk 不监听 1053 / 7893，等端口只会白等 10 秒
+    if [ "$(cat /etc/mihomo-panel/core 2>/dev/null)" = honk ]; then
+      stop
+      echo "honk 核心：透明代理由 eBPF 接管，nftables 规则不加载（旧规则已撤）"
+      exit 0
+    fi
     load_env
     wait_ready || exit 1
     case "$MODE" in

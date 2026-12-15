@@ -1256,8 +1256,8 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
         <div class="dsc">按节点名称识别地区，只为确实有节点的地区生成「🇯🇵 日本竞技」分组（每分钟测速，始终用延迟最低的节点），节点 ≥2 个的地区再生成「⚖️ 日本哈希」负载均衡组（一致性哈希）。「🚀 节点选择」只包含：各地区竞技 → 各地区负载均衡 → 🖐️ 手动选择 → ⚡ 全局自动选择 → 🏠 直连。</div></div>
         <label class="sw"><input type="checkbox" id="gc-on"><span></span></label></div>
       <div id="gc-box">
-      <div class="opt"><div class="sp"><div class="t">「负载均衡」组</div><div class="dsc">节点 ≥2 个的地区各生成一个 <code>⚖️ 日本哈希</code>：一致性哈希，同一目标域名固定走同一节点，会话稳定，不会因 IP 变化被要求重新登录<br>「竞技」组始终生成（url-test）<div class="warn hide" id="gc-lb-sb">当前内核是官方 sing-box：没有负载均衡组，地区的哈希组并入同地区「竞技」；换成「内核更新 → sing-box 魔改版」即可多节点聚合</div><div class="ok small hide" id="gc-lb-fork">当前是魔改版 sing-box 内核：哈希组按 loadbalance 运行（多节点聚合）</div></div></div><label class="sw sm"><input type="checkbox" id="gc-lb"><span></span></label></div>
-      <div class="opt"><div class="sp"><div class="t">「⚖️ 轮询」组（多线程下载叠加带宽）</div><div class="dsc">节点 ≥2 个的地区各生成一个 <code>⚖️ 日本轮询</code>、<code>⚖️ 美国轮询</code>、<code>⚖️ 香港轮询</code>…，放进「🚀 节点选择」和各分流组的候选：每条新连接换该地区的下一个节点，多线程下载（IDM、aria2、Steam、测速）能叠加多个节点的带宽，不健康的节点自动跳过<br><b>只对多连接下载有叠加效果</b>，单连接下载不会变快；登录类网站、银行、支付、游戏、视频不要用（出口 IP 每条连接都变，容易掉登录或触发风控）<br>不会自动改现有选择：在「🚀 节点选择」或「分流规则」里手动选它<div class="warn hide" id="gc-rr-sb">当前是官方 sing-box 内核：不支持负载均衡，地区轮询组并入同地区「竞技」（只走一个节点，不叠加）；换成「内核更新 → sing-box 魔改版」（reF1nd / MiChongs）即可轮询</div><div class="ok small hide" id="gc-rr-fork">当前是魔改版 sing-box 内核：按 loadbalance round-robin 运行</div></div></div><label class="sw sm"><input type="checkbox" id="gc-rr"><span></span></label></div>
+      <div class="opt"><div class="sp"><div class="t">「负载均衡」组</div><div class="dsc">节点 ≥2 个的地区各生成一个 <code>⚖️ 日本哈希</code>：一致性哈希，同一目标域名固定走同一节点，会话稳定，不会因 IP 变化被要求重新登录<br>「竞技」组始终生成（url-test）<div class="warn hide" id="gc-lb-sb">当前内核是官方 sing-box：没有负载均衡组，地区的哈希组并入同地区「竞技」；换成「内核更新 → sing-box 魔改版」即可多节点聚合</div><div class="warn hide" id="gc-lb-honk">当前内核是 honk：地区「竞技」组按 urltest 运行；honk 组不能嵌套，「🚀 节点选择」直接列全部节点手动选，自动测速请选地区竞技 / ⚡ 全局自动选择，规则也可直接指向它们</div><div class="ok small hide" id="gc-lb-fork">当前是魔改版 sing-box 内核：哈希组按 loadbalance 运行（多节点聚合）</div></div></div><label class="sw sm"><input type="checkbox" id="gc-lb"><span></span></label></div>
+      <div class="opt"><div class="sp"><div class="t">「⚖️ 轮询」组（多线程下载叠加带宽）</div><div class="dsc">节点 ≥2 个的地区各生成一个 <code>⚖️ 日本轮询</code>、<code>⚖️ 美国轮询</code>、<code>⚖️ 香港轮询</code>…，放进「🚀 节点选择」和各分流组的候选：每条新连接换该地区的下一个节点，多线程下载（IDM、aria2、Steam、测速）能叠加多个节点的带宽，不健康的节点自动跳过<br><b>只对多连接下载有叠加效果</b>，单连接下载不会变快；登录类网站、银行、支付、游戏、视频不要用（出口 IP 每条连接都变，容易掉登录或触发风控）<br>不会自动改现有选择：在「🚀 节点选择」或「分流规则」里手动选它<div class="warn hide" id="gc-rr-sb">当前是官方 sing-box 内核：不支持负载均衡，地区轮询组并入同地区「竞技」（只走一个节点，不叠加）；换成「内核更新 → sing-box 魔改版」（reF1nd / MiChongs）即可轮询</div><div class="warn hide" id="gc-rr-honk">当前内核是 honk：地区轮询 / 哈希组不单独生成，引用它们会自动指向同地区竞技组</div><div class="ok small hide" id="gc-rr-fork">当前是魔改版 sing-box 内核：按 loadbalance round-robin 运行</div></div></div><label class="sw sm"><input type="checkbox" id="gc-rr"><span></span></label></div>
       <div class="opt"><div class="sp"><div class="t">识别扩展地区</div><div class="dsc">韩国、英国、德国、法国、荷兰、加拿大、澳大利亚、俄罗斯、印度、土耳其、东南亚、南美等</div></div><label class="sw sm"><input type="checkbox" id="gc-extra"><span></span></label></div>
       <div class="opt"><div class="sp"><div class="t">「🌐 其他」分组</div><div class="dsc">收纳未识别出地区的节点（<code>🌐 其他竞技</code>）</div></div><label class="sw sm"><input type="checkbox" id="gc-other"><span></span></label></div>
       <div class="opt"><div class="sp"><div class="t">LightGBM 模型（仅 mihomo Smart）</div><div class="dsc">Smart 竞技组用模型预测节点权重；开启后自动下载 Model.bin（约 9 MB），其他内核下不生效</div></div><button class="btn g sm" onclick="lgbmUpdate(this)">更新模型</button><label class="sw sm"><input type="checkbox" id="gc-lgbm"><span></span></label></div>
@@ -1617,7 +1617,7 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
         </div></div></div>
     <div data-sg="bak" class="card"><div class="row"><h3 class="sp" style="margin:0">面板更新</h3><span class="tag" id="pv"></span></div>
       <div class="mut small" style="margin:4px 0 8px">从 GitHub 仓库 <a href="https://github.com/Skycnhe/Shunt-release" target="_blank" rel="noopener" style="word-break:break-all">https://github.com/Skycnhe/Shunt-release</a>（分支 shunt）获取最新面板文件：先经 mihomo 代理下载，失败再直连；国内可填加速地址。更新前自动校验并备份，可一键回滚。预览版通道取同仓库的「-preview」分支（最新测试提交，版本号形如 v8.10.30-preview.N+提交号），切回正式版后点「立即更新」即装回正式版。</div>
-      <div class="row"><select id="upd-ch" onchange="setUpdChannel(this.value)" title="更新通道"><option value="stable">正式版</option><option value="preview">预览版</option></select><input id="gh-proxy" placeholder="GitHub 加速（可空），如 https://ghfast.top/" class="sp"><button class="btn g" onclick="checkUpdate()" id="upd-chk">检查更新</button></div>
+      <div class="row"><select id="upd-ch" onchange="setUpdChannel(this.value)" title="更新通道"><option value="stable">正式版</option><option value="preview">预览版</option><option value="honk">honk 实验版</option></select><input id="gh-proxy" placeholder="GitHub 加速（可空），如 https://ghfast.top/" class="sp"><button class="btn g" onclick="checkUpdate()" id="upd-chk">检查更新</button></div>
       <div class="row mt"><input id="gh-token" type="password" autocomplete="off" onchange="saveGhProxy().then(()=>toast('已保存')).catch(e=>toast(e.message))" placeholder="GitHub Token（可空），如 ghp_xxxx" class="sp"></div>
       <div class="mut small" style="margin-top:4px">查内核 / 面板版本要用 GitHub API，未登录每个 IP 每小时只有 60 次，机场出口常被别人用完（HTTP 403 rate limit）。填一个不勾任何权限的 Token（GitHub → Settings → Developer settings → Personal access tokens）可提高到每小时 5000 次；只发给 api.github.com，不进备份。限流时面板也会改从 GitHub 发布页取版本号</div>
       <div id="upd-r" class="small mt"></div>
@@ -2008,7 +2008,8 @@ async function qsTest(b){b.disabled=true;b.classList.add('busy');b.textContent='
   const gs=[SEL].concat((PROXIES[SEL]?.all||[]).filter(n=>PROXIES[n]?.all));
   await Promise.all(gs.map(testGroupKeep));
   b.disabled=false;b.classList.remove('busy');b.textContent='测速';loadQS()}
-function renderPMStat(){$('#s-pm').textContent=PM_TXT[STATE.proxy_mode]||'-';
+function renderPMStat(){if(STATE.core==='honk'){$('#s-pm').textContent='honk eBPF';$('#s-pm2').textContent='内核透明代理 · 无 7890 / FakeIP';return}
+  $('#s-pm').textContent=PM_TXT[STATE.proxy_mode]||'-';
   $('#s-pm2').textContent=STATE.proxy_mode==='tun'?`${tunName(tunEff(STATE.tun.stack))}${tunNoGv(STATE.tun.stack)?'（无 gVisor）':''} · ${STATE.tun.device}`:STATE.proxy_mode==='tproxy'?('nftables'+(STATE.ipv6?' · IPv4+IPv6':' · IPv4')):'仅 7890 端口可用'}
 // 迷你曲线：平滑折线 + 渐变填充，null 视为缺数据跳过
 function spark(vals,col,empty){let pts=vals.map((v,i)=>[i,v]).filter(p=>p[1]!=null);
@@ -2318,7 +2319,7 @@ let GI=null,CGF=null,GCF={},_pv=0,SN={subs:[]};
 const TYN={'select':'手动选择','url-test':'自动测速','fallback':'故障转移','load-balance':'负载均衡'};
 const TYC={'select':'k-sel','url-test':'k-auto','fallback':'k-fb','load-balance':'k-lb'};
 async function loadGroupsPage(){try{[GI]=await Promise.all([api('/api/groups'),loadState().catch(()=>{}),loadSN()])}catch(e){return toast(e.message)}
-  GCF=Object.assign({},GI.cfg,{on:GI.region_groups});renderGC();renderRegions();renderCGList();if(CGF)renderCGSChosen();$('#gc-rr-sb').classList.toggle('hide',GI.core!=='singbox'||!!GI.fork);$('#gc-rr-fork').classList.toggle('hide',GI.core!=='singbox'||!GI.fork);$('#gc-lb-sb').classList.toggle('hide',GI.core!=='singbox'||!!GI.fork);$('#gc-lb-fork').classList.toggle('hide',!GI.fork);ggLoad()}
+  GCF=Object.assign({},GI.cfg,{on:GI.region_groups});renderGC();renderRegions();renderCGList();if(CGF)renderCGSChosen();$('#gc-rr-sb').classList.toggle('hide',GI.core!=='singbox'||!!GI.fork);$('#gc-rr-fork').classList.toggle('hide',GI.core!=='singbox'||!GI.fork);$('#gc-lb-sb').classList.toggle('hide',GI.core!=='singbox'||!!GI.fork);$('#gc-lb-fork').classList.toggle('hide',!GI.fork);$('#gc-lb-honk').classList.toggle('hide',GI.core!=='honk');$('#gc-rr-honk').classList.toggle('hide',GI.core!=='honk');ggLoad()}
 // 🛡️ Google 专用组开关：后端早有 /api/gguard，以前页面上没有入口，关不掉
 async function ggLoad(){const cb=$('#gc-gg');if(!cb)return;let j;try{j=await api('/api/gguard')}catch(e){return}cb.checked=!!j.on;
   cb.onchange=async e=>{const on=e.target.checked;cb.disabled=true;toast('正在校验并应用…');try{const r=await api('/api/gguard','POST',{action:on?'on':'off'});toast(r.message)}catch(x){toast(x.message);cb.checked=!on}cb.disabled=false}}
@@ -2743,7 +2744,7 @@ async function renderSettings(){renderSG();renderLook();await loadState().catch(
     try{const j=await api('/api/https','PUT',{enable:v});toast(j.message+'，3 秒后跳转');setTimeout(()=>location.href=`${j.scheme}://${location.host}/`,3000)}catch(e){toast(e.message);throw e}});
   fillSchedule();loadLogInfo();loadHistory();loadBackups();fillHealthCfg();fillBwCfg();
   sw('#sniff',STATE.sniffer!==false,v=>saveSettings({sniffer:v},'域名嗅探已'+(v?'开启':'关闭')));
-  loadSysopt();$('#pv').textContent='当前 v'+(STATE.panel_version||'-')+(STATE.update_channel==='preview'?' · 预览通道':'');if($('#upd-ch'))$('#upd-ch').value=STATE.update_channel||'stable';
+  loadSysopt();$('#pv').textContent='当前 v'+(STATE.panel_version||'-')+(STATE.update_channel==='preview'?' · 预览通道':STATE.update_channel==='honk'?' · honk 实验通道':'');if($('#upd-ch'))$('#upd-ch').value=STATE.update_channel||'stable';
   if(!CORE_POLL)api('/api/coreupdate/status').then(j=>{if(j.busy)corePoll()}).catch(()=>{});if(document.activeElement!==$('#gh-proxy'))$('#gh-proxy').value=STATE.gh_proxy||'';if(document.activeElement!==$('#gh-token'))$('#gh-token').value=STATE.gh_token||'';
   segv('#log-limit',STATE.log_limit,v=>saveSettings({log_limit:+v},'日志上限已设为 '+v+' MB').then(renderSettings).catch(()=>{}));
   await loadDevs();$('#dev-names').value=Object.entries(STATE.devices||{}).map(([k,v])=>k+' = '+v).join('\n')}
@@ -2786,7 +2787,7 @@ function dirty(){DNS_DIRTY=true;$('#dns-dirty').classList.remove('hide')}
 function renderDNS(){const f=DNSF;$('#dns-dirty').classList.toggle('hide',!DNS_DIRTY);
   segv('#dns-mode',f.mode,v=>{f.mode=v;dirty();renderDNS()});segv('#dns-cache',f.cache,v=>{f.cache=v;dirty();renderDNS()});
   [['#dns-policy','policy'],['#dns-rr','respect_rules'],['#dns-bb','block_bypass']].forEach(([k,n])=>{$(k).checked=!!f[n];$(k).onchange=e=>{f[n]=e.target.checked;dirty()}});
-  $('#dns-lists').innerHTML=DNS_LISTS.filter(L=>!L.ff||f.mode==='fake-ip').map(L=>{const arr=f[L.k]||[];
+  $('#dns-lists').innerHTML=(STATE.core==='honk'?'<div class="warn small" style="margin-bottom:8px">honk 模式：只取直连 / 代理 DNS 列表的第一个服务器生成 dns upstream（国内直连、国外经 proxy 组），FakeIP / hosts / 自定义策略不生效；切回 mihomo / sing-box 后恢复。</div>':'')+DNS_LISTS.filter(L=>!L.ff||f.mode==='fake-ip').map(L=>{const arr=f[L.k]||[];
     return `<div class="lbox"><div class="lhead"><b>${L.t}</b><span class="mut small">${arr.length} 项</span></div><div class="dsc">${esc(L.d)}${L.k==='pserver'&&!arr.length?' · <span class="ok">当前使用直连 DNS</span>':''}</div>
     <div class="lrows" data-k="${L.k}">${arr.map((v,i)=>`<div class="lrow" draggable="true" data-i="${i}"><span class="grip" title="拖动排序">⋮⋮</span><span class="li">${i+1}</span><code class="lv">${esc(v)}</code>
       <button class="lb" title="上移" ${i?'':'disabled'} onclick="dnsMove('${L.k}',${i},-1)">↑</button><button class="lb" title="下移" ${i<arr.length-1?'':'disabled'} onclick="dnsMove('${L.k}',${i},1)">↓</button><button class="lb del" title="删除" onclick="dnsDel('${L.k}',${i})">✕</button></div>`).join('')||'<div class="mut small" style="padding:6px 2px">（空）</div>'}</div>
@@ -2832,7 +2833,7 @@ async function saveDNS(btn){const f=DNSF,body={mode:f.mode,cache:f.cache,policy:
 async function resetDNS(){if(!confirm('恢复默认 DNS 设置？（hosts 与自定义策略会清空）'))return;try{const j=await api('/api/dns','PUT',{reset:true});toast(j.message);await loadState();fillDNS();renderDNS()}catch(e){toast(e.message)}}
 async function applyAntiLeak(){if(!confirm('一键应用防泄露设置？\n· fake-ip + respect-rules\n· 未知 / 国外域名走代理 DNS，国内域名走直连 DNS\n· 从代理 DNS 移除国内解析器，删除把国外域名交给国内 DNS 的自定义策略\n· 开启「阻止客户端绕过 DNS」与域名嗅探'))return;
   try{toast('正在校验并应用…');const j=await api('/api/dns','PUT',{preset:'antileak'});toast(j.message);await loadState();fillDNS();renderDNS();leakCheck()}catch(e){toast(e.message)}}
-async function flushDNS(){try{await core('/cache/dns/flush','POST');toast('DNS 缓存已清空')}catch(e){toast(e.message)}}
+async function flushDNS(){if(STATE.core==='honk')return toast('honk 不支持通过 Clash API 清空 DNS 缓存，重启核心可清空');try{await core('/cache/dns/flush','POST');toast('DNS 缓存已清空')}catch(e){toast(e.message)}}
 async function leakCheck(){const b=$('#leak-btn');b.disabled=true;b.textContent='检测中…';$('#leak-r').innerHTML='<span class="mut small">正在检查配置并在线测试，约需 10 秒…</span>';
   try{const r=await api('/api/dnsleak');const lv=r.live;
     let h=`<div class="small ${r.bad?'bad':r.warn?'warn':'ok'}" style="margin:2px 0 4px;font-weight:600">${r.bad?'● 发现 '+r.bad+' 项泄露风险':r.warn?'● 未发现泄露，'+r.warn+' 项建议优化':'● 未发现泄露'}</div>`;
@@ -2933,7 +2934,7 @@ async function svc(a){if(a==='stop'&&!confirm('停止代理核心？\n停止后�
     toast(s.busy?SVC_TXT[s.act||a]+'仍在进行，请稍后刷新':(s.message||'完成'))}
   catch(e){toast(e.message)}
   finally{svcBusy(false,a);STATE_VER=-1;try{await loadState()}catch(e){}}}
-async function flushFake(){try{await core('/cache/fakeip/flush','POST');toast('已清空')}catch(e){toast(e.message)}}
+async function flushFake(){if(STATE.core==='honk')return toast('honk 没有 FakeIP，无需清空');try{await core('/cache/fakeip/flush','POST');toast('已清空')}catch(e){toast(e.message)}}
 function saveTg(){saveSettings({tg_token:$('#tg-token').value.trim(),tg_chat:$('#tg-chat').value.trim()},'Telegram 设置已保存').catch(()=>{})}
 async function tgTest(btn){return busyBtn(btn,async()=>{try{toast('发送中…');const j=await api('/api/tg/test','POST',{tg_token:$('#tg-token').value.trim(),tg_chat:$('#tg-chat').value.trim()});toast(j.message)}catch(e){toast(e.message)}})}
 
@@ -2945,18 +2946,18 @@ function findCfg(){const q=$('#cfg-q').value.trim().toLowerCase();const el=$('#c
   if(!q){el.textContent=CFG_TXT;return}const ls=CFG_TXT.split('\n');const hit=ls.map((l,i)=>[i,l]).filter(([,l])=>l.toLowerCase().includes(q));
   el.textContent=hit.length?hit.slice(0,400).map(([i,l])=>String(i+1).padStart(5)+'  '+l).join('\n'):'无匹配'}
 async function downloadConfig(){try{const r=await fetch('/api/config?download=1',{headers:{'X-Shunt':'1'}});if(!r.ok)throw new Error('HTTP '+r.status);
-  const a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());a.download=STATE.core==='singbox'?'config.json':'config.yaml';a.click()}catch(e){toast(e.message)}}
+  const a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());a.download=STATE.core==='honk'?'config.dae':STATE.core==='singbox'?'config.json':'config.yaml';a.click()}catch(e){toast(e.message)}}
 // GitHub 加速地址和 Token 一起保存：没改就不发请求；Token 框里是打码值时后端当作没改
 async function saveGhProxy(){const v=$('#gh-proxy').value.trim(),t=$('#gh-token')?$('#gh-token').value.trim():(STATE.gh_token||''),b={};
   if(v!==(STATE.gh_proxy||''))b.gh_proxy=v;if(t!==(STATE.gh_token||''))b.gh_token=t;if(Object.keys(b).length){await api('/api/settings','PUT',b);await loadState()}}
 // 更新通道：正式版 / 预览版（保存到 data.json，切换后立即检查一次；从预览切回正式版时「立即更新」装回正式版）
 async function setUpdChannel(v){try{const j=await api('/api/selfupdate','POST',{action:'channel',channel:v});toast(j.message);localStorage.removeItem('ver-panel');await loadState();
-  $('#pv').textContent='当前 v'+(STATE.panel_version||'-')+(v==='preview'?' · 预览通道':'');checkUpdate()}catch(e){toast(e.message);$('#upd-ch').value=STATE.update_channel||'stable'}}
+  $('#pv').textContent='当前 v'+(STATE.panel_version||'-')+(v==='preview'?' · 预览通道':v==='honk'?' · honk 实验通道':'');checkUpdate()}catch(e){toast(e.message);$('#upd-ch').value=STATE.update_channel||'stable'}}
 // 校验说明：GitHub API 不可用改用 SHA256SUMS 校验（note），或连校验清单也拿不到、未校验下载（warning，写明原因）
 function updNote(j){const t=j.warning||j.note;if(t)$('#upd-r').insertAdjacentHTML('beforeend',`<div class="${j.warning?'warn':'mut'}" style="margin-top:4px">${esc(t)}</div>`)}
 async function checkUpdate(){const b=$('#upd-chk');b.disabled=true;$('#upd-r').innerHTML='<span class="mut">正在检查…</span>';
   try{await saveGhProxy();const j=await api('/api/selfupdate');verSave('panel','v'+j.current,j.remote||'',!!(j.changed&&j.changed.length));
-    const ch=j.changed||[];$('#upd-r').innerHTML=ch.length?`<span class="warn">● 有更新</span> ${j.channel==='preview'?'预览版':'正式版'} v${esc(j.remote)}${j.commit?' ('+esc(j.commit.slice(0,7))+')':''}（当前 v${esc(j.current)}），变更文件：${ch.map(esc).join('、')}`:`<span class="ok">● 已是最新</span> v${esc(j.current)}`;updNote(j)}
+    const ch=j.changed||[];$('#upd-r').innerHTML=ch.length?`<span class="warn">● 有更新</span> ${j.channel==='preview'?'预览版':j.channel==='honk'?'honk 实验版':'正式版'} v${esc(j.remote)}${j.commit?' ('+esc(j.commit.slice(0,7))+')':''}（当前 v${esc(j.current)}），变更文件：${ch.map(esc).join('、')}`:`<span class="ok">● 已是最新</span> v${esc(j.current)}`;updNote(j)}
   catch(e){$('#upd-r').innerHTML=`<span class="bad">${esc(e.message)}</span>`}b.disabled=false}
 async function doUpdate(){if(!confirm('从 GitHub 下载并更新面板文件？更新后面板自动重启（核心不受影响）。'))return;const b=$('#upd-btn');b.disabled=true;
   $('#upd-r').innerHTML='<span class="mut">正在下载并校验…</span>';
@@ -2990,7 +2991,7 @@ async function speedTest(via,b){b.disabled=true;const r=$('#sp-r'),lab=via==='pr
 
 // 内核更新
 let CORE_POLL=null;
-const CORE_LABEL={mihomo:'mihomo',smart:'mihomo Smart',singbox:'sing-box'};
+const CORE_LABEL={mihomo:'mihomo',smart:'mihomo Smart',singbox:'sing-box',honk:'honk'};
 // sing-box 版本号 → 是哪个版本：官方稳定版 / 官方预览版 / 魔改版 reF1nd / 魔改版 MiChongs（按版本号后缀认）
 function sbKind(v){v=String(v||'');if(!v||v==='-'||v==='未安装')return '';if(/^\d+\.\d+\.\d+$/.test(v))return '官方稳定版';
   if(/^\d+\.\d+\.\d+-(alpha|beta|rc)\.\d+$/.test(v))return '官方预览版';if(/xiaobaf/i.test(v))return '魔改版 MiChongs';if(/reF1nd/i.test(v))return /alpha|beta|rc/i.test(v)?'魔改版 reF1nd 预览版':'魔改版 reF1nd 正式版';return '魔改版'}
@@ -3010,7 +3011,7 @@ let SW_SEL='',SW_J=null;
 const swKey=j=>j.core==='singbox'?'singbox:'+(j.variant||'official'):j.core;
 const swLabel=k=>{if(!k.startsWith('singbox:'))return CORE_LABEL[k];const it=((SW_J&&SW_J.cache||{}).items||[]).find(x=>x.id==='sb_'+k.slice(8));return it?it.label:'sing-box'};
 async function loadCoreSw(){try{const j=await api('/api/coreswitch');SW_J=j;const v=j.versions||{},c=j.cache||{items:[]};
-    const keys=['mihomo','smart'].concat(c.items.filter(x=>x.variant).map(x=>'singbox:'+x.variant));
+    const keys=['mihomo','smart'].concat(c.items.filter(x=>x.variant).map(x=>'singbox:'+x.variant)).concat(['honk']);
     $('#sw-seg').innerHTML=keys.map(k=>`<button data-v="${k}">${esc(swLabel(k).replace(/^sing-box /,'sing-box '))}</button>`).join('');
     $('#sw-cur').textContent='当前 '+swLabel(swKey(j));
     $('#sw-ver').innerHTML=j.core==='smart'?'LightGBM 模型 '+(j.lgbm?'已下载':'<span class="mut">未下载</span>'):'';
@@ -3039,7 +3040,9 @@ function swRender(j){const to=SW_SEL,diff=to!==swKey(j);$('#sw-btn').disabled=!d
     '<li>GEO 与规则集改用 .srs 格式，由面板下载；mihomo 专用的 .mrs 规则集（MetaCubeX 的除外）无法使用</li>'+
     '<li>每组 DNS 只用列表里的第一个服务器；hosts 只支持精确域名 → IP</li>'+
     '<li>URLTest 组不能手动固定节点</li></ul>';
-  let h='';if(j.core==='singbox'&&(j.warn||[]).length)h+='<div class="warn">当前配置的兼容提示：</div><ul style="margin:4px 0 8px 18px;padding:0">'+j.warn.map(w=>`<li>${esc(w)}</li>`).join('')+'</ul>';
+  let h='';if(j.core==='honk'&&(j.warn||[]).length)h+='<div class="warn">当前配置的兼容提示：</div><ul style="margin:4px 0 8px 18px;padding:0">'+j.warn.map(w=>`<li>${esc(w)}</li>`).join('')+'</ul>';
+  if(to==='honk'||j.core==='honk')h+=honkNote(j);
+  if(j.core==='singbox'&&(j.warn||[]).length)h+='<div class="warn">当前配置的兼容提示：</div><ul style="margin:4px 0 8px 18px;padding:0">'+j.warn.map(w=>`<li>${esc(w)}</li>`).join('')+'</ul>';
   if(to.startsWith('singbox')||j.core==='singbox')h+=sbNote;
   if(to==='smart'||j.core==='smart')h+='<div class="warn">mihomo Smart（vernesong/mihomo 预览版）：</div><ul style="margin:4px 0 0 18px;padding:0">'+
     '<li>地区「竞技」组和「⚡ 全局自动选择」改用 smart 类型：按延迟、丢包、速度综合打分选节点；切回 mihomo 时自动恢复 url-test</li>'+
@@ -3064,6 +3067,38 @@ function corePoll(){$('#sw-prog').classList.remove('hide');$('#sw-btn').disabled
   CORE_POLL=setInterval(tick,1500);tick()}
 async function rollbackPanel(){if(!confirm('回滚到上次更新前的面板版本？'))return;try{const j=await api('/api/selfupdate','POST',{action:'rollback'});toast(j.message);setTimeout(()=>location.reload(),5000)}catch(e){toast(e.message)}}
 async function swClean(){if(!confirm('只保留正在使用的内核：删除缓存的其他版本和内核更新留下的旧版本备份。之后切换到别的版本需要重新下载，也不能再一键回滚到旧版本。继续？'))return;try{const j=await api('/api/coreswitch','POST',{action:'clean'});toast(j.message)}catch(e){toast(e.message)}loadCoreSw()}
+
+// honk 核心：差异说明 + 系统体检 + HonkLoom 分流策略预设 + 配置快照（融进现有核心卡片）
+const HONK_SC=[['private','私有地址直连'],['ads','广告拒绝 category-ads-all'],['quic','阻断 QUIC(UDP 443)'],['ai','AI 服务走 ai_service 组'],['media','流媒体走 streaming 组'],['steam','Steam 国内直连'],['china','国内直连']];
+function honkNote(j){const cfg=j.honk_cfg||{preset:true,scenarios:{}},sc=cfg.scenarios||{};
+  return '<div class="warn">honk 核心（eBPF 透明代理，实验）：</div><ul style="margin:4px 0 8px 18px;padding:0">'
+  +'<li>要求宿主机内核 6.12+、BTF、bpffs；PVE LXC 需特权容器（tun + bpffs 挂载），先点「系统体检」确认</li>'
+  +'<li>订阅由面板下载解析；ssr、snell 节点会被跳过；面板里仍显示中文组名，config.dae 里对应 proxy / auto / ai_service / streaming</li>'
+  +'<li>不支持：链式代理、节点聚合、7890 mixed 代理口、FakeIP、自定义屏蔽清单订阅（广告拦截开关走 category-ads-all）</li>'
+  +'<li>应用新配置后 60 秒内核心不通会自动恢复上一份可用配置</li></ul>'
+  +'<div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn g sm" onclick="honkHealth()">系统体检</button>'
+  +'<button class="btn g sm" onclick="honkUpdate()">下载 / 更新 honk-core</button><button class="btn g sm" onclick="honkRollback()">回滚 honk-core</button>'
+  +'<button class="btn g sm" onclick="honkSnap()">保存配置快照</button><button class="btn g sm" onclick="honkSnaps()">快照列表 / 恢复</button></div>'
+  +'<div class="small mut mt">honk-core 当前版本：'+esc((j.versions||{}).honk||'未安装')+'（官方 musl 静态版，Alpine / Debian 通用）</div>'
+  +'<div id="honk-health" class="small mt"></div>'
+  +'<div class="row mt"><span class="sp small">HonkLoom 分流策略预设（ai_service / streaming 组 + 场景规则）</span>'
+  +'<label class="sw"><input type="checkbox" id="honk-preset" '+(cfg.preset?'checked':'')+' onchange="honkPreset()"><span></span></label></div>'
+  +'<div class="small" style="display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:6px">'
+  +HONK_SC.map(x=>`<label><input type="checkbox" class="honk-sc" value="${x[0]}" ${sc[x[0]]?'checked':''} onchange="honkPreset()"> ${x[1]}</label>`).join('')
+  +'</div><div id="honk-snaps" class="small mt"></div>'}
+async function honkUpdate(){if(!confirm('下载 / 更新 honk-core（官方 musl 静态版）？\n若 honk 正在运行，更新后核心会重启，网络中断几秒；失败会自动恢复旧版本。'))return;
+  try{await saveGhProxy();await api('/api/coreupdate','POST',{core:'honk'});corePoll()}catch(e){toast(e.message)}}
+async function honkRollback(){if(!confirm('回滚 honk-core 到上一个版本？若 honk 正在运行，核心会重启。'))return;
+  try{const j=await api('/api/coreupdate','POST',{action:'rollback',core:'honk'});toast(j.message);loadCoreSw()}catch(e){toast(e.message)}}
+async function honkHealth(){const el=$('#honk-health');el.textContent='体检中…';try{const j=await api('/api/honk/health');
+  el.innerHTML='<div class="tw"><table><tbody>'+j.items.map(x=>`<tr><td>${x.ok?'✅':'❌'} ${esc(x.name)}</td><td>${esc(x.detail||'')}${!x.ok&&x.fix?'<div class="mut" style="white-space:pre-line">'+esc(x.fix)+'</div>':''}</td></tr>`).join('')+'</tbody></table></div>'}catch(e){el.textContent=e.message}}
+async function honkPreset(){const sc={};document.querySelectorAll('.honk-sc').forEach(c=>sc[c.value]=c.checked);
+  try{const j=await api('/api/honk/preset','POST',{preset:$('#honk-preset').checked,scenarios:sc});toast(j.message);loadCoreSw()}catch(e){toast(e.message)}}
+async function honkSnap(){try{const j=await api('/api/honk/snapshots','POST',{action:'save'});toast(j.message)}catch(e){toast(e.message)}}
+async function honkSnaps(){const el=$('#honk-snaps');try{const j=await api('/api/honk/snapshots');
+  el.innerHTML=j.snapshots.length?j.snapshots.map(x=>`<div class="row"><span class="sp">${esc(x.label||x.id)} <span class="mut">${x.time?new Date(x.time*1000).toLocaleString():''}</span></span><button class="btn g sm" onclick="honkRestore('${esc(x.id)}')">恢复</button></div>`).join(''):'<span class="mut">还没有快照</span>'}catch(e){el.textContent=e.message}}
+async function honkRestore(id){if(!confirm('恢复这份 honk 配置快照？核心会重启。'))return;
+  try{const j=await api('/api/honk/snapshots','POST',{action:'restore',id});toast(j.message)}catch(e){toast(e.message)}}
 // 网络诊断
 async function runDiag(){const b=$('#diag-btn');b.disabled=true;b.textContent='诊断中…';$('#diag').innerHTML='<span class="mut small">正在检查，约需 10 秒…</span>';
   try{const r=await api('/api/diag');const bad=r.filter(x=>x.ok!==true).length;
@@ -3228,7 +3263,7 @@ let WARP={},WARP_T=null,WARP_T0=0;
 async function loadWarp(){clearTimeout(WARP_T);if(typeof loadLanding==='function'&&!WARP_T0){WARP_T0=1;loadLanding()}try{WARP=await api('/api/warp')}catch(e){return toast(e.message)}renderWarp();
   if(WARP.scan&&WARP.scan.running&&TAB==='WARP')WARP_T=setTimeout(loadWarp,1000)}
 function renderWarp(){const a=WARP.account,s=WARP.scan||{};
-  $('#warp-acc').innerHTML=a?`<div class="small">节点 <b>${esc(a.name)}</b>${a.in_nodes?'':' <span class="warn">（不在手动节点里，点「重新加入节点」）</span>'} · 端点 <b>${esc(a.endpoint)}</b> · 地址 ${esc(a.v4)}${a.v6?' / '+esc(a.v6):''} · reserved ${esc((a.reserved||[]).join(','))} · 私钥 ${esc(a.private_key)}${a.created?' · 注册于 '+esc(a.created):''}</div>`:'<div class="mut small">还没有 WARP 账号</div>';
+  $('#warp-acc').innerHTML=(STATE.core==='honk'?'<div class="warn small" style="margin-bottom:6px">honk 不支持 WireGuard / WARP 节点：WARP 在 honk 模式下不生效，切回 mihomo / sing-box 后恢复。</div>':'')+(a?`<div class="small">节点 <b>${esc(a.name)}</b>${a.in_nodes?'':' <span class="warn">（不在手动节点里，点「重新加入节点」）</span>'} · 端点 <b>${esc(a.endpoint)}</b> · 地址 ${esc(a.v4)}${a.v6?' / '+esc(a.v6):''} · reserved ${esc((a.reserved||[]).join(','))} · 私钥 ${esc(a.private_key)}${a.created?' · 注册于 '+esc(a.created):''}</div>`:'<div class="mut small">还没有 WARP 账号</div>');
   $('#warp-node').disabled=!a;$('#warp-editb').disabled=!a;
   const run=!!s.running;$('#warp-scan').disabled=run;
   $('#warp-st').innerHTML=run?`<span class="mut">● 优选中 ${s.done||0} / ${s.total||0}… ${esc(s.msg||'')}</span>`:(s.msg?`<span class="${(s.results||[]).length?'ok':'warn'}">● ${esc(s.msg)}</span>${s.restored===false?' <span class="bad">直连策略路由未撤销</span>':''}`:'');
@@ -3257,11 +3292,11 @@ function ldVia(cur){return LD.via_options.map(v=>`<option value="${esc(v)}" ${v=
 function renderLanding(){const ls=LD.landings||[];
   $('#ld-via').innerHTML=ldVia(LD.default_via);
   $('#ld-chk').disabled=!ls.length;
-  $('#ld-list').innerHTML=ls.length?ls.map(x=>{const r=LDR[x.name];
+  $('#ld-list').innerHTML=(STATE.core==='honk'?'<tr><td colspan="5" class="warn small">honk 不支持链式代理：这里的落地出口在 honk 模式下不生效，切回 mihomo / sing-box 后恢复</td></tr>':'')+(ls.length?ls.map(x=>{const r=LDR[x.name];
     const out=!r?'<span class="mut">未检测</span>':r.busy?'<span class="mut">检测中…</span>':r.ok?`${esc(r.ip)} <span class="tag">${esc(r.cc||'')}</span> ${esc(r.country||'')}${r.city?' · '+esc(r.city):''}`:`<span class="bad">${esc(r.error)}</span>`;
     return `<tr><td><b>${esc(x.name)}</b> <span class="tag">${esc((x.type||'socks5').toUpperCase())}</span><div class="small mut">${esc(x.server)}:${x.port}${x.username?' · '+esc(x.username):''}${x.sni?' · SNI '+esc(x.sni):''}</div></td>
     <td><select onchange="ldEdit(${jsq(x.name)},{via:this.value})">${ldVia(x.via)}</select></td><td>${out}</td><td>${r&&r.ok?r.delay+' ms':'-'}</td>
-    <td style="white-space:nowrap"><button class="btn g sm" onclick="ldCheck([${jsq(x.name)}])">检测</button> <button class="btn g sm" onclick="ldDel(${jsq(x.name)})">删除</button></td></tr>`}).join(''):'<tr><td colspan="5" class="mut small">还没有链式代理出口</td></tr>'}
+    <td style="white-space:nowrap"><button class="btn g sm" onclick="ldCheck([${jsq(x.name)}])">检测</button> <button class="btn g sm" onclick="ldDel(${jsq(x.name)})">删除</button></td></tr>`}).join(''):'<tr><td colspan="5" class="mut small">还没有链式代理出口</td></tr>')}
 async function ldPost(body,btn){if(btn)btn.disabled=true;let j=null;try{j=await api('/api/landing','POST',body);if(j.message)toast(j.message)}catch(e){toast(e.message)}if(btn)btn.disabled=false;return j}
 async function ldAdd(b){const t=$('#ld-text').value.trim();if(!t)return toast('先粘贴落地');if(await ldPost({action:'add',text:t,via:$('#ld-via').value,type:$('#ld-type').value,sni:$('#ld-sni').value.trim(),insecure:$('#ld-insecure').checked},b)){$('#ld-text').value='';await loadLanding();if(TAB==='WARP')loadWarp()}}
 async function ldEdit(n,f){await ldPost(Object.assign({action:'edit',old_name:n},f));loadLanding()}
