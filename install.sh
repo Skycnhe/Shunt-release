@@ -1,27 +1,24 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Shunt 分流 —— mihomo 旁路由面板一键安装 (Alpine Linux；v9.2.0 起也支持 Debian / Ubuntu + systemd)
-# 用法: sh install.sh [--cn] [--update-core] [--https] [--selftest] [--honk] [--honk-check]
-# 离线安装包（面板 + 全部内核 + 依赖，GitHub Releases「offline」）:
-#   一键: wget -qO- https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt/offline.sh | sh
-#   本地: tar xzf shunt-offline-aarch64-alpine3.24.tar.gz && sh shunt-offline/install.sh
+# Shunt 分流（honk 专用版）—— honk eBPF 旁路由面板一键安装（Alpine Linux / Debian、Ubuntu + systemd）
+# 唯一核心 honk-core（daeuniverse/honk 的 musl 静态版 + geo 数据），面板与核心一起装好即用。
+# 用法: sh install.sh [--cn] [--update-core] [--https] [--selftest] [--honk-check]
 # 一键安装（无需先下载仓库）:
-#   国外: wget -qO- https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt/install.sh | sh
-#   国内: wget -qO- https://ghfast.top/https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt/install.sh | sh -s -- --cn
+#   curl -fsSL https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt-honk/install.sh | PANEL_BRANCH=shunt-honk SHUNT_HONK=1 sh
+#   国内: curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt-honk/install.sh | sh -s -- --cn
 #   --cn           国内网络：apk 换国内镜像，GitHub 下载走加速代理（默认 https://ghfast.top/，可用 GH_PROXY 覆盖）
-#   --update-core  重新下载最新 mihomo 核心
+#   --update-core  重新下载最新 honk-core 与 geo 数据
 #   --https        生成自签名证书并让面板使用 https://（也可之后在“设置”里开关）
 #   --selftest     安装后用真实核心校验多种配置场景（selftest.sh）
-#   --honk         额外安装 honk 核心（eBPF 透明代理，daeuniverse/honk 的 musl 静态版 + geo 数据）；
-#                  也可用环境变量 SHUNT_HONK=1。不改变默认核心，装完在面板「设置 → 核心 → 内核」里切换。
-#                  只支持 x86_64 / aarch64，宿主机需内核 6.12+、BTF、bpffs、NFQUEUE（见 README-HONK.md）
+#   --honk / SHUNT_HONK=1   兼容旧命令，honk 版默认即装 honk-core，此参数可省略
 #   --honk-check   只检测 honk 运行环境（内核 / BTF / bpffs / NFQUEUE / 转发 / 依赖包）就退出，
 #                  不需要 root、不安装任何东西；也可用环境变量 SHUNT_HONK_CHECK=1
+# 系统要求：x86_64 / aarch64，宿主机内核 6.12+、BTF、bpffs、NFQUEUE；LXC 需特权容器（见 README.md）
 set -e
 SRC="$(cd "$(dirname "$0")" && pwd)"
 GH="${GH_PROXY:-}"   # 国内可设置 GH_PROXY=https://ghfast.top/ 加速
-REPO="${PANEL_REPO:-Skycnhe/Shunt-release}"; BRANCH="${PANEL_BRANCH:-shunt}"
-CN=""; UPDATE_CORE=""; HTTPS=""; SELFTEST=""; HONK="${SHUNT_HONK:-}"; HONK_CHECK="${SHUNT_HONK_CHECK:-}"; HONK_FAILED=""
+REPO="${PANEL_REPO:-Skycnhe/Shunt-release}"; BRANCH="${PANEL_BRANCH:-shunt-honk}"
+CN=""; UPDATE_CORE=""; HTTPS=""; SELFTEST=""; HONK=1; HONK_CHECK="${SHUNT_HONK_CHECK:-}"; HONK_FAILED=""
 for a in "$@"; do
   case "$a" in
     --cn) CN=1 ;;
@@ -33,16 +30,10 @@ for a in "$@"; do
     *) echo "未知参数 $a"; exit 1 ;;
   esac
 done
-# honk 实验分支：带 --honk / SHUNT_HONK=1 时默认从 shunt-honk 分支下载面板文件
-# （否则 install.sh 虽从 shunt-honk 拉取，面板文件却会装回正式版 shunt 分支，面板里没有 honk 入口）。
-# 显式设置 PANEL_BRANCH 时以用户设置为准。
-if [ -n "$HONK" ] && [ -z "${PANEL_BRANCH:-}" ]; then BRANCH=shunt-honk; fi
 
-# ---- honk 核心（daeuniverse/honk，eBPF 透明代理）----
-# 默认不装：--honk / SHUNT_HONK=1 时才额外下载 honk-core（musl 静态版，Alpine / Debian 通用）到
-# /usr/local/bin/honk-core、geo 数据到 /etc/honk/geo，不改变默认核心（面板里手动切换）。
-# 依赖包 python3 / curl / ca-certificates / iproute2 / nftables / tar / coreutils 已在下面的
-# PKGS 与 apt 清单里，由现有逻辑自动补齐，这里不重复安装；honk_check 只检测并报告。
+# ---- honk 核心（daeuniverse/honk，eBPF 透明代理，唯一核心）----
+# 下载 honk-core（musl 静态版，Alpine / Debian 通用）到 /usr/local/bin/honk-core、
+# geo 数据到 /etc/honk/geo。依赖包由下面的 PKGS 与 apt 清单自动补齐；honk_check 只检测并报告。
 HONK_MISSING=""
 honk_host_hints() {
   cat <<'EOF'
@@ -104,19 +95,19 @@ honk_check() {
     echo "   [缺] 依赖命令缺失:$_miss_cmd（正式安装时自动补齐；手动装：Alpine 用 apk add python3 curl ca-certificates iproute2 nftables，Debian 用 apt-get install -y 同名包）"
   fi
   if [ -x /usr/local/bin/honk-core ]; then echo "   [OK] honk-core 已安装（/usr/local/bin/honk-core）"
-  else echo "   [--] honk-core 未安装（--honk / SHUNT_HONK=1 安装时自动下载）"; fi
+  else echo "   [--] honk-core 未安装（正式安装时自动下载）"; fi
   if [ -z "$HONK_MISSING" ]; then echo ">> honk 环境检测通过"; return 0; fi
   echo "!! honk 环境检测未通过，缺:$HONK_MISSING"
   honk_host_hints
   return 1
 }
-# 下载 honk-core + geo 数据。失败只大声报告并置 HONK_FAILED，不中止面板安装（mihomo 照常可用，
-# 补齐后重跑带 --honk 的安装即可）；不切换默认核心
+# 下载 honk-core + geo 数据。失败只大声报告并置 HONK_FAILED，不中止面板安装
+# （面板能打开但核心起不来，补齐网络后重跑安装即可）
 honk_install() {
   case "$(uname -m)" in
     x86_64) HONK_ARCH=x86_64 ;;
     aarch64|arm64) HONK_ARCH=aarch64 ;;
-    *) echo "!! honk 只支持 x86_64 / aarch64，本机 $(uname -m)：跳过 honk-core 下载（面板与 mihomo 不受影响）"; HONK_FAILED=1; return 0 ;;
+    *) echo "!! honk 只支持 x86_64 / aarch64，本机 $(uname -m)：无法安装 honk-core"; HONK_FAILED=1; return 0 ;;
   esac
   mkdir -p /etc/honk/geo
   # 能在本机补的先补（裸机 / 特权容器有效；普通容器里失败也不要紧，结尾检测会给宿主机命令）
@@ -196,7 +187,7 @@ for r in rels if isinstance(rels, list) else []:
       mv -f /etc/honk/geo/$f.tmp /etc/honk/geo/$f
     else
       rm -f /etc/honk/geo/$f.tmp
-      echo "!! 下载 $f 失败（国内请加 --cn 或设置 GH_PROXY）：honk 缺 geo 数据起不来，补齐网络后重跑 --honk"; HONK_FAILED=1
+      echo "!! 下载 $f 失败（国内请加 --cn 或设置 GH_PROXY）：honk 缺 geo 数据起不来，补齐网络后重跑安装"; HONK_FAILED=1
     fi
   done
   return 0
@@ -213,31 +204,13 @@ if [ ! -f /etc/alpine-release ]; then
   else echo "本脚本只支持 Alpine Linux，或使用 systemd 的 Debian / Ubuntu"; exit 1; fi
 fi
 REL=$(cut -d. -f1,2 /etc/alpine-release 2>/dev/null)
-# 离线安装包：同目录有 offline/（内核、geo 数据、apk 依赖），全程不需要联网
-OFF=""; [ -f "$SRC/server.py" ] && [ -f "$SRC/offline/VERSION" ] && OFF="$SRC/offline"
-PKGS="curl wget ca-certificates python3 nftables iptables ip6tables iproute2 gzip tar tzdata kmod coreutils"
-[ -n "$HTTPS" ] && PKGS="$PKGS openssl"
 ONLINE_DEPS=1
-if [ -n "$OFF" ] && [ "$OS" = debian ]; then
-  echo ">> 离线安装包：内核与 geo 数据用包里的，依赖用 apt 安装（包内的 apk 依赖只适用于 Alpine）"
-elif [ -n "$OFF" ]; then
-  echo ">> 离线安装包：$(tr '\n' ' ' < "$OFF/VERSION")"
-  BREL=$(sed -n 's/^alpine=//p' "$OFF/VERSION"); BARCH=$(sed -n 's/^arch=//p' "$OFF/VERSION")
-  [ "$BARCH" = "$(uname -m)" ] || { echo "!! 安装包是 $BARCH 的，本机是 $(uname -m)，请下载对应架构的包"; exit 1; }
-  [ "$BREL" = "$REL" ] || echo "!! 安装包按 Alpine $BREL 打包，本机是 $REL：包内依赖装不上时会改为联网安装"
-  echo ">> 安装依赖（包内离线源）"
-  if apk add --no-network --allow-untrusted --repositories-file /dev/null --repository "$OFF/apk" $PKGS openssl py3-yaml >/tmp/shunt-apk.log 2>&1; then
-    ONLINE_DEPS=""
-  else
-    echo "!! 包内依赖安装失败（详情 /tmp/shunt-apk.log），改为联网安装"
-  fi
-fi
 if [ "$OS" = debian ]; then
   [ -n "$CN" ] && GH="${GH:-https://ghfast.top/}" && echo ">> 国内模式：GitHub 加速 $GH（apt 软件源保持系统设置）"
   echo ">> 安装依赖（apt）"
   export DEBIAN_FRONTEND=noninteractive
   apt-get update >/dev/null 2>&1 || echo "!! apt-get update 失败，继续尝试安装"
-  for p in curl wget ca-certificates python3 nftables iproute2 gzip tar tzdata kmod coreutils conntrack python3-yaml; do
+  for p in curl wget ca-certificates python3 nftables iproute2 gzip tar tzdata kmod coreutils python3-yaml; do
     dpkg -s "$p" >/dev/null 2>&1 || apt-get install -y --no-install-recommends "$p" >/dev/null 2>&1 || echo "!! 依赖 $p 安装失败"
   done
   [ -n "$HTTPS" ] && { dpkg -s openssl >/dev/null 2>&1 || apt-get install -y openssl >/dev/null 2>&1; }
@@ -263,7 +236,7 @@ echo ">> 安装依赖"
 apk update >/dev/null || { echo "!! apk update 失败，请检查网络/软件源（国内请加 --cn）"; exit 1; }
 for p in $PKGS; do apk add --no-cache "$p" >/dev/null 2>&1 || echo "!! 依赖 $p 安装失败"; done
 fi
-for c in curl python3 nft ip gunzip; do command -v $c >/dev/null || { echo "!! 缺少 $c，安装中止"; exit 1; }; done
+for c in curl python3 nft ip tar sha256sum; do command -v $c >/dev/null || { echo "!! 缺少 $c，安装中止"; exit 1; }; done
 update-ca-certificates >/dev/null 2>&1 || true
 
 # 通过 wget | sh 运行时本地没有项目文件：从 GitHub 拉取（文件清单见仓库的 update-files.txt）
@@ -295,7 +268,7 @@ PY
   fi
   RAW="${GH}https://raw.githubusercontent.com/$REPO/$REF"
   echo ">> 下载面板文件 ($REPO@$REF)"
-  FILES="server.py index.html tproxy.sh selftest.sh init.d/shunt init.d/shunt-core systemd/shunt.service systemd/shunt-core.service systemd/shunt-core.sh systemd/rc-service systemd/rc-update"
+  FILES="server.py index.html selftest.sh init.d/shunt init.d/shunt-core systemd/shunt.service systemd/shunt-core.service systemd/shunt-core.sh systemd/rc-service systemd/rc-update"
   if curl -fsSL --retry 3 -o "$SRC/update-files.txt" "$RAW/update-files.txt"; then
     L=$(sed 's/#.*//' "$SRC/update-files.txt" | tr -s ' \t\r' '\n' | grep -E '^[A-Za-z0-9_][A-Za-z0-9_./-]*$' | grep -v '\.\.' | tr '\n' ' ')
     [ -n "$L" ] && FILES="update-files.txt $L"
@@ -316,58 +289,20 @@ PY
 fi
 
 case "$(uname -m)" in
-  x86_64) ARCH=amd64-compatible ;;
-  aarch64|arm64) ARCH=arm64 ;;
-  armv7l|armv8l) ARCH=armv7 ;;
-  *) echo "不支持的架构 $(uname -m)"; exit 1 ;;
+  x86_64|aarch64|arm64) ;;
+  *) echo "不支持的架构 $(uname -m)（honk 只支持 x86_64 / aarch64）"; exit 1 ;;
 esac
 
-mkdir -p /etc/mihomo/providers /etc/mihomo-panel /opt/mihomo-panel /etc/sing-box/rules
-if [ -n "$OFF" ]; then
-  # 内核：没装过或带 --update-core 时用包里的（旧的留 .bak，面板里可回滚）
-  for b in mihomo mihomo-smart sing-box; do
-    [ -f "$OFF/bin/$b" ] || continue
-    if [ ! -x /usr/local/bin/$b ] || [ -n "$UPDATE_CORE" ]; then
-      [ -x /usr/local/bin/$b ] && ! cmp -s "$OFF/bin/$b" /usr/local/bin/$b && cp /usr/local/bin/$b /usr/local/bin/$b.bak
-      cp "$OFF/bin/$b" /usr/local/bin/$b.new && chmod 755 /usr/local/bin/$b.new && mv /usr/local/bin/$b.new /usr/local/bin/$b
-      echo ">> 安装内核 $b"
-    fi
-  done
-  for f in geoip.dat geosite.dat geoip.metadb Model.bin; do
-    [ -f "$OFF/geo/$f" ] && { [ -s /etc/mihomo/$f ] && [ -z "$UPDATE_CORE" ] || cp "$OFF/geo/$f" /etc/mihomo/$f; }
-  done
-  for f in "$OFF"/sb-rules/*; do [ -f "$f" ] && { [ -s "/etc/sing-box/rules/${f##*/}" ] || cp "$f" /etc/sing-box/rules/; }; done
-elif [ ! -x /usr/local/bin/mihomo ] || [ -n "$UPDATE_CORE" ]; then
-  echo ">> 获取 mihomo 最新版本"
-  VER=$(curl -fsSL --retry 3 "${GH}https://github.com/MetaCubeX/mihomo/releases/latest/download/version.txt" | tr -d ' \r\n')
-  [ -n "$VER" ] || VER=$(curl -fsSL https://api.github.com/repos/MetaCubeX/mihomo/releases/latest | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n1)
-  [ -n "$VER" ] || { echo "获取版本失败，可设置 GH_PROXY 后重试"; exit 1; }
-  echo ">> 下载 mihomo $VER ($ARCH)"
-  # 下载中断时 gunzip 会报错：只有完整解压成功才替换，不留半截二进制
-  if curl -fL "${GH}https://github.com/MetaCubeX/mihomo/releases/download/$VER/mihomo-linux-$ARCH-$VER.gz" | gunzip > /usr/local/bin/mihomo.new \
-      && [ -s /usr/local/bin/mihomo.new ]; then
-    chmod +x /usr/local/bin/mihomo.new && mv /usr/local/bin/mihomo.new /usr/local/bin/mihomo
-  else
-    rm -f /usr/local/bin/mihomo.new; echo "!! 下载 mihomo 失败，可设置 GH_PROXY 后重试"; exit 1
-  fi
-fi
-
-for f in geoip.dat geosite.dat geoip.metadb; do
-  # 先写 .tmp，完整下载成功才 mv：中断留下的残缺文件非空，以前会被 [ -s ] 当成已下载而跳过，mihomo 加载不了
-  [ -s /etc/mihomo/$f ] || { echo ">> 下载 $f"
-    if curl -fL --retry 3 -o /etc/mihomo/$f.tmp "${GH}https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/$f" \
-        && [ -s /etc/mihomo/$f.tmp ]; then mv -f /etc/mihomo/$f.tmp /etc/mihomo/$f
-    else rm -f /etc/mihomo/$f.tmp; echo "!! 下载 $f 失败（国内请加 --cn 或设置 GH_PROXY）"; exit 1; fi; }
-done
-
-# honk 核心（可选）：依赖包已由上面的 PKGS / apt 逻辑补齐，这里只下载 honk-core + geo 数据；
-# 放在服务重启之前，当前核心已是 honk 时重启直接用新二进制。不带 --honk 时完全不走这条路
-[ -n "$HONK" ] && honk_install
+# 面板目录沿用历史路径 /opt/mihomo-panel、数据 /etc/mihomo-panel（升级覆盖不丢设置）
+mkdir -p /etc/mihomo-panel /opt/mihomo-panel /etc/honk/geo
+# honk-core + geo 数据（唯一核心）：依赖已由上面的 PKGS / apt 逻辑补齐；
+# 放在服务重启之前，重启直接用新二进制
+honk_install
 
 echo ">> 安装面板"
-cp "$SRC/server.py" "$SRC/index.html" "$SRC/tproxy.sh" "$SRC/selftest.sh" /opt/mihomo-panel/
+cp "$SRC/server.py" "$SRC/index.html" "$SRC/selftest.sh" /opt/mihomo-panel/
 for f in icon.svg icon-180.png icon-512.png; do [ -f "$SRC/$f" ] && cp "$SRC/$f" /opt/mihomo-panel/; done
-chmod +x /opt/mihomo-panel/tproxy.sh /opt/mihomo-panel/selftest.sh
+chmod +x /opt/mihomo-panel/selftest.sh
 if [ "$OS" = debian ]; then
   # systemd：服务单元 + 核心辅助脚本；rc-service / rc-update 兼容层（面板和文档里的命令照常可用，系统已有 OpenRC 时不装）
   mkdir -p /opt/mihomo-panel/systemd
@@ -392,23 +327,19 @@ chmod +x /etc/init.d/shunt /etc/init.d/shunt-core
 fi
 
 if [ ! -f /etc/mihomo-panel/data.json ]; then
-  printf '{"secret":"","mode":"rule","tproxy":true,"subs":[],"rules":[]}\n' > /etc/mihomo-panel/data.json
+  printf '{"secret":"","mode":"rule","subs":[],"rules":[],"update_channel":"honk"}\n' > /etc/mihomo-panel/data.json
   NEWPW=1
 fi
 chmod 600 /etc/mihomo-panel/data.json
-# 从预览分支安装（PANEL_BRANCH=xxx-preview）：面板的在线更新通道设为预览版，以后的在线更新继续跟预览分支；其余配置不动
-case "$BRANCH" in *-preview|*-honk)
-  UPD_CH=preview; [ "$BRANCH" = "${BRANCH%-honk}" ] || UPD_CH=honk
-  UPD_CH="$UPD_CH" python3 - <<'PY' && echo ">> 面板更新通道：$UPD_CH" || echo "!! 没能把更新通道设为 $UPD_CH，可在面板「设置 → 备份与更新」里切换"
+# 面板在线更新通道固定 honk（honk 专用版只跟 shunt-honk 分支，不切回多核心正式版）
+UPD_CH=honk python3 - <<'EOF' && echo ">> 面板更新通道：honk" || echo "!! 没能把更新通道设为 honk，可在面板「设置 → 备份与更新」里切换"
 import json, os
 p = "/etc/mihomo-panel/data.json"
 d = json.load(open(p))
 if d.get("update_channel") != os.environ["UPD_CH"]:
     d["update_channel"] = os.environ["UPD_CH"]
     json.dump(d, open(p, "w"), ensure_ascii=False, indent=2)
-PY
-  ;;
-esac
+EOF
 
 if [ -n "$HTTPS" ]; then
   echo ">> 生成自签名证书"
@@ -421,47 +352,31 @@ json.dump(d, open(p, "w"), ensure_ascii=False, indent=2)
 EOF
 fi
 
-# 开启转发并持久化（IPv6 转发由 tproxy.sh 在开启 IPv6 透明代理时设置）
+# 开启 IP 转发并持久化（honk eBPF 透明代理需要）
 mkdir -p /etc/sysctl.d
 printf 'net.ipv4.ip_forward=1\n' > /etc/sysctl.d/99-mihomo-panel.conf
 grep -q '^net.ipv4.ip_forward' /etc/sysctl.conf 2>/dev/null || echo 'net.ipv4.ip_forward=1' >> /etc/sysctl.conf
 sysctl -qw net.ipv4.ip_forward=1
 [ "$OS" = alpine ] && { rc-update add sysctl boot >/dev/null 2>&1 || true; }  # systemd 开机自动加载 /etc/sysctl.d
 
-# 运行环境检测：容器（LXC / Docker）没有自己的内核，模块和设备要在宿主机上准备
+# 运行环境：容器（LXC / Docker）没有自己的内核，eBPF 模块、bpffs、设备要在宿主机上准备
 CT=""
 if [ -e /dev/.lxc-boot-id ] || grep -q ' lxcfs ' /proc/self/mountinfo 2>/dev/null || grep -q '/lxc' /proc/1/cgroup 2>/dev/null; then CT=lxc
 elif [ -f /.dockerenv ] || [ -f /run/.containerenv ] || grep -Eq '/(docker|kubepods)' /proc/1/cgroup 2>/dev/null; then CT=docker; fi
-[ -n "$CT" ] && echo ">> 检测到 $CT 容器：内核模块、TUN 设备由宿主机提供"
-# TUN 模式需要 tun 内核模块；TProxy 需要 nft_tproxy。加载并写入 /etc/modules 开机自动加载（容器里由宿主机负责）
+[ -n "$CT" ] && echo ">> 检测到 $CT 容器：内核模块、bpffs、设备由宿主机提供（LXC 需特权容器）"
+# honk eBPF 需要的模块：裸机上加载并设开机自加载（容器里由宿主机负责，见结尾检测报告）
 if [ -z "$CT" ]; then
-  for m in tun nft_tproxy; do
-    modprobe "$m" 2>/dev/null || echo "!! 无法加载内核模块 $m（精简内核可能不支持，对应的代理方式将不可用）"
+  for m in sch_ingress cls_bpf nft_queue xt_NFQUEUE; do
+    modprobe "$m" 2>/dev/null || echo "!! 无法加载内核模块 $m（honk 可能起不来）"
     if [ "$OS" = debian ]; then
-      mkdir -p /etc/modules-load.d; grep -qx "$m" /etc/modules-load.d/shunt.conf 2>/dev/null || echo "$m" >> /etc/modules-load.d/shunt.conf
+      mkdir -p /etc/modules-load.d; grep -qx "$m" /etc/modules-load.d/honk.conf 2>/dev/null || echo "$m" >> /etc/modules-load.d/honk.conf
     else
       grep -qx "$m" /etc/modules 2>/dev/null || echo "$m" >> /etc/modules
     fi
   done
+  grep -q ' /sys/fs/bpf bpf ' /proc/mounts 2>/dev/null || mount -t bpf bpf /sys/fs/bpf 2>/dev/null || true
 fi
 [ -c /dev/net/tun ] || { mkdir -p /dev/net && mknod /dev/net/tun c 10 200 2>/dev/null && chmod 666 /dev/net/tun; }
-TUN_OK=""; [ -c /dev/net/tun ] && python3 -c "import fcntl,os,struct;f=os.open('/dev/net/tun',os.O_RDWR);fcntl.ioctl(f,0x400454ca,struct.pack('16sH',b'shuntprobe',0x1001))" 2>/dev/null && TUN_OK=1
-# 探测语句与 tproxy.sh 实际下发的写法一致：inet 表里 tproxy ip 前不加 meta nfproto ipv4 时 nft 会拒绝，以前因此误报 TProxy 不可用
-TP_OK=""; nft -f - 2>/dev/null <<'NFT' && TP_OK=1
-table inet shunt_probe { chain p { type filter hook prerouting priority mangle; meta nfproto ipv4 meta l4proto tcp tproxy ip to 127.0.0.1:1 } }
-NFT
-nft delete table inet shunt_probe 2>/dev/null || true
-[ -n "$TP_OK" ] && echo ">> TProxy 可用（nftables tproxy）" || echo "!! TProxy 不可用：内核缺少 nft_tproxy / nf_tables"
-[ -n "$TUN_OK" ] && echo ">> TUN 可用（/dev/net/tun）" || echo "!! TUN 不可用：没有 /dev/net/tun 或无权创建网卡"
-if [ "$CT" = lxc ] && { [ -z "$TP_OK" ] || [ -z "$TUN_OK" ]; }; then
-  echo "   PVE 宿主机上这样设置后重启容器（<ID> 换成容器编号）："
-  [ -z "$TP_OK" ] && echo "     modprobe nft_tproxy && echo nft_tproxy >> /etc/modules"
-  [ -z "$TUN_OK" ] && { echo "     在 /etc/pve/lxc/<ID>.conf 末尾加两行："
-    echo "       lxc.cgroup2.devices.allow: c 10:200 rwm"
-    echo "       lxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file"; }
-  echo "     容器需在 选项 → 功能 里勾选 nesting；非特权容器不能用 TProxy 时可改用特权容器"
-fi
-[ -z "$TP_OK" ] && [ -z "$TUN_OK" ] && echo "!! TProxy 和 TUN 都不可用：只能把设备的 HTTP/SOCKS 代理指向本机 7890 端口使用"
 
 # 升级安装：先记下各策略组当前选择（v6 地区组改名，如「🇺🇸 美国」→「🇺🇸 美国自动优选」），面板启动后按新名称恢复
 [ -z "$NEWPW" ] && python3 /opt/mihomo-panel/server.py --snapshot >/dev/null 2>&1 || true
@@ -482,10 +397,8 @@ rc-service shunt restart
 fi
 
 # honk 环境检测放最后：IP 转发等已由上面的流程设置好，报告的是最终状态；缺什么当场报清并给宿主机命令
-if [ -n "$HONK" ]; then
-  echo
-  honk_check || true
-fi
+echo
+honk_check || true
 
 PORT=$(sed -n 's/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}PANEL_PORT=["'"'"']\{0,1\}\([0-9]\{1,5\}\).*/\2/p' /etc/conf.d/shunt 2>/dev/null | tail -n 1)
 PORT=${PORT:-8080}
@@ -497,13 +410,11 @@ echo " 面板地址: ${SCHEME}://${IP:-本机IP}:${PORT}"
 [ "$SCHEME" = https ] && echo " （自签名证书，浏览器提示不安全时选择继续访问）"
 echo " 面板不需要密码，默认只允许局域网访问"
 echo " 客户端把 网关 和 DNS 都设为 ${IP:-本机IP} 即可走透明代理"
-echo " 代理方式（TProxy / TUN / 关闭）、DNS、广告拦截都在面板“设置 / 广告拦截”里配置"
+echo " honk eBPF 透明代理（无 7890 代理口 / FakeIP）；DNS、广告拦截、分流预设都在面板里配置"
 echo " 配置自检: sh /opt/mihomo-panel/selftest.sh"
-if [ -n "$HONK" ]; then
-  if [ -n "$HONK_FAILED" ]; then echo " honk 核心安装未完成（见上方 !! 提示），补齐后重跑带 --honk 的安装命令"
-  elif [ -n "$HONK_MISSING" ]; then echo " honk-core 已装好，但环境还缺:$HONK_MISSING（按上方宿主机命令补齐、重启容器后再切换）"
-  else echo " honk 环境就绪：面板「设置 → 核心 → 内核」切换到 honk 即可（默认核心不变）"; fi
-fi
+if [ -n "$HONK_FAILED" ]; then echo " honk-core 安装未完成（见上方 !! 提示）：面板能打开但核心起不来，补齐后重跑安装命令"
+elif [ -n "$HONK_MISSING" ]; then echo " honk-core 已装好，但环境还缺:$HONK_MISSING（按上方宿主机命令补齐、重启容器后核心自动接管）"
+else echo " honk 环境就绪，核心已启动：添加订阅后即可分流（设置 → 核心 → honk 核心可体检 / 更新 / 快照）"; fi
 [ "$OS" = debian ] && echo " 服务: systemctl restart shunt-core / shunt（rc-service 命令同样可用）；日志: /var/log/mihomo.log、journalctl -u shunt-core" \
   && echo " 系统防火墙（ufw / firewalld）需要自己放行面板端口和局域网转发"
 echo "==========================================="
