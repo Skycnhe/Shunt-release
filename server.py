@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.54"
+PANEL_VERSION = "9.2.55"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -178,10 +178,22 @@ def mass_testing(max_age=MASS_MAX_AGE):
 
 
 def local_file(f):
-    """部署文件 f 的本地路径（init.d/ 下的优先用 /etc/init.d/ 的系统版本）"""
-    if f.startswith("init.d/"):
-        sysf = "/etc/init.d/" + f[7:]
-        return sysf if BASE == "/opt/mihomo-panel" and os.path.isfile(sysf) else os.path.join(BASE, f)
+    """部署文件 f 的本地路径（服务文件优先用系统实际安装位置：
+    init.d/ -> /etc/init.d/，systemd/*.service -> /etc/systemd/system/，
+    systemd/rc-service|rc-update 兼容层 -> /usr/local/sbin/）"""
+    if BASE == "/opt/mihomo-panel":
+        if f.startswith("init.d/"):
+            sysf = "/etc/init.d/" + f[7:]
+            if os.path.isfile(sysf):
+                return sysf
+        elif f.startswith("systemd/") and f.endswith(".service"):
+            sysf = "/etc/systemd/system/" + f[8:]
+            if os.path.isfile(sysf):
+                return sysf
+        elif f in ("systemd/rc-service", "systemd/rc-update"):
+            sysf = "/usr/local/sbin/" + f[8:]
+            if os.path.isfile(sysf):
+                return sysf
     return os.path.join(BASE, f)
 
 
@@ -367,7 +379,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.54"
+PANEL_VERSION = "9.2.55"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -6646,7 +6658,7 @@ _SRC['shunt.panel_update'] = '''"""面板在线更新"""
 import hashlib, os, re, shlex, shutil, time, urllib.request, urllib.error
 
 from .errlog import log_err
-from .base import BASE, PANEL_VERSION, UA, UPD_STATE, dl_check, local_file, read_full, upd_begin, upd_busy_msg
+from .base import BASE, PANEL_VERSION, SYSTEMD, UA, UPD_STATE, dl_check, local_file, read_full, upd_begin, upd_busy_msg
 from .core_update import core_alive, gh_api, gh_mode, gh_order, gh_prefixes, GhRateLimit, open_url
 from .sysopt import proxy_opener, sh
 from .https import restart_self
@@ -6690,6 +6702,30 @@ def raw_parts(raw):
 
 UPD_FILES = ["server.py", "index.html", "selftest.sh", "init.d/shunt", "init.d/shunt-core", "systemd/shunt-core.sh"]
 UPD_LIST = "update-files.txt"  # 仓库里的部署文件清单：以后增减文件只改清单，不用再改更新程序
+
+
+def _detect_platform():
+    """本机服务平台：systemd（Debian/Ubuntu）/ openrc（Alpine）/ ""（判定不了，如开发机）。
+    以实际安装的服务文件为准：装了 systemd 单元就是 systemd，装了 init.d 脚本或 Alpine 就是 OpenRC"""
+    if SYSTEMD or os.path.isfile("/etc/systemd/system/shunt-core.service"):
+        return "systemd"
+    if os.path.isfile("/etc/init.d/shunt-core") or os.path.isfile("/etc/alpine-release"):
+        return "openrc"
+    if os.path.isdir("/run/systemd/system"):
+        return "systemd"
+    return ""
+
+
+def applicable_files(flist, platform=None):
+    """只保留本平台实际安装的文件：Alpine 不装 systemd/*、Debian 不装 init.d/*，
+    本地不存在的非本平台文件不能算「有变更」（同版本误报有更新的根因）。
+    平台判定不了时原样返回（开发机 / 未知环境不漏文件）"""
+    plat = _detect_platform() if platform is None else platform
+    if plat == "openrc":
+        return [f for f in flist if not f.startswith("systemd/")]
+    if plat == "systemd":
+        return [f for f in flist if not f.startswith("init.d/")]
+    return list(flist)
 
 
 def remote_file_list(gh, commit, shas, algo="git", raw=None):
@@ -6979,6 +7015,7 @@ def panel_check(gh="", channel="honk"):
             flist = []
         if "server.py" not in flist or "index.html" not in flist:
             flist = [f for f in UPD_FILES if f in sums]
+        flist = applicable_files(flist)  # 只比本平台实际安装的文件，非本平台文件本地不存在不算变更
         changed = [f for f in flist if _local_digest(f, "sha256") != sums.get(f, "")]
         info = {**base_info, "changed": changed, "verified": True, "verify": "sha256sums",
                 "via": _route_name(used)}
@@ -7011,6 +7048,7 @@ def panel_check(gh="", channel="honk"):
             flist = remote_file_list(gh, commit, shas, "git", raw)
         except Exception:
             flist = [f for f in UPD_FILES if f in shas]
+        flist = applicable_files(flist)
         changed = [f for f in flist if _local_digest(f, "git") != shas.get(f, "")]
         info = {**base_info, "changed": changed, "verified": True, "verify": "github",
                 "commit": commit[:10], "via": _route_name("")}
@@ -7046,7 +7084,7 @@ def self_update(apply=False, gh="", channel="stable"):
         files, changed = {}, []
         commit, shas, algo = panel_source(ch, errs)
         try:
-            flist = remote_file_list(gh, commit, shas, algo or "git", raw) if shas else unverified_list(gh, raw)
+            flist = applicable_files(remote_file_list(gh, commit, shas, algo or "git", raw) if shas else unverified_list(gh, raw))
             for f in flist:
                 data = fetch_raw(f, gh, commit, shas.get(f), algo or "git", raw)
                 files[f] = data
@@ -7120,7 +7158,8 @@ def self_update(apply=False, gh="", channel="stable"):
                 dst = local_file(f)
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 shutil.copyfile(os.path.join(tmpd, f), dst + ".new")
-                os.chmod(dst + ".new", 0o755 if (f.endswith(".sh") or f.startswith("init.d/")) else 0o644)
+                os.chmod(dst + ".new", 0o755 if (f.endswith(".sh") or f.startswith("init.d/")
+                                                 or f in ("systemd/rc-service", "systemd/rc-update")) else 0o644)
                 os.replace(dst + ".new", dst)
                 done.append(f)
         except Exception as e:
@@ -7132,6 +7171,8 @@ def self_update(apply=False, gh="", channel="stable"):
             _undo_replace(done, bak)
             raise ValueError(f"替换文件失败，已恢复原文件：{e}")
         shutil.rmtree(tmpd, ignore_errors=True)
+        if any(f.endswith(".service") for f in done):  # systemd 单元换了：重载让新单元生效（失败不阻断重启）
+            sh("systemctl daemon-reload")
         start_update_guard(flist)
         restart_self()
         info["message"] = (f"已更新 {len(changed)} 个文件（{'、'.join(changed)}）"
