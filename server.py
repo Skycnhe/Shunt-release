@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.47"
+PANEL_VERSION = "9.2.48"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -367,7 +367,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.47"
+PANEL_VERSION = "9.2.48"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -4051,10 +4051,47 @@ def _honk_outbound_to_proxy(o):
     return p
 
 
+def _honk_uri_key(uri):
+    """honk 的 node ID 按 URI 内容计算（不看 tag / fragment 名字）：同端点同凭据的重复节点
+    （订阅里常见：同一节点列多次或不同名字）会报 node ID duplicates。按去掉名字后的
+    URI 内容去重：fragment 去掉、query 排序、vmess 解码后去掉 ps 再比"""
+    u = str(uri or "").strip()
+    if u.lower().startswith("vmess://"):
+        try:
+            raw = u[8:].split("#", 1)[0]
+            raw += "=" * (-len(raw) % 4)
+            j = json.loads(base64.b64decode(raw).decode("utf-8", "ignore"))
+            j.pop("ps", None)
+            return "vmess://" + json.dumps(j, sort_keys=True, ensure_ascii=False)
+        except Exception:
+            pass
+    base = u.split("#", 1)[0]
+    if "?" in base:
+        head, qs = base.split("?", 1)
+        base = head + "?" + "&".join(sorted(qs.split("&")))
+    return base
+
+
 def _honk_collect_nodes(d, warn):
     """手动节点（原 link）+ 订阅节点（sub_outbounds 字典转 URI）。
     返回 [{name 显示名, tag, uri, sub 订阅名或 None, orig 订阅原名}]"""
     nodes, used, skipped = [], set(), []
+    seen_uri, dup_names = {}, []
+
+    def _add_node(name, uri, sub, orig):
+        """按 URI 内容去重（honk node ID 重复会整份配置校验失败）：重复的保留第一个，
+        被去掉的名字记为别名，自定义组按原名引用时映射到保留的节点"""
+        key = _honk_uri_key(uri)
+        if key in seen_uri:
+            kept = seen_uri[key]
+            kept.setdefault("aliases", []).append(name)
+            kept.setdefault("alias_keys", []).append((sub, orig))
+            dup_names.append(name)
+            return
+        tag = _honk_node_tag(name, len(nodes) + 1, used, warn)
+        node = {"name": name or tag, "tag": tag, "uri": uri, "sub": sub, "orig": orig}
+        seen_uri[key] = node
+        nodes.append(node)
     for n in d.get("nodes") or []:
         if not isinstance(n, dict):
             continue
@@ -4078,8 +4115,7 @@ def _honk_collect_nodes(d, warn):
             continue
         if not name:
             name = unquote(urlsplit(link).fragment) if link else ""
-        tag = _honk_node_tag(name, len(nodes) + 1, used, warn)
-        nodes.append({"name": name or tag, "tag": tag, "uri": uri, "sub": None, "orig": name or tag})
+        _add_node(name, uri, None, name)
     try:
         sub_out = sub_outbounds(d)
     except Exception as e:
@@ -4093,9 +4129,10 @@ def _honk_collect_nodes(d, warn):
             except ValueError as e:
                 skipped.append(f"{disp_name}（{e}）")
                 continue
-            tag = _honk_node_tag(disp_name, len(nodes) + 1, used, warn)
-            nodes.append({"name": disp_name, "tag": tag, "uri": uri, "sub": sub_name,
-                          "orig": str(p.get("name") or disp_name)})
+            _add_node(disp_name, uri, sub_name, str(p.get("name") or disp_name))
+    if dup_names:
+        warn.append(f"honk 去掉 {len(dup_names)} 个重复节点（同端点同凭据，honk node ID 会重复）："
+                    + "、".join(dup_names[:8]) + ("…" if len(dup_names) > 8 else ""))
     if skipped:
         warn.append(f"honk 跳过 {len(skipped)} 个节点：" + "、".join(skipped[:8]) + ("…" if len(skipped) > 8 else ""))
     return nodes
@@ -4251,6 +4288,8 @@ def build_honk(d):
     for n in nodes:
         name_to_tag.setdefault(n["name"], n["tag"])
         name_to_tag.setdefault(n["tag"], n["tag"])
+        for alias in n.get("aliases") or []:  # 被去重的重复节点原名 → 保留的节点
+            name_to_tag.setdefault(alias, n["tag"])
     # 地区归属：按 REGIONS 顺序第一个命中的正则
     region_tags = {code: [] for code in _HONK_REGION_CODES}
     other_tags = []
@@ -4295,6 +4334,9 @@ def build_honk(d):
     for n in nodes:
         if n["sub"] is not None:
             sub_nodes_by_key.setdefault((n["sub"], n["orig"]), []).append(n["tag"])
+        for key in n.get("alias_keys") or []:
+            if key[0] is not None and n["tag"] not in sub_nodes_by_key.setdefault(key, []):
+                sub_nodes_by_key[key].append(n["tag"])
     unknown_members = set()
     resolved = {}
 
