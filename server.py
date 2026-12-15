@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.51"
+PANEL_VERSION = "9.2.52"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -367,7 +367,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.51"
+PANEL_VERSION = "9.2.52"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -4570,6 +4570,9 @@ def build_honk(d):
             "    }",
             "    routing {",
             "        request {"]
+    if not d.get("ipv6"):
+        # 面板 IPv6 关闭时拒 AAAA：否则客户端拿 AAAA 走主路由 IPv6 绕开旁路由 / 卡 IPv6
+        out.append("            qtype(aaaa) -> reject")
     ab_sets = _honk_ab_sets(d) if ab.get("enabled") else None
     if ab_sets:
         # 广告拦截 DNS 层：白名单先按国内/国外正常分流，黑名单/列表（不限范围）直接 reject；
@@ -4619,10 +4622,20 @@ def build_honk(d):
 
     ads_emitted = False
     if ab_sets:
+        # 白名单是广告拦截例外，不是直连：以前 allow -> direct 把内置视频白名单里的
+        # ytimg.com/googlevideo.com 等国外视频 CDN 打成直连，国内直连被墙超时，
+        # YouTube 页面能开但封面黑屏、视频不播（真机实测）。改为国内白名单直连、
+        # 国外白名单走代理；国外视频 CDN 跟流媒体组（与 geosite:youtube 同出口）
+        def _allow_rules(domains):
+            _domain_rules(domains, "direct", " && domain(geosite: cn)")
+            _domain_rules(domains, "proxy" if nodes else "direct")
+        video_allow = ({x for x in (_honk_domain_arg(v) for v in AB_VIDEO_ALLOW) if x}, set())
+        _domain_rules(video_allow, "streaming" if has_media else "proxy" if nodes else "direct",
+                      " && !domain(geosite: cn)")
         # 优先级：白名单（压 $important）> $important 拦截 > 普通白名单 > 自定义黑名单 > 订阅列表 > category-ads-all
-        _domain_rules(ab_sets["allow_imp"], "direct")
+        _allow_rules(ab_sets["allow_imp"])
         _domain_rules(ab_sets["important"], "block")
-        _domain_rules(ab_sets["allow"], "direct")
+        _allow_rules(ab_sets["allow"])
         _domain_rules(ab_sets["custom"], "block")
         _domain_rules(ab_sets["custom_cn"], "block", " && domain(geosite: cn)")
         _domain_rules(ab_sets["custom_proxy"], "block", " && !domain(geosite: cn)")
