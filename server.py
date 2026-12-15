@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.3.2"
+PANEL_VERSION = "9.3.3"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -379,7 +379,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.3.2"
+PANEL_VERSION = "9.3.3"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -3854,6 +3854,7 @@ def honk_cfg(d):
     out = {"preset": bool(raw.get("preset", True)), "scenarios": sc,
            "check_interval": ci,
            "tolerance": _int("tolerance", 20, 0, 1000),
+           "fast_top": _int("fast_top", FAST_TOP_DEFAULT, 0, 100),
            "dns_cache": bool(raw.get("dns_cache", True)),
            "dns_cache_ttl": _int("dns_cache_ttl", 600, 0, 86400),
            "dns_remote_mode": raw.get("dns_remote_mode") if raw.get("dns_remote_mode") in ("doh", "udp") else "doh",
@@ -4467,6 +4468,84 @@ def honk_node_meta(d):
     return meta
 
 
+# 低延迟优选：honk 的 loadbalance 在全部存活节点里轮流用（round_robin，不看延迟），fallback 按成员顺序取第一个存活的，
+# 内核没有「只用最快 N 个」的选项（实测 beta.7：组配置接口只能改 tolerance / check_interval 等，改不了成员）。
+# 面板按缓存的实测延迟（delays.json）给 最低延迟 / 负载均衡 / 故障转移 组只放最快的 N 个节点、按延迟排好序，
+# 定时测速后成员变了就热重载（SIGHUP，不重启核心、不断连接）。手动选择组不动。
+FAST_TOP_DEFAULT = 10
+FAST_POLICIES = ("urltest", "loadbalance", "fallback")
+FAST_FILE = os.path.join(PANEL_DIR, "fastpick.json")  # 上一轮各组选中的节点：只有明显更快的节点才替换，避免来回换
+FAST_MAX_AGE = 6 * 3600  # 超过 6 小时的测速结果视为未测
+FAST_MARGIN = 30  # 已选节点比当前第 N 快的慢不超过这么多 ms 就保留
+DELAYS_HOOK = None  # 测试注入：() -> {节点: 延迟ms(0=失败)}
+FAST_LAST = {}  # 最近一次 build_honk 的选中结果 {组 tag: [节点 tag]}，写正式配置时落盘
+
+
+def honk_delays():
+    """缓存的节点延迟 {节点名或 tag: ms}；0 表示最近一次测速失败；超时太久的不算"""
+    if DELAYS_HOOK is not None:
+        return DELAYS_HOOK() or {}
+    from .data import read_json
+    raw = read_json(os.path.join(PANEL_DIR, "delays.json"), {}) or {}
+    now, out = time.time(), {}
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            if isinstance(v, dict) and now - float(v.get("at") or 0) < FAST_MAX_AGE:
+                try:
+                    out[k] = max(0, int(v.get("d") or 0))
+                except (TypeError, ValueError):
+                    pass
+    return out
+
+
+def _fast_pick(tags, delays, n, prev=None, keep=(), names=None):
+    """成员 tag 列表 → 只留最快的 n 个并按延迟排序。
+    测过的节点不到一半时数据不够、原样返回；没测通的不选（全没测通也原样返回）；没测过的排在测通的后面补位。
+    prev：上一轮选中的，仍测通且不比第 n 快的慢 FAST_MARGIN ms 以上就留着；keep：必须保留的（手动固定的节点）"""
+    names = names or {}
+
+    def dl(t):
+        v = delays.get(t)
+        if v is None:
+            v = delays.get(names.get(t, t))
+        return v
+    known = [t for t in tags if dl(t) is not None]
+    alive = sorted((t for t in known if dl(t) > 0), key=lambda t: (dl(t), tags.index(t)))
+    if not alive or len(known) * 2 < len(tags):
+        return list(tags)
+    unknown = [t for t in tags if dl(t) is None]
+    if n <= 0 or len(tags) <= n:
+        dead = [t for t in tags if t in known and dl(t) <= 0]
+        return alive + unknown + dead
+    cut = dl(alive[min(n, len(alive)) - 1])
+    pick = [t for t in (prev or []) if t in alive and dl(t) <= cut + FAST_MARGIN][:n]
+    for t in alive + unknown:
+        if len(pick) >= n:
+            break
+        if t not in pick:
+            pick.append(t)
+    for t in keep:
+        if t and t in tags and t not in pick:
+            pick.append(t)
+    rank = {t: i for i, t in enumerate(alive + unknown)}
+    return sorted(pick, key=lambda t: rank.get(t, len(rank)))
+
+
+def fast_load():
+    from .data import read_json
+    v = read_json(FAST_FILE, {})
+    return v if isinstance(v, dict) else {}
+
+
+def fast_save(picks):
+    from .data import read_json, write_json
+    if picks != read_json(FAST_FILE, None):
+        try:
+            write_json(FAST_FILE, picks)
+        except OSError as e:
+            log_err("保存低延迟优选", e)
+
+
 def build_honk(d):
     """面板数据 → (config.dae 文本, warnings)"""
     warn = []
@@ -4667,7 +4746,20 @@ def build_honk(d):
         out.append("}")
         out.append("")
 
+    fast_n = hc["fast_top"]
+    delays = honk_delays() if nodes else {}
+    prev_pick = fast_load() if delays and fast_n else {}
+    tag_name = {n["tag"]: n["name"] for n in nodes}
+    FAST_LAST.clear()
+
     def _group(tag, policy, tags, tolerance=None, final="direct", comment="", default=""):
+        if policy in FAST_POLICIES and tags and delays and tag != "manual":
+            full = len(tags)
+            tags = _fast_pick(list(tags), delays, fast_n, prev_pick.get(tag), (default,), tag_name)
+            if len(tags) < full or policy == "fallback":
+                FAST_LAST[tag] = list(tags)
+            if len(tags) < full:
+                comment = (comment + "；" if comment else "") + f"低延迟优选 {len(tags)}/{full}"
         if comment:
             out.append(f"    # {comment}")
         out.append(f"    {tag} {{")
@@ -4954,6 +5046,8 @@ def write_honk_config(d, path=None):
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
         os.replace(tmp, path)
+        if os.path.abspath(path) == os.path.abspath(HONK_CONF):
+            fast_save(dict(FAST_LAST))
     except BaseException:
         try:
             os.remove(tmp)
@@ -5465,16 +5559,17 @@ def honk_deadman(d=None):
     threading.Thread(target=_run, daemon=True, name="honk-deadman").start()
 '''
 _SRC['shunt.core'] = '''"""核心交互（honk 专用版）：写 config.dae → honk-core 校验 → 重启核心，失败回滚 data.json。"""
-import itertools, os, threading, time
+import itertools, os, signal, threading, time
 
 from .base import LOCK, wd_hold
 from .errlog import log_err
 from .corehttp import core_json
 from .data import config_version, load, save
 from .groups import provider_nodes
-from .honk import HONK_CONF, build_honk, check_honk_config, honk_deadman, honk_geo_sync, honk_snapshot, write_honk_config
+from .honk import FAST_LAST, HONK_CONF, build_honk, fast_save, check_honk_config, honk_deadman, honk_geo_sync, honk_snapshot, write_honk_config
 from .sysopt import svc_restart
-from .notify import WD, core_alive
+from .notify import WD, core_alive, core_proc_alive
+from .core_common import CORE_PID
 
 
 _CONN_SNAP = {}
@@ -5699,6 +5794,7 @@ def _reload_core(prev, force=False):
                 ver = config_version()
                 tmp = f"{HONK_CONF}.new{next(_TMP_SEQ)}"
                 write_honk_config(d, tmp)
+                picks = dict(FAST_LAST)
                 if last:
                     ok, err = check_honk_config(tmp)
             if not last:
@@ -5723,6 +5819,7 @@ def _reload_core(prev, force=False):
                     except Exception as e:
                         log_err("honk 配置快照", e)
                 os.replace(tmp, HONK_CONF)
+                fast_save(picks)
                 tmp = None
                 break
     finally:
@@ -5750,6 +5847,54 @@ def _reload_core(prev, force=False):
         return False, "honk 30 秒内未响应（完整日志见核心日志）"
     honk_deadman()
     return True, "honk 配置已重载（60 秒断网自动回滚保护中）"
+
+
+def hot_apply(why="低延迟优选"):
+    """按当前数据重新生成配置；和正在用的不同时校验后替换，并用 SIGHUP 让 honk-core 热重载（不重启进程、不断已有连接）。
+    返回 (是否替换, 说明)。核心没在运行 / 手动停止时只比较不替换"""
+    if WD["manual_stop"] or not core_proc_alive():
+        return False, "核心未运行"
+    with RELOAD_LOCK:
+        with LOCK:
+            d = load()
+            text, _ = build_honk(d)
+            picks = dict(FAST_LAST)
+            try:
+                with open(HONK_CONF, encoding="utf-8") as f:
+                    if f.read() == text:
+                        fast_save(picks)
+                        return False, "配置无变化"
+            except OSError:
+                return False, "读不到当前配置"
+            tmp = f"{HONK_CONF}.new{next(_TMP_SEQ)}"
+            write_honk_config(d, tmp)
+        try:
+            ok, err = check_honk_config(tmp)
+            if not ok:
+                log_err(why, "新配置校验失败：" + str(err)[:300])
+                return False, "配置校验失败"
+            with open(CORE_PID) as f:
+                pid = int(f.read().strip())
+            with LOCK:
+                try:
+                    honk_snapshot("重载前")
+                except Exception as e:
+                    log_err("honk 配置快照", e)
+                os.replace(tmp, HONK_CONF)
+                tmp = None
+                fast_save(picks)
+            wd_hold(30, "honk 热重载（" + why + "）")
+            os.kill(pid, signal.SIGHUP)
+        finally:
+            if tmp and os.path.exists(tmp):
+                os.remove(tmp)
+    for _ in range(15):
+        time.sleep(1)
+        if core_alive():
+            break
+    honk_deadman()
+    print(time.strftime("%F %T"), f"[{why}] 策略组成员已更新，honk 已热重载", flush=True)
+    return True, "已热重载"
 
 
 def refresh_regions():
@@ -8698,7 +8843,7 @@ from urllib.parse import quote
 from .errlog import log_err
 from .base import G_MANUAL, G_SEL, SIDE_GROUPS, NOTIFY_FILE, PANEL_DIR, UA, WD_INTERVAL, dl_check, read_full
 from .data import load, read_json, write_json
-from .core import refresh_regions
+from .core import hot_apply, refresh_regions
 from .corehttp import core, core_json
 from .groups import fake_providers
 from .sysopt import proxy_opener
@@ -9047,6 +9192,39 @@ def check_subs():
         write_json(NOTIFY_FILE, st)
 
 
+FAST_EVERY = 1800  # 低延迟优选：每 30 分钟重测全部节点、按新延迟更新各组成员
+FAST_STATE = {"last": 0.0}
+
+
+def fast_tick(force=False):
+    """低延迟优选的定时任务：测一遍全部节点（逐个测、全局限并发，不影响 urltest 组的选择），
+    把结果写进延迟缓存，再按缓存重新挑各组最快的 N 个；成员变了就热重载核心"""
+    from .honk import honk_cfg
+    if not honk_cfg(load())["fast_top"]:
+        return False, "低延迟优选已关闭"
+    now = time.time()
+    if not force and now - FAST_STATE["last"] < FAST_EVERY:
+        return False, "未到时间"
+    FAST_STATE["last"] = now
+    if now - RETEST["last"] > 600 and not RETEST["pending"] and core_json("/proxies/" + quote(G_MANUAL), timeout=5):
+        RETEST["pending"] = True
+        try:
+            fill_group(G_MANUAL, 200, b"{}", RETEST_BUDGET)
+            RETEST["last"] = time.time()
+        finally:
+            RETEST["pending"] = False
+    if proxies_merged() is None:
+        return False, "核心无应答"
+    with _DELAY_LOCK:
+        if DELAYS["data"] is not None:
+            try:
+                write_json(DELAY_FILE, DELAYS["data"])
+                DELAYS.update(saved=int(time.time()), dirty=False)
+            except OSError as e:
+                log_err("保存延迟缓存", e)
+    return hot_apply("低延迟优选")
+
+
 def monitor_loop():
     n = 0
     while True:
@@ -9059,6 +9237,11 @@ def monitor_loop():
                         fn()
                 except Exception as e:
                     print("monitor error", fn.__name__, e, flush=True)
+        if n >= 6 and WD["status"] in ("ok", "off") and time.time() - FAST_STATE["last"] >= FAST_EVERY:
+            try:  # 面板启动 3 分钟后第一次，之后每 30 分钟
+                fast_tick()
+            except Exception as e:
+                log_err("低延迟优选", e)
 '''
 _SRC['shunt.stats'] = '''"""流量统计"""
 import copy, threading, time
@@ -14701,6 +14884,8 @@ class SysAPI:
             cur["check_interval"] = max(30, min(3600, int(b["check_interval"])))
         if isinstance(b.get("tolerance"), (int, float)):
             cur["tolerance"] = max(0, min(1000, int(b["tolerance"])))
+        if isinstance(b.get("fast_top"), (int, float)) and not isinstance(b.get("fast_top"), bool):
+            cur["fast_top"] = max(0, min(100, int(b["fast_top"])))  # 低延迟优选：每组只用最快的 N 个节点，0 关闭
         if "dns_cache" in b:
             cur["dns_cache"] = bool(b["dns_cache"])
         if isinstance(b.get("dns_cache_ttl"), (int, float)):
