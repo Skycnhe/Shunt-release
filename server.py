@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.52"
+PANEL_VERSION = "9.2.53"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -367,7 +367,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.52"
+PANEL_VERSION = "9.2.53"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -3666,6 +3666,12 @@ def _honk_resp(raw, aliases):
         if isinstance(j.get("type"), str) and j["type"] in _HONK_TYPE:
             j["type"] = _HONK_TYPE[j["type"]]
         changed = True
+    rules = j.get("rules")
+    if isinstance(rules, list):  # /rules 的 proxy 是 honk tag（proxy/streaming/…）：不翻译拓扑页顶层组全对不上、链路为空
+        for r in rules:
+            if isinstance(r, dict) and isinstance(r.get("proxy"), str):
+                r["proxy"] = tr(r["proxy"])
+                changed = True
     conns = j.get("connections")
     if isinstance(conns, list):
         for c in conns:
@@ -9980,9 +9986,14 @@ def is_fake_ip(host):
 
 
 class AdStats:
-    """订阅 honk info 日志，统计命中广告拦截 (block/reject) 的连接；另按小时统计请求数、拦截数和 DNS 解析耗时（概览「域名过滤」）"""
+    """订阅 honk debug 日志流（/logs?level=debug，与核心 log_level 无关、不用改核心日志级别），
+    统计 DNS 请求数与广告拦截数；另按小时统计请求数、拦截数和 DNS 解析耗时（概览「域名过滤」）。
+    honk v0.1.0-beta.7 实测：info 日志没有拦截记录，debug 日志每条 DNS 查询一行
+    「DNS request route selected qtype=1 action=Reject / Upstream("remote")」，但不带域名——
+    所以总数真实，被拦域名排行 / 各列表 hits 核心不提供明细（前端如实标注，不造假）。"""
     RX = re.compile(r"([a-z0-9_\\-]+(?:\\.[a-z0-9_\\-]+)+).*?\\b(?:block|reject)\\b", re.I)
     RX_ALL = re.compile(r"\\b(?:match|routing|outbound|dial)\\b", re.I)
+    RX_ROUTE = re.compile(r"DNS request route selected qtype=(\\d+) action=(\\w+)")
     REQ_BATCH = 100  # req 计数攒批：攒够这么多行或持锁时一次性合并，减少逐行加锁
 
     def __init__(self):
@@ -10045,24 +10056,52 @@ class AdStats:
             if len(b["top"]) > 5000:  # 防止长尾域名无限增长
                 b["top"] = dict(sorted(b["top"].items(), key=lambda x: -x[1])[:2000])
 
+    def hit_total(self):
+        """DNS 层拒绝一次（debug 日志不带域名）：只计总数与小时拦截，不进域名排行 / 列表 hits"""
+        with self.lock:
+            self._merge_req_locked()
+            b = self.data["days"].setdefault(time.strftime("%Y-%m-%d"), {"count": 0, "top": {}, "lists": {}})
+            b["count"] += 1
+            self.hour()["blk"] += 1
+
     def sink(self, line):
-        """honk info 日志：含 block/reject 且能提取域名的行记一次拦截（honk 日志不带列表名，统一记 custom）"""
-        low = line.lower()
-        if "block" not in low and "reject" not in low and "match" not in low:
-            return
+        """honk debug 日志：DNS 路由行计请求 / 拦截与最近查询结果；含域名+block/reject 的行（路由层）记排行"""
         try:
             msg = json.loads(line).get("payload", line)
         except Exception:
             msg = line
-        if self.RX_ALL.search(msg):
+        m = self.RX_ROUTE.search(msg)
+        if m:
+            qtype, action = int(m.group(1)), m.group(2)
             self._req_batch += 1
             if self._req_batch >= self.REQ_BATCH:
                 with self.lock:
                     self._merge_req_locked()
-        if "block" in msg.lower() or "reject" in msg.lower():
-            m = self.RX.search(msg)
-            if m:
-                self.hit(m.group(1), "ad-custom")
+            with self.lock:
+                if action == "Reject":
+                    self.dnsq.append("n")
+                else:
+                    self.dnsq.append("u")
+            # qtype=28(AAAA) 的 Reject 是「IPv6 关闭不返回 AAAA」规则，不是广告拦截，不计数
+            if action == "Reject" and qtype != 28:
+                self.hit_total()
+        elif "DNS cache lookup result=hit" in msg:
+            with self.lock:
+                if self.dnsq and self.dnsq[-1] == "u":
+                    self.dnsq[-1] = "c"
+        elif "DNS resolution failed" in msg:
+            with self.lock:
+                if self.dnsq and self.dnsq[-1] == "u":
+                    self.dnsq[-1] = "f"
+        elif self.RX_ALL.search(msg):
+            self._req_batch += 1
+            if self._req_batch >= self.REQ_BATCH:
+                with self.lock:
+                    self._merge_req_locked()
+            if "block" in msg.lower() or "reject" in msg.lower():
+                mm = self.RX.search(msg)
+                if mm:
+                    self.hit(mm.group(1), "ad-custom")
         if time.time() - self.saved > 60:
             self.flush()
 
@@ -10131,14 +10170,18 @@ class AdStats:
                        "samples": len(recent), "mode": "recent", "last": recent[-1]}
             else:
                 dns = {"avg": None, "series": [], "samples": 0, "mode": "24h", "last": None}
+            q = "".join(self.dnsq)
             return {"today": day.get("count", 0), "top": [[k, v] for k, v in top],
                     "lists": dict(day.get("lists", {})), "days": days, "hours": hours,
-                    "dns": dns, "dnsq": "".join(self.dnsq)}
+                    "dns": dns,
+                    # 前端概览「DNS 查询结果」要的对象格式（以前返回字符串，前端 q.total 永远 0、卡片空白）
+                    "dnsq": {"total": len(q), "cached": q.count("c"), "upstream": q.count("u"),
+                             "nx": q.count("n"), "fail": q.count("f")}}
 
     def loop(self):
         while True:
             try:
-                core_stream("/logs?level=info", self.sink, {})
+                core_stream("/logs?level=debug", self.sink, {})
             except OSError:  # 内核未运行 / 断线，稍后重连
                 pass
             except Exception as e:
