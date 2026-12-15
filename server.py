@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.55"
+PANEL_VERSION = "9.2.56"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -379,7 +379,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.55"
+PANEL_VERSION = "9.2.56"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -6951,6 +6951,12 @@ def _ver_key(v):
     return tuple(int(x) for x in nums[:4])
 
 
+def _is_stale(remote):
+    """远端版本低于本机（加速镜像缓存还是旧版）：绝不能报有更新、更不能执行降级"""
+    k = _ver_key(remote)
+    return bool(k) and k < _ver_key(PANEL_VERSION)
+
+
 def _local_digest(f, algo):
     try:
         with open(local_file(f), "rb") as fh:
@@ -6991,21 +6997,21 @@ def panel_check(gh="", channel="honk"):
         return False, {**base_info, "status": "error",
                        "message": f"检查更新失败：更新地址 PANEL_RAW（{raw}）不是 raw.githubusercontent.com 地址"}
     errs = []
-    # 第一路：SHA256SUMS（小文件，逐源重试）
-    sums, used = {}, ""
+    stale = []  # (线路, 远端旧版本号)：镜像缓存旧版，换下一线路核对，全部都旧则报已是最新
+    unknown = None  # 有变更但版本号没读到的候选（无旧版证据时才按有更新报）
+    # 第一路：SHA256SUMS（小文件，逐源重试；每条线路独立评估，旧版不算数、换下一条）
     for pre in gh_order(gh):
         try:
-            got = parse_sums(_check_fetch(f"{pre}{RAW_HOST}{repo}/{br}/{SUMS_FILE}").decode("utf-8", "replace"))
-            if got and "server.py" in got and UPD_LIST in got:
-                sums, used = got, pre
-                break
-            errs.append(f"{_route_name(pre)}: {SUMS_FILE} 内容不完整")
+            sums = parse_sums(_check_fetch(f"{pre}{RAW_HOST}{repo}/{br}/{SUMS_FILE}").decode("utf-8", "replace"))
         except Exception as e:
             errs.append(f"{_route_name(pre)}: {str(e)[:140]}")
-    if sums:
+            continue
+        if not sums or "server.py" not in sums or UPD_LIST not in sums:
+            errs.append(f"{_route_name(pre)}: {SUMS_FILE} 内容不完整")
+            continue
         flist = []
         try:  # 部署清单从同一条线路取并按 SHA256SUMS 校验，清单决定比对哪些文件
-            data = _check_fetch(f"{used}{RAW_HOST}{repo}/{br}/{UPD_LIST}")
+            data = _check_fetch(f"{pre}{RAW_HOST}{repo}/{br}/{UPD_LIST}")
             if hashlib.sha256(data).hexdigest() == sums[UPD_LIST]:
                 for ln in data.decode("utf-8", "replace").splitlines():
                     f = ln.split("#", 1)[0].strip()
@@ -7018,29 +7024,30 @@ def panel_check(gh="", channel="honk"):
         flist = applicable_files(flist)  # 只比本平台实际安装的文件，非本平台文件本地不存在不算变更
         changed = [f for f in flist if _local_digest(f, "sha256") != sums.get(f, "")]
         info = {**base_info, "changed": changed, "verified": True, "verify": "sha256sums",
-                "via": _route_name(used)}
+                "via": _route_name(pre)}
         if not changed:
             return True, {**info, "remote": PANEL_VERSION, "status": "latest",
-                          "message": f"已是最新 v{PANEL_VERSION}（经{_route_name(used)}核对）"}
-        # 有变更：只下载 server.py 读远端版本号（按同一顺序逐源，校验 sha256）
-        for pre in gh_order(gh):
-            try:
-                data = _check_fetch(f"{pre}{RAW_HOST}{repo}/{br}/server.py", timeout=25)
-                if hashlib.sha256(data).hexdigest() != sums["server.py"]:
-                    errs.append(f"{_route_name(pre)}: server.py 校验不一致（镜像缓存旧版）")
-                    continue
-                info["remote"] = remote_version(data)
-                info["via"] = _route_name(pre)
-                break
-            except Exception as e:
-                errs.append(f"{_route_name(pre)}: 下载 server.py {str(e)[:120]}")
-        if not info["remote"]:
-            info["remote"] = "?"
-            info["note"] = "远端版本号没读到（" + "；".join(errs[-3:]) + "），但文件哈希已确认有变更"
+                          "message": f"已是最新 v{PANEL_VERSION}（经{_route_name(pre)}核对）"}
+        # 有变更：从同一条线路下载 server.py 读远端版本号并校验 sha256（与清单同源才一致）
+        try:
+            data = _check_fetch(f"{pre}{RAW_HOST}{repo}/{br}/server.py", timeout=25)
+            if hashlib.sha256(data).hexdigest() != sums["server.py"]:
+                errs.append(f"{_route_name(pre)}: server.py 校验不一致（镜像缓存旧版），换下一线路核对")
+                continue
+            info["remote"] = remote_version(data)
+        except Exception as e:
+            errs.append(f"{_route_name(pre)}: 下载 server.py {str(e)[:120]}")
+            if unknown is None:
+                unknown = info
+            continue
+        if _is_stale(info["remote"]):  # 镜像缓存旧版：不报更新，换下一线路（另一镜像 / 本机代理直连）核对
+            stale.append((pre, info["remote"]))
+            errs.append(f"{_route_name(pre)}: 远端 v{info['remote']} 低于本机 v{PANEL_VERSION}（镜像缓存旧版），换下一线路核对")
+            continue
         newer = _ver_key(info["remote"]) > _ver_key(PANEL_VERSION)
         return True, {**info, "status": "update",
                       "message": (f"有新版 v{info['remote']}" if newer else f"有 {len(changed)} 个文件可更新（远端 v{info['remote']}）")
-                                 + f"（经{info['via']}核对）"}
+                                 + f"（经{_route_name(pre)}核对）"}
     # 第二路：GitHub API（直连经 honk 本机代理，Token 只发给 api.github.com）
     commit, shas = panel_manifest(ch, errs)
     if commit and shas:
@@ -7060,10 +7067,24 @@ def panel_check(gh="", channel="honk"):
         except Exception as e:
             info["remote"] = "?"
             info["note"] = f"远端版本号没读到（{str(e)[:160]}），但文件哈希已确认有变更"
+        if _is_stale(info["remote"]):  # 远端比本机旧：不提示降级更新
+            return True, {**info, "changed": [], "remote": PANEL_VERSION, "status": "latest",
+                          "message": f"已是最新 v{PANEL_VERSION}（经 GitHub API 核对）",
+                          "note": f"远端 v{info['remote']} 低于本机 v{PANEL_VERSION}，已忽略，不会降级"}
         newer = _ver_key(info["remote"]) > _ver_key(PANEL_VERSION)
         return True, {**info, "status": "update",
                       "message": (f"有新版 v{info['remote']}" if newer else f"有 {len(changed)} 个文件可更新（远端 v{info['remote']}）")
                                  + "（经 GitHub API 核对）"}
+    if stale:  # 各线路拿到的都是低于本机的旧版（镜像缓存延迟）：已是最新，绝不提示降级
+        pre, ver = stale[-1]
+        return True, {**base_info, "remote": PANEL_VERSION, "changed": [], "verified": True,
+                      "verify": "sha256sums", "via": _route_name(pre), "status": "latest",
+                      "message": f"已是最新 v{PANEL_VERSION}（经{_route_name(pre)}核对）",
+                      "note": f"加速镜像缓存还是旧版 v{ver}，低于本机 v{PANEL_VERSION}，已忽略，不会降级；镜像刷新后再查"}
+    if unknown is not None:  # 文件哈希确认有变更、只是版本号没读到且无旧版证据：照旧报有更新
+        return True, {**unknown, "remote": "?", "status": "update",
+                      "message": f"有 {len(unknown['changed'])} 个文件可更新（经{unknown['via']}核对）",
+                      "note": "远端版本号没读到（" + "；".join(errs[-3:]) + "），但文件哈希已确认有变更"}
     return False, {**base_info, "status": "error",
                    "message": f"检查更新失败（不是已是最新）：{name}通道各线路都没通——" + "；".join(errs)
                               + "。可换下载方式（自动 / GH 加速 / 直连）重试，或用一键安装命令更新"}
@@ -7118,6 +7139,10 @@ def self_update(apply=False, gh="", channel="stable"):
         if not apply:
             info["message"] = ("已是最新" if not changed else f"有 {len(changed)} 个文件可更新") + ("（未校验）" if not shas else "")
             return True, info
+        if _is_stale(info["remote"]):  # 镜像缓存旧版：执行更新同样拦截降级（回滚走 self_rollback，不受影响）
+            raise ValueError(f"远端版本 v{info['remote']} 低于本机 v{PANEL_VERSION}（多半是加速镜像缓存旧版），"
+                             "已取消更新，不会降级；稍后镜像刷新再试，或换下载方式（自动 / 直连）重试，"
+                             "如需回滚请用「回滚」功能")
         if not changed:
             info["message"] = "已是最新，无需更新"
             return True, info
