@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.46"
+PANEL_VERSION = "9.2.47"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -367,7 +367,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.46"
+PANEL_VERSION = "9.2.47"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -4751,11 +4751,11 @@ def check_honk_config(path, binp=None):
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
-def _honk_open_url(url, gh, timeout=60):
-    """复用 core_update.open_url（加速地址 → 代理 → 直连）；honk 排在 core_update 之前，只能延迟 import"""
+def _honk_open_url(url, gh, timeout=60, only_prefix=None):
+    """复用 core_update.open_url（自定义加速 → 加速镜像轮换 → 代理 → 直连）；honk 排在 core_update 之前，只能延迟 import"""
     try:
         from .core_update import open_url
-        return open_url(url, gh, timeout=timeout)
+        return open_url(url, gh, timeout=timeout, only_prefix=only_prefix)
     except ImportError:
         u = (gh.rstrip("/") + "/" + url) if gh else url
         return urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "Shunt"}), timeout=timeout)
@@ -4788,8 +4788,28 @@ def honk_remote_version(gh=""):
     raise IOError("获取 honk-core 最新版本失败：" + "；".join(errs))
 
 
-def _honk_download(url, gh, limit, progress=None, lo=0, hi=100):
-    with _honk_open_url(url, gh, timeout=120) as r:
+def _honk_download(url, gh, limit, progress=None, lo=0, hi=100, digest="", direct_first=False):
+    """下载并（可选）校验 SHA256：某个加速镜像下错包/不完整时自动换下一个源重试。
+    direct_first 时先直连（SHA256SUMS 校验清单优先来自 GitHub 本身，直连不通才走镜像）"""
+    from .core_update import gh_prefixes
+    prefixes = gh_prefixes(gh)
+    order = ([""] + prefixes) if direct_first else (prefixes + [""])
+    errs = []
+    for pre in order:
+        try:
+            data = _honk_download_once(url, gh, limit, progress, lo, hi, only_prefix=pre)
+        except Exception as e:
+            errs.append(f"{pre or '直连'}: {str(e)[:120]}")
+            continue
+        if digest and hashlib.sha256(data).hexdigest() != digest:
+            errs.append(f"{pre or '直连'}: SHA256 不一致")
+            continue
+        return data
+    raise IOError("下载失败（加速镜像与直连都试过）：" + "；".join(errs))
+
+
+def _honk_download_once(url, gh, limit, progress=None, lo=0, hi=100, only_prefix=None):
+    with _honk_open_url(url, gh, timeout=120, only_prefix=only_prefix) as r:
         total = int(r.headers.get("Content-Length") or 0)
         buf, n = io.BytesIO(), 0
         while True:
@@ -4822,8 +4842,8 @@ def honk_install(gh="", force=False, progress=None):
         return ver, False
     asset = f"honk-core-{ver}-{arch}-unknown-linux-musl-full.tar.gz"
     base = f"https://github.com/{HONK_REPO}/releases/download/{ver}"
-    # SHA256SUMS 不走第三方加速镜像（校验值必须来自 GitHub 本身），tarball 才走加速
-    sums = _honk_download(base + "/SHA256SUMS", "", 1 << 20).decode("utf-8", "ignore")
+    # SHA256SUMS 优先直连（校验值尽量来自 GitHub 本身），直连不通才走加速镜像；tarball 加速轮换+校验换源
+    sums = _honk_download(base + "/SHA256SUMS", gh, 1 << 20, direct_first=True).decode("utf-8", "ignore")
     digest = ""
     for ln in sums.splitlines():
         parts = ln.split()
@@ -4832,9 +4852,7 @@ def honk_install(gh="", force=False, progress=None):
             break
     if not digest:
         raise ValueError(f"SHA256SUMS 里没有 {asset} 的校验值，已中止安装")
-    data = _honk_download(f"{base}/{asset}", gh, 200 << 20, progress=progress, lo=10, hi=80)
-    if hashlib.sha256(data).hexdigest() != digest:
-        raise ValueError("honk-core SHA256 与 SHA256SUMS 不一致（可能被加速镜像篡改），未做任何替换")
+    data = _honk_download(f"{base}/{asset}", gh, 200 << 20, progress=progress, lo=10, hi=80, digest=digest)
     binary = None
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tf:
         for m in tf.getmembers():
@@ -6520,7 +6538,7 @@ import hashlib, os, re, shlex, shutil, time, urllib.request, urllib.error
 
 from .errlog import log_err
 from .base import BASE, PANEL_VERSION, UA, UPD_STATE, dl_check, local_file, read_full, upd_begin, upd_busy_msg
-from .core_update import gh_api, GhRateLimit, open_url
+from .core_update import gh_api, gh_prefixes, GhRateLimit, open_url
 from .sysopt import proxy_opener, sh
 from .https import restart_self
 from .update_guard import start_update_guard
@@ -6639,7 +6657,7 @@ def panel_manifest(channel=None, errs=None):
 
 def pu_get(url, timeout=20):
     """直接从 GitHub 取（经 honk 分流，再直连；绝不走第三方加速镜像：提交号和校验清单必须来自 GitHub 本身）"""
-    with open_url(url + ("&" if "?" in url else "?") + "t=" + str(int(time.time())), "", timeout=timeout) as r:
+    with open_url(url + ("&" if "?" in url else "?") + "t=" + str(int(time.time())), "", timeout=timeout, mirror=False) as r:
         return pu_read(r, 1 << 20)
 
 
@@ -6719,8 +6737,9 @@ def fetch_raw(f, gh, commit=None, sha=None, algo="git", raw=None):
     url = base + "/" + f
     if not sha:
         gh = ""
-    tries = [(gh.rstrip("/") + "/" + url, False)] if gh else []
-    tries += [(url, True), (url, False)]  # 先经 honk 分流，再直连
+    # 有校验值时加速镜像自动轮换（校验不过换下一个源）；没校验值只直连
+    tries = [(pre + url, False) for pre in gh_prefixes(gh)] if sha else []
+    tries += [(url, True), (url, False)]  # 最后经 honk 分流，再直连
     errs = []
     for u, use_proxy in tries:
         try:
@@ -7334,10 +7353,36 @@ from .notify import WD, core_alive, notify
 MANUAL_NOTE = "核心已手动停止，没有替你启动；下次启动核心时使用新程序"
 
 
-def open_url(url, gh, timeout=20, headers=None):
-    """GitHub 下载：先走加速地址，再直连（本机流量由 honk eBPF 按规则分流）。headers 只加在 GitHub 自己的地址上（Token 绝不发给加速镜像）"""
-    tries = [(gh.rstrip("/") + "/" + url, False)] if gh else []
-    tries += [(url, True), (url, False)]
+GH_MIRRORS = ("https://ghfast.top/", "https://gh-proxy.com/")
+"""GitHub 公开加速镜像前缀（2026-12 实测可用）：直连下不动时自动轮换，最后直连兜底。
+可用环境变量 GH_PROXY 或面板「GitHub 加速」设置自定义前缀（排在最前面）。"""
+
+
+def gh_prefixes(gh=""):
+    """加速前缀候选：用户自定义（参数或 GH_PROXY 环境变量）→ 内置镜像，去重保序"""
+    out = []
+    for pre in (gh, os.environ.get("GH_PROXY", ""), *GH_MIRRORS):
+        pre = (pre or "").strip()
+        if pre and not pre.endswith("/"):
+            pre += "/"
+        if pre and pre not in out:
+            out.append(pre)
+    return out
+
+
+def open_url(url, gh, timeout=20, headers=None, mirror=True, only_prefix=None):
+    """GitHub 下载：自定义加速 → 加速镜像轮换 → 直连（本机流量由 honk eBPF 按规则分流）。
+    headers 只加在 GitHub 自己的地址上（Token 绝不发给加速镜像）。
+    mirror=False 时不走内置镜像（校验清单 / API 等必须来自 GitHub 本身的请求）；
+    only_prefix 指定时只试这一个前缀（空串 = 只直连），供调用方逐源重试并校验"""
+    if only_prefix is not None:
+        tries = [(only_prefix + url, False)] if only_prefix else [(url, True), (url, False)]
+    elif mirror and "api.github.com" not in url:
+        tries = [(pre + url, False) for pre in gh_prefixes(gh)]
+        tries += [(url, True), (url, False)]
+    else:
+        tries = [(gh.rstrip("/") + "/" + url, False)] if gh else []
+        tries += [(url, True), (url, False)]
     errs = []
     for u, use_proxy in tries:
         eff_proxy = False
