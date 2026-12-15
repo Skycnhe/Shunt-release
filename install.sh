@@ -5,8 +5,12 @@
 # 用法: sh install.sh [--cn] [--update-core] [--https] [--selftest] [--honk-check]
 # 一键安装（无需先下载仓库）:
 #   curl -fsSL https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt-honk/install.sh | PANEL_BRANCH=shunt-honk SHUNT_HONK=1 sh
-#   国内: curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt-honk/install.sh | sh -s -- --cn
-#   --cn           国内网络：apk 换国内镜像，GitHub 下载走加速代理（默认 https://ghfast.top/，可用 GH_PROXY 覆盖）
+#   国内加速（推荐）：curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt-honk/install.sh | PANEL_BRANCH=shunt-honk SHUNT_HONK=1 sh
+#   备选加速：      curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt-honk/install.sh | PANEL_BRANCH=shunt-honk SHUNT_HONK=1 sh
+#   没有 curl 时：  wget -qO- https://ghfast.top/https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt-honk/install.sh | PANEL_BRANCH=shunt-honk SHUNT_HONK=1 sh
+#   GitHub 下载默认自动走加速镜像（ghfast.top → gh-proxy.com → 直连，失败自动换下一个，校验失败也换源重试）；
+#   可用 GH_PROXY=https://你的加速地址/ 自定义加速前缀（排在最前面）。依赖缺失自动补齐（Alpine apk / Debian apt）。
+#   --cn           国内网络：apk 换国内镜像（GitHub 加速默认已开，此参数主要换 apk 源）
 #   --update-core  重新下载最新 honk-core 与 geo 数据
 #   --https        生成自签名证书并让面板使用 https://（也可之后在“设置”里开关）
 #   --selftest     安装后用真实核心校验多种配置场景（selftest.sh）
@@ -16,7 +20,54 @@
 # 系统要求：x86_64 / aarch64，宿主机内核 6.12+、BTF、bpffs、NFQUEUE；LXC 需特权容器（见 README.md）
 set -e
 SRC="$(cd "$(dirname "$0")" && pwd)"
-GH="${GH_PROXY:-}"   # 国内可设置 GH_PROXY=https://ghfast.top/ 加速
+GH="${GH_PROXY:-}"   # 自定义加速前缀（可选），如 GH_PROXY=https://ghfast.top/
+# GitHub 下载加速镜像（公开前缀代理，2026-12 实测可用；失败自动轮换，最后直连兜底）
+GH_MIRRORS="https://ghfast.top/ https://gh-proxy.com/"
+# 下载一个 GitHub 地址到文件：自定义加速 → 加速镜像 → 直连，逐个尝试（连接超时 8 秒快速换源）。
+# 用法 gh_dl <url> <outfile> [总超时秒]；没有 curl 时用 wget 兜底
+gh_dl() {
+  _u="$1"; _o="$2"; _t="${3:-180}"
+  for _pre in $GH $GH_MIRRORS ""; do
+    if command -v curl >/dev/null 2>&1; then
+      curl -fsSL --connect-timeout 8 --retry 1 -m "$_t" -o "$_o" "${_pre}$_u" 2>/dev/null && [ -s "$_o" ] && return 0
+    elif command -v wget >/dev/null 2>&1; then
+      wget -q -T 30 -O "$_o" "${_pre}$_u" 2>/dev/null && [ -s "$_o" ] && return 0
+    else
+      return 1
+    fi
+    rm -f "$_o"
+  done
+  return 1
+}
+# 同 gh_dl，但下载后按 MAN（git blob sha1）/ SUMS（sha256）校验，校验不过换下一个源重试
+gh_dl_verify() {
+  _u="$1"; _o="$2"; _f="$3"
+  for _pre in $GH $GH_MIRRORS ""; do
+    if command -v curl >/dev/null 2>&1; then
+      curl -fsSL --connect-timeout 8 --retry 1 -m 120 -o "$_o" "${_pre}$_u" 2>/dev/null || { rm -f "$_o"; continue; }
+    elif command -v wget >/dev/null 2>&1; then
+      wget -q -T 30 -O "$_o" "${_pre}$_u" 2>/dev/null || { rm -f "$_o"; continue; }
+    else
+      return 1
+    fi
+    [ -s "$_o" ] || { rm -f "$_o"; continue; }
+    if [ -f "$MAN" ]; then
+      _want=$(awk -v f="$_f" '$2==f{print $1}' "$MAN")
+      _got=$({ printf 'blob %d\000' "$(wc -c < "$_o")"; cat "$_o"; } | sha1sum | cut -d' ' -f1)
+      [ -n "$_want" ] && [ "$_want" = "$_got" ] && return 0
+      echo "!! $_f 经 ${_pre:-直连} 下载校验失败，换源重试"
+    elif [ -f "$SUMS" ]; then
+      _want=$(awk -v f="$_f" '{p=$2; sub(/^\*/, "", p)} p==f{print $1}' "$SUMS")
+      _got=$(sha256sum "$_o" | cut -d' ' -f1)
+      [ -n "$_want" ] && [ "$_want" = "$_got" ] && return 0
+      echo "!! $_f 经 ${_pre:-直连} 下载与 SHA256SUMS 不一致，换源重试"
+    else
+      return 0
+    fi
+    rm -f "$_o"
+  done
+  return 1
+}
 REPO="${PANEL_REPO:-Skycnhe/Shunt-release}"; BRANCH="${PANEL_BRANCH:-shunt-honk}"
 CN=""; UPDATE_CORE=""; HTTPS=""; SELFTEST=""; HONK=1; HONK_CHECK="${SHUNT_HONK_CHECK:-}"; HONK_FAILED=""
 for a in "$@"; do
@@ -123,7 +174,11 @@ honk_install() {
     # 没有正式版时（honk 目前只有预发布）取发布列表里最新一个带 musl full 包的发布。
     # SHA256SUMS 与资产在同一发布目录下，直接由资产地址推导，保证校验的是同一批文件
     # 只取 v* 版本标签，跳过 debug 滚动预发布（debug 包不是给用户装的）
-    _url=$(curl -fsSL --retry 2 -m 20 'https://api.github.com/repos/daeuniverse/honk/releases?per_page=20' 2>/dev/null \
+    _api_json=""
+    for _pre in "" $GH $GH_MIRRORS; do
+      _api_json=$(curl -fsSL --connect-timeout 8 --retry 1 -m 20 "${_pre}https://api.github.com/repos/daeuniverse/honk/releases?per_page=20" 2>/dev/null) && [ -n "$_api_json" ] && break
+    done
+    _url=$(printf '%s' "$_api_json" \
       | HONK_ARCH="$HONK_ARCH" python3 -c '
 import json, os, sys
 arch = os.environ["HONK_ARCH"]
@@ -146,7 +201,11 @@ for r in rels if isinstance(rels, list) else []:
       echo ">> honk 版本 $_ver（v* 预发布 / 正式版，已跳过 debug 滚动包）"
     else
       # API 完全不通时的兜底：跟随 releases/latest 跳转拿 tag，按命名规律拼资产名
-      _ver=$(curl -fsSI -m 20 "${GH}https://github.com/daeuniverse/honk/releases/latest" 2>/dev/null | sed -n 's/^[Ll]ocation:.*\/tag\///p' | tr -d '\r' | head -n1)
+      _ver=""
+      for _pre in $GH $GH_MIRRORS ""; do
+        _ver=$(curl -fsSI --connect-timeout 8 -m 20 "${_pre}https://github.com/daeuniverse/honk/releases/latest" 2>/dev/null | sed -n 's/^[Ll]ocation:.*\/tag\///p' | tr -d '\r' | head -n1)
+        [ -n "$_ver" ] && break
+      done
       if [ -n "$_ver" ]; then
         _url="https://github.com/daeuniverse/honk/releases/download/$_ver/honk-core-$_ver-$HONK_ARCH-unknown-linux-musl-full.tar.gz"
         _sums_url="https://github.com/daeuniverse/honk/releases/download/$_ver/SHA256SUMS"
@@ -154,16 +213,26 @@ for r in rels if isinstance(rels, list) else []:
     fi
     _asset=${_url##*/}
     if [ -z "$_url" ]; then
-      echo "!! 取不到 honk 最新版本（GitHub API 不通？国内请加 --cn 或设置 GH_PROXY），honk-core 未安装"; HONK_FAILED=1
-    elif ! curl -fL --retry 3 -o "$_tmp/$_asset" "${GH}$_url"; then
-      echo "!! 下载 honk-core 失败（$_asset，国内请加 --cn 或设置 GH_PROXY），honk-core 未安装"; HONK_FAILED=1
-    elif [ -z "$_sums_url" ] || ! curl -fsSL --retry 3 -o "$_tmp/SHA256SUMS" "${GH}$_sums_url"; then
+      echo "!! 取不到 honk 最新版本（GitHub 不通？可设置 GH_PROXY=加速前缀），honk-core 未安装"; HONK_FAILED=1
+    elif ! gh_dl "$_sums_url" "$_tmp/SHA256SUMS" 60; then
       echo "!! 取不到 honk 的 SHA256SUMS，不安装未校验的 honk-core"; HONK_FAILED=1
     else
       _want=$(awk -v f="$_asset" '{p=$2; sub(/^\*/, "", p)} p==f{print $1}' "$_tmp/SHA256SUMS")
-      _got=$(sha256sum "$_tmp/$_asset" | cut -d' ' -f1)
-      if [ -z "$_want" ] || [ "$_want" != "$_got" ]; then
-        echo "!! honk-core 与 SHA256SUMS 不一致（下载不完整或被篡改），安装中止（仅 honk，面板继续）"; HONK_FAILED=1
+      # 资产逐源下载并校验：某个加速镜像下错包/不完整时自动换下一个源
+      _got=""
+      for _pre in $GH $GH_MIRRORS ""; do
+        if command -v curl >/dev/null 2>&1; then
+          curl -fL --connect-timeout 8 --retry 1 -m 300 -o "$_tmp/$_asset" "${_pre}$_url" 2>/dev/null || continue
+        else
+          wget -q -T 60 -O "$_tmp/$_asset" "${_pre}$_url" 2>/dev/null || continue
+        fi
+        _got=$(sha256sum "$_tmp/$_asset" 2>/dev/null | cut -d' ' -f1)
+        [ -n "$_want" ] && [ "$_want" = "$_got" ] && break
+        echo "!! honk-core 经 ${_pre:-直连} 下载校验不一致，换源重试"
+        _got=""; rm -f "$_tmp/$_asset"
+      done
+      if [ -z "$_want" ] || [ -z "$_got" ]; then
+        echo "!! honk-core 下载失败或与 SHA256SUMS 不一致（各加速源与直连都试过），honk-core 未安装"; HONK_FAILED=1
       else
         echo ">> honk-core $_ver SHA256 校验通过"
         # 只取压缩包里的 honk-core 一个文件；--no-same-owner 避免 Alpine 上 tar 按包内 uid chown 失败
@@ -182,12 +251,12 @@ for r in rels if isinstance(rels, list) else []:
   for f in geosite.dat geoip.dat; do
     if [ -s /etc/honk/geo/$f ] && [ -z "$UPDATE_CORE" ]; then continue; fi
     echo ">> 下载 honk geo 数据 $f（Loyalsoldier/v2ray-rules-dat）"
-    if curl -fL --retry 3 -o /etc/honk/geo/$f.tmp "${GH}https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/$f" \
+    if gh_dl "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/$f" /etc/honk/geo/$f.tmp 300 \
         && [ -s /etc/honk/geo/$f.tmp ]; then
       mv -f /etc/honk/geo/$f.tmp /etc/honk/geo/$f
     else
       rm -f /etc/honk/geo/$f.tmp
-      echo "!! 下载 $f 失败（国内请加 --cn 或设置 GH_PROXY）：honk 缺 geo 数据起不来，补齐网络后重跑安装"; HONK_FAILED=1
+      echo "!! 下载 $f 失败（加速镜像与直连都试过，可设置 GH_PROXY=加速前缀）：honk 缺 geo 数据起不来，补齐网络后重跑安装"; HONK_FAILED=1
     fi
   done
   return 0
@@ -206,21 +275,21 @@ fi
 REL=$(cut -d. -f1,2 /etc/alpine-release 2>/dev/null)
 ONLINE_DEPS=1
 if [ "$OS" = debian ]; then
-  [ -n "$CN" ] && GH="${GH:-https://ghfast.top/}" && echo ">> 国内模式：GitHub 加速 $GH（apt 软件源保持系统设置）"
+  [ -n "$CN" ] && echo ">> 国内模式：GitHub 加速镜像自动轮换（apt 软件源保持系统设置）"
   echo ">> 安装依赖（apt）"
   export DEBIAN_FRONTEND=noninteractive
   apt-get update >/dev/null 2>&1 || echo "!! apt-get update 失败，继续尝试安装"
   for p in curl wget ca-certificates python3 nftables iproute2 gzip tar tzdata kmod coreutils python3-yaml; do
-    dpkg -s "$p" >/dev/null 2>&1 || apt-get install -y --no-install-recommends "$p" >/dev/null 2>&1 || echo "!! 依赖 $p 安装失败"
+    dpkg -s "$p" >/dev/null 2>&1 || apt-get install -y --no-install-recommends "$p" >/dev/null 2>&1 \
+      || { apt-get update >/dev/null 2>&1; apt-get install -y --no-install-recommends "$p" >/dev/null 2>&1 || echo "!! 依赖 $p 安装失败"; }
   done
   [ -n "$HTTPS" ] && { dpkg -s openssl >/dev/null 2>&1 || apt-get install -y openssl >/dev/null 2>&1; }
   ONLINE_DEPS=""
 fi
 if [ -n "$ONLINE_DEPS" ]; then
 if [ -n "$CN" ]; then
-  GH="${GH:-https://ghfast.top/}"
   MIRROR="${APK_MIRROR:-mirrors.ustc.edu.cn}"
-  echo ">> 国内模式：apk 镜像 $MIRROR，GitHub 加速 $GH"
+  echo ">> 国内模式：apk 镜像 $MIRROR，GitHub 加速镜像自动轮换"
   sed -i -E "s#https?://[^/]+/alpine#https://$MIRROR/alpine#g" /etc/apk/repositories
 fi
 
@@ -233,8 +302,20 @@ for r in main community; do
 done
 
 echo ">> 安装依赖"
-apk update >/dev/null || { echo "!! apk update 失败，请检查网络/软件源（国内请加 --cn）"; exit 1; }
-for p in $PKGS; do apk add --no-cache "$p" >/dev/null 2>&1 || echo "!! 依赖 $p 安装失败"; done
+PKGS="curl wget ca-certificates python3 nftables iproute2 gzip tar tzdata kmod coreutils"
+if ! apk update >/dev/null 2>&1; then
+  echo "!! apk update 失败，自动换国内镜像重试"
+  sed -i -E "s#https?://[^/]+/alpine#https://mirrors.ustc.edu.cn/alpine#g" /etc/apk/repositories
+  apk update >/dev/null 2>&1 || { echo "!! apk update 仍失败，请检查网络/软件源"; exit 1; }
+fi
+for p in $PKGS; do
+  apk add --no-cache "$p" >/dev/null 2>&1 || {
+    echo "!! 依赖 $p 安装失败，换国内镜像重试"
+    sed -i -E "s#https?://[^/]+/alpine#https://mirrors.ustc.edu.cn/alpine#g" /etc/apk/repositories
+    apk update >/dev/null 2>&1
+    apk add --no-cache "$p" >/dev/null 2>&1 || echo "!! 依赖 $p 仍安装失败"
+  }
+done
 fi
 for c in curl python3 nft ip tar sha256sum; do command -v $c >/dev/null || { echo "!! 缺少 $c，安装中止"; exit 1; }; done
 update-ca-certificates >/dev/null 2>&1 || true
@@ -258,33 +339,23 @@ PY
   if [ -z "$REF" ]; then
     REF="$BRANCH"; rm -f "$MAN"
     # v9.2.2：API 限流 / 不通时改用发布分支里的 SHA256SUMS 校验（先从 GitHub 直接取，取不到再走加速地址）
-    if curl -fsSL --retry 2 -m 20 -o "$SUMS" "https://raw.githubusercontent.com/$REPO/$BRANCH/SHA256SUMS" 2>/dev/null \
-        || { [ -n "$GH" ] && curl -fsSL --retry 2 -m 20 -o "$SUMS" "${GH}https://raw.githubusercontent.com/$REPO/$BRANCH/SHA256SUMS" 2>/dev/null; }; then
+    if gh_dl "https://raw.githubusercontent.com/$REPO/$BRANCH/SHA256SUMS" "$SUMS" 60; then
       if grep -q ' server.py$' "$SUMS" && command -v sha256sum >/dev/null 2>&1; then echo ">> GitHub API 不可用，改用 SHA256SUMS 校验"; else rm -f "$SUMS"; fi
     else
       rm -f "$SUMS"
     fi
     [ -f "$SUMS" ] || echo "!! 无法访问 GitHub API，分支里也取不到 SHA256SUMS：下载的文件不做完整性校验"
   fi
-  RAW="${GH}https://raw.githubusercontent.com/$REPO/$REF"
-  echo ">> 下载面板文件 ($REPO@$REF)"
+  RAW="https://raw.githubusercontent.com/$REPO/$REF"
+  echo ">> 下载面板文件 ($REPO@$REF，加速镜像自动轮换)"
   FILES="server.py index.html selftest.sh init.d/shunt init.d/shunt-core systemd/shunt.service systemd/shunt-core.service systemd/shunt-core.sh systemd/rc-service systemd/rc-update"
-  if curl -fsSL --retry 3 -o "$SRC/update-files.txt" "$RAW/update-files.txt"; then
+  if gh_dl_verify "$RAW/update-files.txt" "$SRC/update-files.txt" "update-files.txt"; then
     L=$(sed 's/#.*//' "$SRC/update-files.txt" | tr -s ' \t\r' '\n' | grep -E '^[A-Za-z0-9_][A-Za-z0-9_./-]*$' | grep -v '\.\.' | tr '\n' ' ')
     [ -n "$L" ] && FILES="update-files.txt $L"
   fi
   for f in $FILES; do
     mkdir -p "$SRC/$(dirname "$f")"
-    curl -fsSL --retry 3 -o "$SRC/$f" "$RAW/$f" || { echo "!! 下载 $f 失败（国内请加 --cn 或设置 GH_PROXY）"; exit 1; }
-    if [ -f "$MAN" ]; then
-      want=$(awk -v f="$f" '$2==f{print $1}' "$MAN")
-      got=$({ printf 'blob %d\000' "$(wc -c < "$SRC/$f")"; cat "$SRC/$f"; } | sha1sum | cut -d' ' -f1)
-      [ -n "$want" ] && [ "$want" = "$got" ] || { echo "!! $f 校验失败（可能被篡改或下载不完整），安装中止"; exit 1; }
-    elif [ -f "$SUMS" ]; then
-      want=$(awk -v f="$f" '{p=$2; sub(/^\*/, "", p)} p==f{print $1}' "$SUMS")
-      got=$(sha256sum "$SRC/$f" | cut -d' ' -f1)
-      [ -n "$want" ] && [ "$want" = "$got" ] || { echo "!! $f 与 SHA256SUMS 不一致（可能被篡改、下载不完整或分支刚好在更新，可稍后重试），安装中止"; exit 1; }
-    fi
+    gh_dl_verify "$RAW/$f" "$SRC/$f" "$f" || { echo "!! 下载 $f 失败或校验不一致（加速镜像与直连都试过，可设置 GH_PROXY=加速前缀 后重试）"; exit 1; }
   done
 fi
 

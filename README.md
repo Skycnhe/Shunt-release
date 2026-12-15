@@ -71,15 +71,26 @@ lxc.mount.entry: bpffs sys/fs/bpf bpf defaults,create=dir 0 0
 
 在旁路由上用 root 执行；重复执行就是覆盖升级，订阅和设置保留。安装脚本自动补依赖（Alpine 用 apk、Debian 用 apt），下载面板 + honk-core（musl 静态版，SHA256 校验）+ geo 数据，装好服务并启动：
 
+国内网络推荐加速版（脚本内下载也会自动走加速镜像轮换，依赖自动补齐）：
+
+```sh
+curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt-honk/install.sh | PANEL_BRANCH=shunt-honk SHUNT_HONK=1 sh
+```
+
+备选加速 / 没有 curl 时：
+
+```sh
+curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt-honk/install.sh | PANEL_BRANCH=shunt-honk SHUNT_HONK=1 sh
+wget -qO- https://ghfast.top/https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt-honk/install.sh | PANEL_BRANCH=shunt-honk SHUNT_HONK=1 sh
+```
+
+直连版：
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt-honk/install.sh | PANEL_BRANCH=shunt-honk SHUNT_HONK=1 sh
 ```
 
-国内网络（apk 换国内镜像、GitHub 走加速）：
-
-```sh
-curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt-honk/install.sh | sh -s -- --cn
-```
+GitHub 下载默认自动走加速镜像（ghfast.top → gh-proxy.com → 直连，失败/校验不一致自动换源）；可用 `GH_PROXY=https://你的加速地址/` 自定义加速前缀。`--cn` 额外把 apk 换国内镜像。
 
 可选参数：`--update-core` 重新下载最新 honk-core 与 geo；`--https` 面板启用自签名 HTTPS；`--selftest` 安装后自检。`--honk` / `SHUNT_HONK=1` 为兼容旧命令可省略（本版默认即 honk）。
 
