@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.56"
+PANEL_VERSION = "9.2.57"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -379,7 +379,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.56"
+PANEL_VERSION = "9.2.57"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -3220,7 +3220,13 @@ def honk_groups(d):
         elif n == G_DIRECT:
             meta[n] = {"kind": "direct", "type": "select", "strategy": "", "filter": "", "subs": False, "icon": ""}
         elif n in SIDE_GROUPS:
-            meta[n] = {"kind": "service", "type": "select", "strategy": "", "filter": "", "subs": True, "icon": ""}
+            from .honk import HONK_SERVICE_GROUPS, honk_cfg
+            _hc = honk_cfg(d)
+            _tag = next((t for t, nm, _, _ in HONK_SERVICE_GROUPS if nm == n), "")
+            _pol = _hc["group_policies"].get(_tag) or (_hc["group_policies"].get("streaming") if _tag in ("youtube", "netflix") else None) or "urltest"
+            meta[n] = {"kind": "service", "type": {"selector": "select", "urltest": "url-test",
+                       "fallback": "fallback", "loadbalance": "load-balance"}[_pol],
+                       "strategy": "", "filter": "", "subs": True, "icon": "", "tag": _tag, "policy": _pol}
     for g in customs:
         meta[g["name"]] = {"kind": "custom", "type": g.get("type") or "select",
                            "strategy": g.get("strategy", ""), "filter": g.get("filter", ""),
@@ -3765,13 +3771,24 @@ HONK_SCENARIOS = [
     {"key": "ads", "label": "广告拦截", "desc": "geosite:category-ads-all 拦截（DNS 与流量）"},
     {"key": "quic", "label": "阻断 QUIC", "desc": "非国内 UDP 443 拦截，迫使浏览器回落 TCP 走代理"},
     {"key": "ai", "label": "AI 服务分流", "desc": "OpenAI / Claude / Gemini 等走 ai_service 组（美 / 日 / 新节点）"},
-    {"key": "media", "label": "流媒体分流", "desc": "Netflix / Disney / YouTube / Spotify / Bahamut 走 streaming 组"},
+    {"key": "media", "label": "流媒体分流", "desc": "YouTube / Netflix 各走独立服务组，Disney / Spotify / Bahamut 走其他流媒体组"},
     {"key": "steam", "label": "Steam 国内直连", "desc": "geosite:steam@cn 与 steamcontent.com 直连"},
     {"key": "china", "label": "国内直连", "desc": "geoip:cn 与 geosite:cn / apple-cn 等直连"},
 ]
 _HONK_REGION_CODES = ["hk", "tw", "jp", "sg", "us", "kr", "gb", "de", "fr", "nl", "ca",
                       "au", "ru", "in", "tr", "my", "th", "vn", "ph", "ar", "br"]
-_HONK_GROUP_TAGS = {"proxy", "auto", "manual", "ai_service", "streaming", "direct", "block", "GLOBAL"}
+# 服务组独立成组（honk 不能嵌套）：每个服务组有自己的 tag / policy / 固定节点，
+# YouTube 不再与 Netflix 共用 streaming（streaming 只留 Disney/Spotify/Bahamut 等其他流媒体）
+HONK_SERVICE_GROUPS = [
+    ("youtube", G_YT, "media", "geosite:youtube 与 ytimg/googlevideo 视频 CDN"),
+    ("google", G_GG, "all", "geosite:google"),
+    ("telegram", G_TG, "all", "geosite:telegram"),
+    ("ai_service", G_AI, "ai", "OpenAI / Claude / Gemini 等 AI 服务"),
+    ("netflix", G_NF, "media", "geosite:netflix 与 nflxvideo 视频 CDN"),
+    ("final", G_FINAL, "all", "没有命中其他规则的流量（fallback）"),
+]
+_HONK_GROUP_TAGS = {"proxy", "auto", "manual", "ai_service", "streaming", "direct", "block", "GLOBAL",
+                    "youtube", "google", "telegram", "netflix", "final"}
 # honk-core v0.1.0-beta.7 实测支持的组 policy（真二进制逐个 mock 验证）；没有轮询/哈希之分
 HONK_POLICIES = ("selector", "urltest", "fallback", "loadbalance")
 # 实测 beta.7 节点协议只有 socks5/socks4/socks4a/ss/trojan/anytls/vmess/vless/hysteria2/hysteria/hy2/tuic/juicity，
@@ -3820,13 +3837,15 @@ def honk_cfg(d):
     # loadbalance 负载均衡（honk 不区分轮询与哈希，UI 如实标注）；scope 为地区组名时只在该地区节点里选
     pol = str(raw.get("proxy_policy") or "selector")
     gp = raw.get("group_policies") if isinstance(raw.get("group_policies"), dict) else {}
+    gn = raw.get("group_nodes") if isinstance(raw.get("group_nodes"), dict) else {}
     out = {"preset": bool(raw.get("preset", True)), "scenarios": sc,
            "check_interval": _int("check_interval", 300, 30, 3600),
            "deadman": _int("deadman", 60, 0, 3600),
            "proxy_policy": pol if pol in HONK_POLICIES else "selector",
            "proxy_scope": str(raw.get("proxy_scope") or "")[:60],
            "proxy_node": str(raw.get("proxy_node") or "")[:200],
-           "group_policies": {str(k)[:40]: v for k, v in gp.items() if v in HONK_POLICIES}}
+           "group_policies": {str(k)[:40]: v for k, v in gp.items() if v in HONK_POLICIES},
+           "group_nodes": {str(k)[:40]: str(v)[:200] for k, v in gn.items() if isinstance(v, str) and v}}
     for k in ("lan_interface", "wan_interface"):  # 可选：手填接口名（逗号分隔），不填 honk 自动识别
         v = str(raw.get(k) or "").strip()
         if v and re.fullmatch(r"[A-Za-z0-9_.\\-,]+", v):
@@ -4238,8 +4257,9 @@ def honk_group_aliases(d):
     """honk Clash API 组 tag → 面板组名：{proxy: 🚀 节点选择, jp: 🇯🇵 日本竞技, custom_1: 自定义组原名, ...}
     主线在 /api/px 与 /api/core 代理层用它把 honk 返回的 ASCII tag 翻译回面板中文组名。
     含全部可能生成的组（无节点 / 预设关时部分组实际不生成，翻译层只对 API 里出现的 tag 用即可）"""
-    out = {"proxy": G_SEL, "manual": G_MANUAL, "auto": G_AUTO, "ai_service": G_AI,
-           "streaming": G_YT, "direct": "DIRECT", "block": "REJECT", "GLOBAL": "GLOBAL"}
+    out = {"proxy": G_SEL, "manual": G_MANUAL, "auto": G_AUTO,
+           "streaming": "🎬 其他流媒体", "direct": "DIRECT", "block": "REJECT", "GLOBAL": "GLOBAL"}
+    out.update({tag: name for tag, name, _, _ in HONK_SERVICE_GROUPS})
     for code, (rname, _) in zip(_HONK_REGION_CODES, REGIONS):
         out[code] = auto_name(rname)
     out["other"] = auto_name(G_OTHER)
@@ -4250,10 +4270,11 @@ def honk_group_aliases(d):
 
 def honk_group_tags(d):
     """面板组名 → honk 组 tag（honk_group_aliases 的反向，另含同义组名：
-    🎬 Netflix / 📹 YouTube 都 → streaming，🔍 Google / 📲 Telegram / 🐟 漏网之鱼 → proxy，
+    📹 YouTube → youtube、🎬 Netflix → netflix、🔍 Google → google、📲 Telegram → telegram、
+    🤖 AI 服务 → ai_service、🐟 漏网之鱼 → final（各服务组独立，可分别选策略/固定节点），
     地区竞技 / 哈希 / 轮询 / 负载均衡等变体 → 地区 tag，DIRECT → direct，REJECT → block）"""
     out = {v: k for k, v in honk_group_aliases(d).items()}
-    out.update({G_NF: "streaming", G_GG: "proxy", G_TG: "proxy", G_FINAL: "proxy", G_DIRECT: "direct",
+    out.update({G_DIRECT: "direct", "🎬 其他流媒体": "streaming",
                 "DIRECT": "direct", "REJECT": "block", "REJECT-DROP": "block"})
     for code, (rname, _) in zip(_HONK_REGION_CODES, REGIONS):
         label = region_label(rname)[1]
@@ -4460,16 +4481,15 @@ def build_honk(d):
             return "direct"
         if p in ("REJECT", "REJECT-DROP"):
             return "block"
-        if p in (G_SEL, G_GG, G_TG, G_FINAL, "GLOBAL"):
+        if p in (G_SEL, "GLOBAL"):
             return "proxy"
+        for tag, name, _, _ in HONK_SERVICE_GROUPS:
+            if p == name:
+                return tag if nodes else "proxy"
         if p == G_MANUAL:
             return "manual" if nodes else "proxy"
         if p == G_AUTO:
             return "auto" if nodes else "proxy"
-        if p in (G_YT, G_NF):
-            return "streaming" if has_media else "proxy"
-        if p == G_AI:
-            return "ai_service" if has_ai else "proxy"
         if p in custom_tag_by_name:
             return custom_tag_by_name[p]
         for code, (rname, _) in zip(_HONK_REGION_CODES, REGIONS):
@@ -4561,10 +4581,21 @@ def build_honk(d):
             rname = dict(zip(_HONK_REGION_CODES, [r[0] for r in REGIONS])).get(code, G_OTHER)
             _group(code, gp.get(code, "urltest"), region_tags[code] if code != "other" else other_tags,
                    tolerance=50, comment=rname)
-        if has_ai:
-            _group("ai_service", gp.get("ai_service", "urltest"), ai_tags, tolerance=50, comment=G_AI)
+        # 服务组独立成组：策略/固定节点各组单独保存（group_policies/group_nodes）；
+        # 旧版 streaming 策略作为 YouTube/Netflix 的默认，迁移不丢用户选择。
+        # 手动固定节点不在成员范围（如地区外节点）时把该节点补进 filter，保证选了真生效
+        gn = hc["group_nodes"]
+        for tag, name, kind, desc in HONK_SERVICE_GROUPS:
+            tags = list(media_tags if kind == "media" else ai_tags if kind == "ai" else all_tags)
+            pol = gp.get(tag) or (gp.get("streaming") if tag in ("youtube", "netflix") else None) or "urltest"
+            node_tag = name_to_tag.get(gn.get(tag, ""), "")
+            if pol == "selector" and node_tag and node_tag not in tags:
+                tags.append(node_tag)
+            _group(tag, pol, tags, tolerance=50, default=node_tag,
+                   comment=f"{name}（{desc}；policy: {pol}）")
         if has_media:
-            _group("streaming", gp.get("streaming", "urltest"), media_tags, tolerance=50, comment=G_YT + " / " + G_NF)
+            _group("streaming", gp.get("streaming", "urltest"), media_tags, tolerance=50,
+                   comment="🎬 其他流媒体（Disney / Spotify / Bahamut）")
         for entry in emitted_customs:
             cg = entry["cg"]
             policy = {"select": "selector", "url-test": "urltest", "fallback": "fallback",
@@ -4648,7 +4679,13 @@ def build_honk(d):
             _domain_rules(domains, "direct", " && domain(geosite: cn)")
             _domain_rules(domains, "proxy" if nodes else "direct")
         video_allow = ({x for x in (_honk_domain_arg(v) for v in AB_VIDEO_ALLOW) if x}, set())
-        _domain_rules(video_allow, "streaming" if has_media else "proxy" if nodes else "direct",
+        # 视频 CDN 跟对应服务组同出口：YouTube 固定节点时封面/视频流也走同一节点
+        yt_allow = ({x for x in video_allow[0] if x in ("googlevideo.com", "ytimg.com")}, set())
+        nf_allow = ({x for x in video_allow[0] if x == "nflxvideo.net"}, set())
+        rest_allow = (video_allow[0] - yt_allow[0] - nf_allow[0], set())
+        _domain_rules(yt_allow, "youtube" if nodes else "direct", " && !domain(geosite: cn)")
+        _domain_rules(nf_allow, "netflix" if nodes else "direct", " && !domain(geosite: cn)")
+        _domain_rules(rest_allow, "streaming" if has_media else "proxy" if nodes else "direct",
                       " && !domain(geosite: cn)")
         # 优先级：白名单（压 $important）> $important 拦截 > 普通白名单 > 自定义黑名单 > 订阅列表 > category-ads-all
         _allow_rules(ab_sets["allow_imp"])
@@ -4731,17 +4768,21 @@ def build_honk(d):
         if sc["ai"]:
             out.append("    domain(geosite: openai, suffix: chatgpt.com, geosite: anthropic, suffix: claude.ai, "
                        "suffix: claude.com, geosite: google-gemini, suffix: gemini.google.com, suffix: cursor.sh, "
-                       f"suffix: cursor.com, geosite: category-ai-!cn) -> {'ai_service' if has_ai else 'proxy'}")
+                       f"suffix: cursor.com, geosite: category-ai-!cn) -> {'ai_service' if nodes else 'proxy'}")
         if sc["media"]:
-            out.append("    domain(geosite: netflix, geosite: disney, geosite: youtube, geosite: spotify, "
-                       f"geosite: bahamut) -> {'streaming' if has_media else 'proxy'}")
+            out.append(f"    domain(geosite: youtube) -> {'youtube' if nodes else 'proxy'}")
+            out.append(f"    domain(geosite: netflix) -> {'netflix' if nodes else 'proxy'}")
+            out.append("    domain(geosite: disney, geosite: spotify, geosite: bahamut) -> "
+                       f"{'streaming' if has_media else 'proxy'}")
+        out.append(f"    domain(geosite: google) -> {'google' if nodes else 'proxy'}")
+        out.append(f"    domain(geosite: telegram) -> {'telegram' if nodes else 'proxy'}")
         if sc["steam"]:
             out.append("    domain(geosite: steam@cn, suffix: steamcontent.com) -> direct")
         if sc["china"]:
             out.append("    dip(geoip: cn) && !dport(53) -> direct(must)")
             out.append("    domain(geosite: cn, geosite: apple-cn, geosite: category-games@cn, "
                        "geosite: category-ai-cn, geosite: onedrive) -> direct")
-    out.append(f"    fallback: {match_target or ('proxy' if nodes else 'direct')}")
+    out.append(f"    fallback: {match_target or ('final' if nodes else 'direct')}")
     out.append("}")
     return "\\n".join(out) + "\\n", warn
 
@@ -13462,13 +13503,19 @@ class NodesAPI:
         gnames, meta = honk_groups(d)
         regions = [{"name": r[0], "total": r[4], "manual": len(r[3]), "unknown": r[5],
                     "groups": [g for g in gnames if g in [auto_name(r[0])] + lb_names(r[0])]} for r in plan]
-        from .honk import HONK_POLICIES, honk_cfg
+        from .honk import HONK_POLICIES, HONK_SERVICE_GROUPS, honk_cfg
         hc = honk_cfg(d)
-        gp = hc["group_policies"]
+        gp, gn = hc["group_policies"], hc["group_nodes"]
         builtin = [{"tag": "proxy", "name": G_SEL, "policy": hc["proxy_policy"], "scope": hc["proxy_scope"],
                     "node": hc["proxy_node"], "members": len(names)},
-                   {"tag": "auto", "name": G_AUTO, "policy": gp.get("auto", "urltest"), "members": len(names)},
-                   {"tag": "manual", "name": G_MANUAL, "policy": gp.get("manual", "selector"), "members": len(names)}]
+                   {"tag": "auto", "name": G_AUTO, "policy": gp.get("auto", "urltest"),
+                    "node": gn.get("auto", ""), "members": len(names)},
+                   {"tag": "manual", "name": G_MANUAL, "policy": gp.get("manual", "selector"),
+                    "node": gn.get("manual", ""), "members": len(names)}]
+        for tag, name, kind, desc in HONK_SERVICE_GROUPS:
+            pol = gp.get(tag) or (gp.get("streaming") if tag in ("youtube", "netflix") else None) or "urltest"
+            builtin.append({"tag": tag, "name": name, "policy": pol, "node": gn.get(tag, ""),
+                            "members": len(names), "desc": desc, "service": True})
         for r in regions:
             builtin.append({"tag": "", "name": auto_name(r["name"]), "policy": "urltest", "members": r["total"]})
         return self.send(200, {"cfg": gcfg(d), "region_groups": d["region_groups"], "custom": d["custom_groups"],
@@ -13476,6 +13523,7 @@ class NodesAPI:
                                "meta": meta, "core": "honk", "fork": False, "types": GROUP_TYPES, "strategies": LB_STRATEGIES,
                                "builtin": builtin, "honk_policies": list(HONK_POLICIES),
                                "proxy_policy": hc["proxy_policy"], "proxy_scope": hc["proxy_scope"], "proxy_node": hc["proxy_node"],
+                               "group_policies": gp, "group_nodes": gn,
                                "region_names": [r[0] for r in REGIONS], "primary": PRIMARY_REGIONS, "selector": gnames})
 
     def save_proxy_policy(self, b):
@@ -13485,8 +13533,9 @@ class NodesAPI:
         pol = str(b.get("policy") or "")
         if pol not in HONK_POLICIES:
             return self.send(400, {"message": "策略只能是 selector / urltest / fallback / loadbalance"})
+        from .honk import HONK_SERVICE_GROUPS
         tag = str(b.get("tag") or "proxy")
-        if tag not in ("proxy", "auto", "manual", "ai_service", "streaming"):
+        if tag not in ("proxy", "auto", "manual", "streaming") + tuple(t for t, _, _, _ in HONK_SERVICE_GROUPS):
             return self.send(400, {"message": "不支持切换策略的组：" + tag})
         scope = str(b.get("scope") or "")[:60]
         node = str(b.get("node") or "")[:200]
@@ -13501,6 +13550,8 @@ class NodesAPI:
                     h["proxy_node"] = node
             else:
                 h.setdefault("group_policies", {})[tag] = pol
+                if node:
+                    h.setdefault("group_nodes", {})[tag] = node
         prev = update(fn)
         ok, msg = reload_core(prev)
         label = {"selector": "手动选择", "urltest": "最低延迟", "fallback": "故障转移",
@@ -14312,8 +14363,10 @@ class SysAPI:
             from .honk import honk_cfg
             _hc = honk_cfg(d)
             out["proxy_policy"], out["proxy_scope"], out["proxy_node"] = _hc["proxy_policy"], _hc["proxy_scope"], _hc["proxy_node"]
+            out["group_policies"], out["group_nodes"] = _hc["group_policies"], _hc["group_nodes"]
         except Exception:
             out["proxy_policy"], out["proxy_scope"], out["proxy_node"] = "selector", "", ""
+            out["group_policies"], out["group_nodes"] = {}, {}
         out["auth"] = {"enabled": auth_on(), "warn": exposure_warning()}
         return self.send(200, out)
 

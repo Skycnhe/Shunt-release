@@ -1,5 +1,11 @@
 # 更新记录与详细说明
 
+## v9.2.57 实验（shunt-honk 分支）：服务组可单独选策略 / 固定节点
+data.json 新增 honk.group_nodes（各组固定节点），旧 streaming 策略自动作为 YouTube/Netflix 默认。
+- 修复真机问题：策略里无法选择 YouTube 走什么节点。以前 YouTube/Netflix 共用 streaming 组、Google/Telegram/漏网之鱼共用 proxy 组，节点页只显示自动测速只读、策略组页也没有入口。现在 YouTube、Google、Telegram、AI 服务、Netflix、漏网之鱼各拆独立 honk 组（youtube/google/telegram/ai_service/netflix/final），streaming 只留 Disney/Spotify/Bahamut 等其他流媒体
+- 节点页策略选择卡与策略组页两处一致可操作：每组可选最低延迟 / 故障转移 / 轮询·哈希（honk loadbalance 不区分）/ 手动固定节点，手动时下拉选具体节点；保存后写进 config.dae 对应组 policy/default 并重载核心，校验失败自动撤销。组卡片里点节点即固定到该服务组
+- 作用范围如实标注：YouTube 含 ytimg/googlevideo 视频 CDN 同出口，Netflix 含 nflxvideo，Google/Telegram 走 geosite:google/telegram，漏网之鱼是 fallback；手动固定地区外节点时自动补进该组成员，保证选了真生效
+
 ## v9.2.56 实验（shunt-honk 分支）：修复加速镜像缓存旧版误报降级更新
 data.json 格式不变。
 - 修复真机误报：面板刚自更新到 v9.2.55 后再检查更新，ghfast.top 加速镜像缓存还是旧版，检查返回「有 1 个文件可更新（远端 v9.2.54）」——实际是镜像缓存延迟，照提示更新会降级。检查更新改为每条线路独立评估：某条线路远端版本号低于本机时不报更新，自动换下一线路（另一镜像 / 本机代理直连）核对，以不低于本机的结果为准；全部线路都低于本机时显示「已是最新」并注明镜像缓存延迟，不提示降级
