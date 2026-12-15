@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.4.4-preview.1112+6e3e6b6"
+PANEL_VERSION = "9.4.5-preview.1113+3c3fe5e"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -405,7 +405,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.4.4-preview.1112+6e3e6b6"
+PANEL_VERSION = "9.4.5-preview.1113+3c3fe5e"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -3105,6 +3105,22 @@ def lb_state_save(st):
         log_err("负载均衡低延迟状态", e)
 
 
+def lb_rename(old, new=None):
+    """负载均衡组改名（new = 新名）或删除（new = None）：排除名单与计数跟着改键（v9.4.5）"""
+    if not old or old == new:
+        return False
+    st = lb_state()
+    if not st or (old not in st["x"] and old not in st["s"]):
+        return False
+    for k in ("x", "s"):
+        if old in st[k]:
+            v = st[k].pop(old)
+            if new:
+                st[k][new] = v
+    lb_state_save(st)
+    return True
+
+
 def _snap_delays():
     snap = read_json(os.path.join(PANEL_DIR, "lbsnap.json"), None)
     if not isinstance(snap, dict):
@@ -3539,10 +3555,14 @@ def lat_tick(gc, samples_fn, probe_fn=None, pinned=None, now=None, lb_applied=0)
             urgent.add(g)
     applied = st.get("applied") or 0
     changed = _lat_diff(groups, old, new_inc)
-    if changed and now - max(applied, lb_applied or 0) >= LAT_APPLY_MIN:
+    # 新出现的组（新建 / 切换内核后才有的组）首次评估不等一小时（v9.4.5）：以前要等到下一个整小时窗口，
+    # 期间界面一直显示「等待首次评估（10 分钟内）」、组也不筛；只首次评估生效时不占用「每小时一次」
+    first = {g for g in changed if old.get(g, _LAT_MISS) is _LAT_MISS}
+    hourly = bool(changed) and now - max(applied, lb_applied or 0) >= LAT_APPLY_MIN
+    if hourly:
         take = set(changed)
     else:
-        take = urgent & set(changed)
+        take = (urgent | first) & set(changed)
         changed = {g: v for g, v in changed.items() if g in take}
     use = {}
     for g in groups:  # 实际成员不变的组直接采用新名单（配置不变，例如未评估 → 回退）；成员有变的只采用这次生效的
@@ -3552,7 +3572,8 @@ def lat_tick(gc, samples_fn, probe_fn=None, pinned=None, now=None, lb_applied=0)
     if changed:
         for g in changed:
             new_s[g] = {n: [0, 0, v[2]] for n, v in (new_s.get(g) or {}).items()}
-        applied = now
+        if hourly or set(changed) - first:
+            applied = now
     lat_state_save({"inc": use, "s": new_s, "applied": applied, "max": th})
     return changed
 
@@ -3569,8 +3590,9 @@ def _lat_diff(groups, old, new):
     return out
 
 
-def lat_urgent(gc, samples, now=None):
-    """每分钟的紧急检查：只看已有测速，组内全部超时且组外有可用节点的组立即换名单。返回变化的组"""
+def lat_urgent(gc, samples, now=None, pinned=None):
+    """每分钟的紧急检查：只看已有测速，组内全部超时且组外有可用节点的组立即换名单。返回变化的组。
+    pinned：{组: 固定的节点}，与定时评估一样始终保留（v9.4.5；以前紧急换名单会把固定的节点移出组，固定随之失效）"""
     c = lat_cfg(gc)
     if not c["on"] or not LCANDS:
         return {}
@@ -3582,7 +3604,7 @@ def lat_urgent(gc, samples, now=None):
     new = dict(st["inc"])
     for g, cands in groups.items():
         if _lat_urgent(cands, st["inc"][g], samples, now):
-            new[g] = lat_strict(cands, samples, c["max"], now)
+            new[g] = lat_strict(cands, samples, c["max"], now, (pinned or {}).get(g))
     changed = _lat_diff(groups, st["inc"], new)
     if changed:
         s = st["s"]
@@ -3603,6 +3625,23 @@ def lat_reseed(gc, samples, pinned=None, now=None):
     inc = {g: lat_strict(v, samples, c["max"], now, pinned.get(g)) for g, v in LCANDS.items() if len(v) >= 2}
     lat_state_save({"inc": inc, "s": {}, "applied": now, "max": c["max"]})
     return inc
+
+
+def lat_rename(old, new=None):
+    """策略组 / 聚合改名（new = 新名）或删除（new = None）：名单与计数跟着改键（v9.4.5）。
+    以前按组名存的状态留在旧名下，改名后的组变成「未评估」，先不筛、再等首次评估（最长一小时）才恢复筛选，中间多一次成员变化"""
+    if not old or old == new:
+        return False
+    st = lat_state()
+    if not st or (old not in st["inc"] and old not in st["s"]):
+        return False
+    for k in ("inc", "s"):
+        if old in st[k]:
+            v = st[k].pop(old)
+            if new:
+                st[k][new] = v
+    lat_state_save(st)
+    return True
 
 
 def lat_status(gc):
@@ -14503,9 +14542,12 @@ def lat_watch():
     if not st or not any(isinstance(v, list) and len(set(v) & set(LCANDS.get(g) or [])) < len(set(LCANDS.get(g) or []))
                          for g, v in st["inc"].items()):
         return {}  # 没有组在筛（未评估 / 回退 / 全部达标）：不可能「组内全不通而组外可用」
-    if not core_alive() or proxies_merged() is None:
+    if not core_alive():
         return {}
-    ch = lat_urgent(gc, lb_samples())
+    px = proxies_merged()
+    if px is None:
+        return {}
+    ch = lat_urgent(gc, lb_samples(), pinned=pinned_now(px))
     if ch:
         for g, (added, removed, fb) in ch.items():
             print(time.strftime("%F %T"), f"[延迟阈值] {g} 组内节点全部超时，立即调整：加入 {len(added)} 个，移出 {len(removed)} 个"
@@ -21484,8 +21526,8 @@ from .sb_common import active_core
 from .sb_config import sb_is_fork
 from .core_update import LGBM_FILE, lgbm_fetch_reload
 from .latency import RETEST, lb_samples, pinned_now, proxies_merged, px_slim
-from .lbsel import LB_CAP_RANGE, LB_KEEP_RANGE, LB_RATIO_RANGE, lb_reseed, lb_status
-from .latsel import LAT_RANGE, lat_reseed, lat_status
+from .lbsel import LB_CAP_RANGE, LB_KEEP_RANGE, LB_RATIO_RANGE, lb_rename, lb_reseed, lb_status
+from .latsel import LAT_RANGE, lat_rename, lat_reseed, lat_status
 from .stats import arp_table
 from .ruletest import is_ip
 from .live import LIVE, memory_once
@@ -21496,6 +21538,16 @@ from .links import reserved_names
 from .validate import clean_aggregates
 from . import via as via_mod
 from .webapi_base import api_route, validate_groups, sb_group_view
+
+
+def sel_state_rename(old, new):
+    """自定义组 / 聚合改名或删除：延迟阈值筛选与负载均衡低延迟筛选的状态跟着改键（v9.4.5），要在重载生成配置之前"""
+    try:
+        lat_rename(old, new)
+        lb_rename(old, new)
+    except Exception as e:  # 状态文件只影响筛选，不能挡住保存
+        print("筛选状态改名失败", old, new, e, flush=True)
+
 
 LB_KEYS = ("lb_low", "lb_ratio", "lb_cap", "lb_keep")
 LAT_KEYS = ("lat_on", "lat_max")  # v9.4.4 延迟阈值筛选
@@ -21634,6 +21686,8 @@ class NodesAPI:
         if errs:
             return self.send(400, {"message": "；".join(errs[:3])})
         prev = update(fn)
+        if orig and g["name"] != orig:
+            sel_state_rename(orig, g["name"])
         ok, msg = reload_core(prev)
         if not ok:
             return self.send(500, {"message": msg})
@@ -21667,6 +21721,7 @@ class NodesAPI:
             d["custom_groups"] = [x for x in d["custom_groups"] if x["name"] != name]
             info["refs"] = rename_policy(d, name, G_SEL)
         prev = update(fn)
+        sel_state_rename(name, None)
         ok, msg = reload_core(prev)
         if not ok:
             return self.send(500, {"message": msg})
@@ -21741,6 +21796,8 @@ class NodesAPI:
             else:
                 dd["aggregates"] = lst + [agg]
         prev = update(fn)
+        if orig and agg["name"] != orig:
+            sel_state_rename(orig, agg["name"])
         ok, msg = reload_core(prev)
         if not ok:
             return self.send(500, {"message": msg})
@@ -21760,6 +21817,7 @@ class NodesAPI:
             d["aggregates"] = [a for a in via_mod.aggregates(d) if a["name"] != name]
             info["refs"] = rename_policy(d, name, G_SEL)
         prev = update(fn)
+        sel_state_rename(name, None)
         ok, msg = reload_core(prev)
         if not ok:
             return self.send(500, {"message": msg})
