@@ -4,7 +4,7 @@
 # 不需要 TProxy / TUN / nftables 规则）。面板设置 → 核心 → honk 核心。
 name="shunt-core"
 command="/usr/local/bin/honk-core"
-command_args="run -c /etc/honk/config.dae"
+command_args="-c /etc/honk/config.dae"
 command_background="yes"
 pidfile="/run/shunt-core.pid"
 output_log="/var/log/mihomo.log"

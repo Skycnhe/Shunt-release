@@ -24,6 +24,6 @@ pre)
     ;;
 run)
     echo $$ > /run/shunt-core.pid
-    exec /usr/local/bin/honk-core run -c /etc/honk/config.dae >>/var/log/mihomo.log 2>&1
+    exec /usr/local/bin/honk-core -c /etc/honk/config.dae >>/var/log/mihomo.log 2>&1
     ;;
 esac
