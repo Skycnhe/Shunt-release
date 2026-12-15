@@ -1,6 +1,8 @@
 # 更新记录与详细说明
 
-## v9.2.48 实验（shunt-honk 分支）：修复订阅重复节点导致配置校验失败
-data.json 格式不变。
-- 修复真机添加订阅报错「nodes[N]: node ID duplicates another node」：honk 的 node ID 按 URI 内容计算（不看节点名），订阅里同端点同凭据的重复节点（同一节点列多次或不同名字）会让整份 config.dae 校验失败、订阅添加被撤销。现生成节点时按去掉名字后的 URI 内容去重（vmess 去 ps、query 排序），保留第一个，被去掉的名字在自定义组引用时自动映射到保留的节点，面板给出去掉数量提示
+## v9.2.49 实验（shunt-honk 分支）：面板更新加 GH 加速代理选项，可选加速或者直连
+data.json 新增 gh_mode（默认 auto），旧数据自动补默认值。
+- 新增（下载方式三档）：「设置 → 备份与更新 → 面板更新」加「下载方式」选择：自动（加速优先，失败切直连）/ GH 加速（只走加速镜像）/ 直连（不走镜像），保存到 data.json；自定义加速前缀保留，排在内置镜像前面
+- 面板在线更新、honk-core 下载/更新、GEO 数据、GitHub 广告列表都按所选方式下载；GitHub API 与 Token 无论哪档都只直连，永不发给镜像
+- install.sh 支持 GH_MODE=auto|proxy|direct（默认 auto），README 说明；安装脚本里 GitHub API 改为只直连
 

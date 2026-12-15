@@ -10,6 +10,8 @@
 #   没有 curl 时：  wget -qO- https://ghfast.top/https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt-honk/install.sh | PANEL_BRANCH=shunt-honk SHUNT_HONK=1 sh
 #   GitHub 下载默认自动走加速镜像（ghfast.top → gh-proxy.com → 直连，失败自动换下一个，校验失败也换源重试）；
 #   可用 GH_PROXY=https://你的加速地址/ 自定义加速前缀（排在最前面）。依赖缺失自动补齐（Alpine apk / Debian apt）。
+#   下载方式 GH_MODE=auto|proxy|direct（默认 auto）：auto=加速优先失败切直连，proxy=只走 GH 加速，direct=只直连。
+#   例：curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt-honk/install.sh | GH_MODE=proxy PANEL_BRANCH=shunt-honk SHUNT_HONK=1 sh
 #   --cn           国内网络：apk 换国内镜像（GitHub 加速默认已开，此参数主要换 apk 源）
 #   --update-core  重新下载最新 honk-core 与 geo 数据
 #   --https        生成自签名证书并让面板使用 https://（也可之后在“设置”里开关）
@@ -23,11 +25,20 @@ SRC="$(cd "$(dirname "$0")" && pwd)"
 GH="${GH_PROXY:-}"   # 自定义加速前缀（可选），如 GH_PROXY=https://ghfast.top/
 # GitHub 下载加速镜像（公开前缀代理，2026-12 实测可用；失败自动轮换，最后直连兜底）
 GH_MIRRORS="https://ghfast.top/ https://gh-proxy.com/"
+GH_MODE="${GH_MODE:-auto}"
+case "$GH_MODE" in auto|proxy|direct) ;; *) GH_MODE=auto ;; esac
+# 下载源顺序（DIRECT=直连）：auto 加速→直连，proxy 只加速，direct 只直连
+case "$GH_MODE" in
+  proxy) GH_PRES="$GH $GH_MIRRORS" ;;
+  direct) GH_PRES="DIRECT" ;;
+  *) GH_PRES="$GH $GH_MIRRORS DIRECT" ;;
+esac
 # 下载一个 GitHub 地址到文件：自定义加速 → 加速镜像 → 直连，逐个尝试（连接超时 8 秒快速换源）。
 # 用法 gh_dl <url> <outfile> [总超时秒]；没有 curl 时用 wget 兜底
 gh_dl() {
   _u="$1"; _o="$2"; _t="${3:-180}"
-  for _pre in $GH $GH_MIRRORS ""; do
+  for _pre in $GH_PRES; do
+    [ "$_pre" = DIRECT ] && _pre=""
     if command -v curl >/dev/null 2>&1; then
       curl -fsSL --connect-timeout 8 --retry 1 -m "$_t" -o "$_o" "${_pre}$_u" 2>/dev/null && [ -s "$_o" ] && return 0
     elif command -v wget >/dev/null 2>&1; then
@@ -42,7 +53,8 @@ gh_dl() {
 # 同 gh_dl，但下载后按 MAN（git blob sha1）/ SUMS（sha256）校验，校验不过换下一个源重试
 gh_dl_verify() {
   _u="$1"; _o="$2"; _f="$3"
-  for _pre in $GH $GH_MIRRORS ""; do
+  for _pre in $GH_PRES; do
+    [ "$_pre" = DIRECT ] && _pre=""
     if command -v curl >/dev/null 2>&1; then
       curl -fsSL --connect-timeout 8 --retry 1 -m 120 -o "$_o" "${_pre}$_u" 2>/dev/null || { rm -f "$_o"; continue; }
     elif command -v wget >/dev/null 2>&1; then
@@ -175,9 +187,8 @@ honk_install() {
     # SHA256SUMS 与资产在同一发布目录下，直接由资产地址推导，保证校验的是同一批文件
     # 只取 v* 版本标签，跳过 debug 滚动预发布（debug 包不是给用户装的）
     _api_json=""
-    for _pre in "" $GH $GH_MIRRORS; do
-      _api_json=$(curl -fsSL --connect-timeout 8 --retry 1 -m 20 "${_pre}https://api.github.com/repos/daeuniverse/honk/releases?per_page=20" 2>/dev/null) && [ -n "$_api_json" ] && break
-    done
+    # GitHub API 永不走加速镜像，三档都直连
+    _api_json=$(curl -fsSL --connect-timeout 8 --retry 1 -m 20 "https://api.github.com/repos/daeuniverse/honk/releases?per_page=20" 2>/dev/null || true)
     _url=$(printf '%s' "$_api_json" \
       | HONK_ARCH="$HONK_ARCH" python3 -c '
 import json, os, sys
@@ -202,7 +213,8 @@ for r in rels if isinstance(rels, list) else []:
     else
       # API 完全不通时的兜底：跟随 releases/latest 跳转拿 tag，按命名规律拼资产名
       _ver=""
-      for _pre in $GH $GH_MIRRORS ""; do
+      for _pre in $GH_PRES; do
+        [ "$_pre" = DIRECT ] && _pre=""
         _ver=$(curl -fsSI --connect-timeout 8 -m 20 "${_pre}https://github.com/daeuniverse/honk/releases/latest" 2>/dev/null | sed -n 's/^[Ll]ocation:.*\/tag\///p' | tr -d '\r' | head -n1)
         [ -n "$_ver" ] && break
       done
@@ -220,7 +232,8 @@ for r in rels if isinstance(rels, list) else []:
       _want=$(awk -v f="$_asset" '{p=$2; sub(/^\*/, "", p)} p==f{print $1}' "$_tmp/SHA256SUMS")
       # 资产逐源下载并校验：某个加速镜像下错包/不完整时自动换下一个源
       _got=""
-      for _pre in $GH $GH_MIRRORS ""; do
+      for _pre in $GH_PRES; do
+        [ "$_pre" = DIRECT ] && _pre=""
         if command -v curl >/dev/null 2>&1; then
           curl -fL --connect-timeout 8 --retry 1 -m 300 -o "$_tmp/$_asset" "${_pre}$_url" 2>/dev/null || continue
         else
