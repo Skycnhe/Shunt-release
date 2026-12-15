@@ -1,10 +1,11 @@
 # 更新记录与详细说明
 
-## v9.2.45 实验（shunt-honk 分支）：新增 honk 核心后端（eBPF 透明代理）
-data.json 新增 honk 字段（分流策略预设开关），其余格式不变。本条目只在 shunt-honk 实验分支，不进正式版。
-- 新增第四个内核 honk（daeuniverse/honk honk-core，musl 静态版 Alpine / Debian 通用，x86_64 / aarch64）：设置 → 核心 → 内核切换里选择，切换时自动下载 honk-core 与 geosite/geoip 数据、生成并校验 config.dae、失败自动切回原内核；要求宿主机内核 6.12+、BTF、bpffs，PVE LXC 需特权容器
-- 分流：订阅由面板下载解析（ssr / snell 跳过），策略组映射为 proxy / auto（urltest 自动最低延迟）/ manual / 地区组 / 自定义组，自定义规则与广告拦截（category-ads-all + 黑白名单）直接映射，DNS 国内直连 / 国外经代理分流
-- HonkLoom 分流策略预设：ai_service（AI 服务）、streaming（流媒体）组与私有直连 / 广告拒绝 / QUIC 阻断 / Steam 直连 / 国内直连场景开关，在内核卡片里可开关
-- 系统体检（内核 / BTF / bpffs / NFQUEUE / IP 转发 / 冲突代理）、配置快照（保留 15 份可恢复）、应用新配置后 60 秒断网自动回滚
-- 不支持：链式代理、节点聚合、7890 mixed 代理口、FakeIP、自定义屏蔽清单订阅、规则集 RULE-SET（honk 模式下忽略并在兼容提示里明说）
-- 安装：README-HONK.md 有一键安装命令与 PVE 宿主机 / LXC 特权准备命令
+## v9.2.46 实验（shunt-honk 分支）：honk 专用版，删除其他核心
+data.json 格式不变：旧 core 值（mihomo / sing-box 等）自动迁移为 honk。
+- 只留 honk-core 一个核心：删除 sing-box、mihomo（含 Smart）等其他核心的配置生成、下载/更新、核心切换、tproxy 规则生成与内核缓存；核心选择默认且唯一 honk，切换核心接口返回明确不支持
+- 广告拦截列表在 honk 下真正生效：订阅列表、自定义黑白名单、$important/@@ 例外、限定范围（只拦国内/国外）域名内联进 config.dae 的 domain()/qname() 规则，配合 category-ads-all 拒绝；列表没下载时给出提示
+- DNS：国内域名走直连 DNS、国外走代理 DNS、private 走本机、广告域名拒绝；直连/代理各用第一个上游（DoH 优先，udp/tcp/IP 上游也认），面板改 DNS 后重载立即生效
+- honk-core 在线更新保留：检查 daeuniverse/honk 最新 v* 版（跳过 debug 滚动预发布）、下载 musl 静态版（aarch64/x86_64）、SHA256 校验、旧版 .bak 回滚、更新后 config.dae mock 校验失败自动回滚
+- 不支持（接口返回明确提示，不再 500）：链式代理/落地、WARP、主备故障转移、切换不断连、入口旁路、带宽择优、规则集 RULE-SET、TProxy/TUN 代理方式切换、7890 mixed 口、FakeIP
+- README / install.sh / init 脚本改为 honk 专用版：一键安装只装 honk 面板 + honk-core（musl 静态版）+ GEO 数据，设置页只留 honk 核心卡片（下载/更新/回滚），删核心切换与 WARP/落地/带宽择优/规则集等死入口
+

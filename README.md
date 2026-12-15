@@ -1,102 +1,122 @@
 <p align="center"><img src="icon.svg" width="96" alt="Shunt"></p>
 
-<h1 align="center">Shunt 分流</h1>
+<h1 align="center">Shunt 分流（honk 专用版）</h1>
 
-<p align="center">Alpine 旁路由一键透明代理 + Web 管理面板，支持 mihomo / mihomo Smart / sing-box（官方与 reF1nd / MiChongs 魔改版）内核；实验分支另支持 honk eBPF 内核</p>
+<p align="center">旁路由一键透明代理 + Web 管理面板，唯一核心 <b>honk-core</b>（eBPF 内核透明代理）：无 TUN / TProxy 规则、无 7890 代理口、无 FakeIP，转发在内核里完成</p>
 
-<p align="center">📖 <b>详细使用说明（每个功能的入口和操作步骤）：<a href="https://skycnhe.github.io/Shunt-release/">skycnhe.github.io/Shunt-release</a></b></p>
-
-Shunt 装在 **Alpine Linux 旁路由**（软路由、PVE / ESXi 虚拟机、LXC 容器、旧电脑、ARM 小板子都行）上。局域网设备把 **网关和 DNS** 指向旁路由即可分流：国内直连、国外走代理，手机、电视、游戏机不用逐台装客户端。订阅、节点、策略组、规则、DNS、内核和面板更新都在网页里完成。
+Shunt 装在 **旁路由**（Alpine Linux 或 Debian / Ubuntu，软路由、PVE 虚拟机、特权 LXC 容器、旧电脑、ARM 小板子都行）上。局域网设备把 **网关和 DNS** 指向旁路由即可分流：国内直连、国外走代理，手机、电视、游戏机不用逐台装客户端。订阅、节点、策略组、规则、DNS、广告拦截、核心与面板更新都在网页里完成。
 
 > Shunt 只负责分流和管理，**不提供节点**。第一次用请准备好自己的订阅链接或节点链接。
+>
+> 本分支（`shunt-honk`）是 honk 专用版：只有 honk 一个核心，面板布局与正式版 Shunt 相同。需要 mihomo / sing-box 多核心的请用正式版分支 `shunt`。
 
-![概览](docs/img/hero-overview.webp)
+## 功能
 
-## 版本
+- **订阅与节点**：Clash YAML / Base64 订阅、手动节点链接（ss / vmess / vless / trojan / hysteria2 / tuic / anytls / socks）；订阅分享（二维码）；节点延迟测速、地区分组（竞技 urltest 自动选最低延迟）
+- **策略组**：手动选择、自动测速、故障转移（主备优先按顺序探活）、负载均衡（一致性哈希 / 轮询）自定义组；YouTube / AI / Netflix 等分流组候选
+- **分流规则**：内置分流（国内直连、国外代理、流媒体 / AI / 游戏等）+ 自定义规则（DOMAIN / DOMAIN-SUFFIX / DOMAIN-KEYWORD / GEOSITE / GEOIP / IP-CIDR / SRC-IP-CIDR / DST-PORT / PROCESS-NAME）；HonkLoom 分流预设（AI / 流媒体 / 广告 / 国内直连等场景开关）
+- **DNS 分流**：`geosite:cn / private` → 直连 DNS，其余 → 代理 DNS（经节点发出）；每组只用一个上游（直连组优先第一个 https DoH），支持 IP / udp / tcp / https 上游；DNS 泄露检测
+- **广告拦截**：订阅 AdGuard / ABP / hosts 列表，域名内联进 `config.dae`，DNS 层 + 路由层同时拦截，白名单优先
+- **监控**：连接、流量统计、日志、测速、流媒体解锁检测、设备流量
+- **核心管理**（设置 → 核心 → honk 核心）：系统体检、配置快照 / 恢复、应用后 60 秒核心不通自动恢复上一份配置、honk-core 在线下载 / 更新 / 回滚（SHA256 校验）
+- **面板**：在线更新（honk 通道）、备份 / 恢复、可选密码、HTTPS、Telegram 通知、定时任务、故障自动直连看门狗
 
-| 通道 | 版本 | 分支 | 说明 |
-| --- | --- | --- | --- |
-| 正式版 | **v9.2.5** | [`shunt`](https://github.com/Skycnhe/Shunt-release/tree/shunt)（默认） | 稳定版，有 Docker 镜像和离线包 |
-| 预览版 | **v9.2.7** | [`shunt-preview`](https://github.com/Skycnhe/Shunt-release/tree/shunt-preview) | 最新改动，版本号形如 `9.2.7-preview.N+提交号`；无 Docker / 离线包 |
-| honk 实验版 | **v9.2.45** | [`shunt-honk`](https://github.com/Skycnhe/Shunt-release/tree/shunt-honk) | honk eBPF 内核 + HonkLoom 分流预设；宿主机需内核 6.12+、BTF、bpffs，说明见 [README-HONK.md](README-HONK.md) |
+## 系统要求
 
-- 本页是 **`shunt`** 分支的说明，本分支的改动见 [CHANGELOG.md](CHANGELOG.md)。
-- 两个通道在面板「设置 → 备份与更新 → 面板更新」里随时切换，订阅和设置保留。
-- 预览版比正式版多：🩺 板子性能体检、AES 加密提示、🧪 TUN 协议栈对比（手动）、📱 设备实时流量、🔁 故障切换记录（只保留最新 5 条）、配置快照「↩ 回到上一份」、sing-box TUN 多队列 multi_queue、mihomo TUN「默认」改用 system。
-- 另有只用 sing-box 的 [`shunt-singbox`](https://github.com/Skycnhe/Shunt-release/tree/shunt-singbox) / [`shunt-singbox-preview`](https://github.com/Skycnhe/Shunt-release/tree/shunt-singbox-preview) 分支，说明见各自分支。
+| 项目 | 要求 |
+|---|---|
+| 架构 | x86_64 / aarch64 |
+| 系统 | Alpine Linux（OpenRC）或 Debian / Ubuntu（systemd） |
+| 宿主机内核 | **6.12+**，且带 BTF（`/sys/kernel/btf/vmlinux` 存在） |
+| 内核功能 | bpffs 已挂载（`/sys/fs/bpf`）、NFQUEUE 模块（`nft_queue` / `xt_NFQUEUE`）、`sch_ingress` / `cls_bpf` 模块 |
+| 转发 | `net.ipv4.ip_forward=1`（安装脚本自动设置并持久化） |
+| LXC 容器 | **特权容器**（unprivileged 不行），并按下面「宿主机准备」放行 tun 设备与 bpffs |
 
-## 安装
-
-在旁路由上用 root 执行；重复执行就是覆盖升级，订阅和设置保留。
-
-**正式版**
-
-```sh
-# 国内网络
-wget -qO- https://ghfast.top/https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt/install.sh | sh -s -- --cn
-
-# 国外网络
-wget -qO- https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt/install.sh | sh
-```
-
-**预览版**（装完更新通道自动设为预览版）
+先检测环境（不需要 root、不装任何东西，缺什么会逐项报告并给出宿主机命令）：
 
 ```sh
-# 国内网络
-wget -qO- https://ghfast.top/https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt-preview/install.sh | PANEL_BRANCH=shunt-preview sh -s -- --cn
-
-# 国外网络
-wget -qO- https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt-preview/install.sh | PANEL_BRANCH=shunt-preview sh
+curl -fsSL https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt-honk/install.sh -o install.sh
+SHUNT_HONK_CHECK=1 sh install.sh
 ```
 
-**honk 实验版**（自动补依赖、下载 honk-core musl 静态版并校验；装完更新通道自动设为 honk 实验版，宿主机 / PVE LXC 特权准备见 [README-HONK.md](README-HONK.md)）
+## 宿主机准备（PVE / LXC 场景）
+
+容器里补不了的要在**宿主机**上做。裸机 / 虚拟机直接装可跳过本节，安装脚本会自动加载模块、开转发。
+
+**宿主机上执行**（逐条粘贴）：
+
+```sh
+# 1) 加载 eBPF / NFQUEUE 模块，并开机自加载
+modprobe sch_ingress cls_bpf nft_queue xt_NFQUEUE
+printf 'sch_ingress\ncls_bpf\nnft_queue\nxt_NFQUEUE\n' > /etc/modules-load.d/honk.conf
+
+# 2) 开启 IP 转发并持久化
+sysctl -w net.ipv4.ip_forward=1
+echo 'net.ipv4.ip_forward=1' > /etc/sysctl.d/99-honk.conf
+```
+
+**PVE 容器配置**：把下面三行加进宿主机的 `/etc/pve/lxc/<ID>.conf`（`<ID>` 换成容器编号），容器需为**特权容器**，然后重启容器：
+
+```
+lxc.cgroup2.devices.allow: c 10:200 rwm
+lxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file
+lxc.mount.entry: bpffs sys/fs/bpf bpf defaults,create=dir 0 0
+```
+
+**容器里执行**：重启后重跑上面的环境检测，全部 `[OK]` 再安装。
+
+> 内核低于 6.12 或没有 BTF 只能升级宿主机内核，容器里无解。
+
+## 一键安装
+
+在旁路由上用 root 执行；重复执行就是覆盖升级，订阅和设置保留。安装脚本自动补依赖（Alpine 用 apk、Debian 用 apt），下载面板 + honk-core（musl 静态版，SHA256 校验）+ geo 数据，装好服务并启动：
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt-honk/install.sh | PANEL_BRANCH=shunt-honk SHUNT_HONK=1 sh
 ```
 
-装完打开 `http://旁路由IP:8080`（默认无密码、只允许局域网访问）。
-
-**离线包**（aarch64 / x86_64，Alpine 3.22 / 3.23 / 3.24，只跟正式版）：从 [Releases · offline](https://github.com/Skycnhe/Shunt-release/releases/tag/offline) 下载对应包，传到设备后：
+国内网络（apk 换国内镜像、GitHub 走加速）：
 
 ```sh
-tar xzf shunt-offline-*.tar.gz && sh shunt-offline/install.sh
+curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt-honk/install.sh | sh -s -- --cn
 ```
 
-**Docker**（Linux 宿主机 + host 网络，amd64 / arm64，只有正式版）：
+可选参数：`--update-core` 重新下载最新 honk-core 与 geo；`--https` 面板启用自签名 HTTPS；`--selftest` 安装后自检。`--honk` / `SHUNT_HONK=1` 为兼容旧命令可省略（本版默认即 honk）。
 
-```sh
-docker run -d --name shunt --restart unless-stopped --network host \
-  --cap-add NET_ADMIN --cap-add NET_RAW --device /dev/net/tun \
-  -v shunt-data:/data -e TZ=Asia/Shanghai --stop-timeout 30 \
-  skycn2022/shunt:latest
-```
+装完打开 `http://旁路由IP:8080`，添加订阅，客户端把**网关和 DNS** 都设为旁路由 IP 即可透明代理。
 
-**32 位 ARM（armv7）**：只能一键安装（没有离线包和 Docker），sing-box 魔改版只能用 MiChongs。
+## 核心在线更新
 
-安装参数、Debian / Ubuntu（实验性）、Docker 宿主机准备、面板密码与端口、卸载等见 [详细使用说明 · 安装与更新](https://skycnhe.github.io/Shunt-release/#install)。
+面板「设置 → 核心 → honk 核心」：
 
-## 功能概览
+- **检查更新 / 下载更新 honk-core**：从 GitHub（daeuniverse/honk）下载官方 musl 静态版，SHA256 校验通过才替换并重启，失败自动恢复旧版本；可用「备份与更新」里的 GitHub 加速地址
+- **回滚 honk-core**：恢复到更新前的备份版本
+- **系统体检**：逐项检查内核 / BTF / bpffs / NFQUEUE / 转发 / geo / 配置
+- **配置快照**：保存 / 恢复 `config.dae` 快照；每次应用新配置后 60 秒内核心不通，会自动恢复上一份可用配置
 
-- **透明代理**：TProxy（默认）/ TUN / 关闭，Fake-IP、IPv6、直连不进内核（入口旁路）、绕过设备、看门狗故障自动直连
-- **多内核**：mihomo、mihomo Smart、sing-box 官方稳定版 / 预览版、魔改版 reF1nd 正式版 / 预览版、MiChongs，一键切换、校验失败自动切回，内核在线更新与回滚
-- **订阅**：Clash / Base64 订阅、Xboard / V2Board 面板登录、手动导入节点；「每天更新订阅」与「订阅自动更新」合并为同一任务（30 分钟内已更新的跳过、忙时推迟、失败 10 分钟后重试最多 3 次）
-- **节点与分组**：按地区自动生成竞技 / 哈希 / 轮询组，自定义策略组（含主备故障转移）、带宽择优、WARP、链式代理（SOCKS5 / HTTP / HTTPS）
-- **订阅分享**：选节点生成 `/share/<令牌>` 链接，base64 或 Clash 配置，二维码本地生成
-- **规则 / 广告拦截 / DNS**：自定义规则、规则集订阅（切换不断连）、AdGuard / hosts 列表、DNS 泄露检测与防绕过
-- **监控**：测速（国内直连 / 国外经代理）、连接、统计（保留 60 天）、日志、拓扑、流媒体 / AI 解锁检测、网络诊断
-- **维护**：面板在线更新（正式 / 预览通道）、配置快照、备份 / 恢复、版本备份一键回滚、Telegram 通知、多语言与主题
+面板本身在「设置 → 备份与更新 → 面板更新」在线更新（honk 通道，固定跟 `shunt-honk` 分支）。
 
-每个页面、每个按钮怎么用：👉 **[skycnhe.github.io/Shunt-release](https://skycnhe.github.io/Shunt-release/)**
+## 不支持的功能
 
-## 截图
+honk eBPF 的能力边界，以下功能本版没有（旧数据里残留的配置会被跳过并在面板提示）：
 
-| 节点 | 深色主题 |
-| --- | --- |
-| ![节点](docs/img/hero-nodes.webp) | ![深色主题](docs/img/overview-dark.webp) |
+- 链式代理 / 落地出口、WARP 节点
+- 7890 mixed 代理口（HTTP / SOCKS 入站）、FakeIP
+- 规则集订阅（RULE-SET / rule-providers）
+- 带宽择优、入口旁路、绕过设备、代理方式切换（TProxy / TUN）
+- DNS 的 Hosts 静态解析、nameserver-policy 自定义策略、每组多个上游并发（每组只用一个）
+- ssr / snell / wireguard / http 代理节点（会被跳过）
+- 策略组嵌套（组里不能套组，成员分组会自动展开成节点；地区哈希 / 轮询组不生成，引用自动指向同地区竞技组）
 
-<p align="center"><img src="docs/img/mobile.webp" width="320" alt="手机"></p>
+## 目录与服务
 
-## 许可证
+| 路径 | 说明 |
+|---|---|
+| `/opt/mihomo-panel/` | 面板程序（历史目录名沿用，升级不丢设置） |
+| `/etc/mihomo-panel/data.json` | 面板数据（订阅、规则、设置） |
+| `/usr/local/bin/honk-core` | honk 核心 |
+| `/etc/honk/config.dae` | 面板生成的 honk 配置 |
+| `/etc/honk/geo/` | geoip / geosite 数据 |
+| `/var/log/mihomo.log` | 核心日志（历史文件名沿用） |
 
-GPL-3.0-or-later，全文见 [LICENSE](LICENSE)。
+服务名 `shunt`（面板）/ `shunt-core`（honk-core）：Alpine 用 `rc-service shunt-core restart`，Debian 用 `systemctl restart shunt-core`（rc-service 兼容命令同样可用）。
