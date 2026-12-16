@@ -8,6 +8,7 @@ data.json 格式不变。
 - 国内 App 名单（snssdk.com 等不在 geosite:cn 的国内域名）现在生成直连规则并用国内 DNS，不再落漏网之鱼走代理白耗节点流量
 - 广告白名单按可判定国内（国内 App 名单/.cn）直连、其余国外无条件走代理与国外 DNS
 - Steam 国内 CDN（steamcontent.com）保留直连并固定国内 DNS 解析到国内节点
+- DNS 审计一并修：Disney/Spotify/Bahamut 与 ChatGPT/Claude/Gemini/Cursor 域名补进国外 DNS，apple-cn/国内游戏/AI/Steam 国内集补进国内 DNS，局域网私有域名 DNS 提到最前走本地上游，去掉 ECS auto（不再把家里真实网段发给国外 DNS）
 
 ## v9.4.8 实验（shunt-honk 分支）：修 YouTube 视频 CDN 误直连，googlevideo 不再打不开/断流
 data.json 格式不变。
