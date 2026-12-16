@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.4.4"
+PANEL_VERSION = "9.4.5"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -379,7 +379,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.4.4"
+PANEL_VERSION = "9.4.5"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -8999,7 +8999,7 @@ def api_post(b):
     return 400, {"message": "未知操作"}
 '''
 _SRC['shunt.latency'] = '''"""节点延迟缓存"""
-import base64, json, os, re, threading, time, urllib.request, urllib.error
+import base64, html, json, os, re, threading, time, urllib.parse, urllib.request, urllib.error
 from urllib.parse import quote
 
 from .errlog import log_err
@@ -9184,8 +9184,8 @@ def bg_save(data_url):
         return False, "图片数据无法解析"
     if len(raw) > BG_MAX:
         return False, "图片不能超过 8MB"
-    if bg_type(raw[:16]) is None:
-        return False, "只支持 JPG / PNG / WebP / GIF"
+    if bg_type(raw[:32]) is None:
+        return False, "只支持 JPG / PNG / WebP / GIF / AVIF / BMP"
     _bg_write(raw)
     return True, "背景图已保存"
 
@@ -9232,35 +9232,103 @@ def bg_meta_save(m):
         print("bg meta save error", e, flush=True)
 
 
-def bg_fetch(url):
-    """由路由器下载图片链接保存为背景图（先走代理，失败再直连）。必应每日壁纸这类接口会 302 跳到真实图片，urllib 自动跟随"""
-    url = str(url or "").strip()
-    if not re.match(r"https?://\\S+$", url):
-        return False, "请输入 http(s) 开头的图片链接"
-    try:
-        dl_check(url)  # SSRF 防护：禁止内网目标
-    except IOError as e:
-        return False, str(e)
-    raw, err = None, ""
+def _bg_get(url, referer=""):
+    """下载一次（先走代理，失败再直连）。返回 (内容, 最终地址, 错误)"""
+    raw, final, err = None, url, ""
     for proxy in (True, False):
         # 每次新建 Request：走代理时 urllib 会把代理地址写进 Request，复用会让直连也连到代理端口
-        req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "image/avif,image/webp,image/*,*/*;q=0.8"})
+        h = {"User-Agent": UA, "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"}
+        if referer:
+            h["Referer"] = referer
+        req = urllib.request.Request(url, headers=h)
         try:
             with proxy_opener(proxy).open(req, timeout=20) as r:
                 raw = read_full(r, BG_MAX + 1)
-            break
+                final = getattr(r, "geturl", lambda: url)() or url
+            return raw, final, ""
         except urllib.error.HTTPError as e:
             err = f"HTTP {e.code}"
         except Exception as e:
             err = str(e)[:120]
-    if raw is None:
-        return False, "下载失败：" + (err or "无法连接")
-    if len(raw) > BG_MAX:
-        return False, "图片不能超过 8MB"
-    if bg_type(raw[:16]) is None:
-        return False, "链接返回的不是 JPG / PNG / WebP / GIF 图片"
-    _bg_write(raw)
-    return True, "背景图已下载到路由器"
+    return None, final, err
+
+
+_BG_JSON_KEYS = ("imgurl", "url", "img", "image", "pic", "src", "link", "imgUrl", "image_url", "photo", "file")
+
+
+def bg_extract_url(text, base):
+    """随机图 PHP 接口常见的非图片返回：JSON（{"imgurl": "..."}、{"data": {"url": "..."}}、[{"url": ...}]）、
+    纯文本的一行图片链接、HTML 页面（og:image / 第一个 <img>）。从中找出真正的图片地址（相对地址按 base 补全）"""
+    text = (text or "").strip().lstrip("\\ufeff")
+    cand = []
+    if text[:1] in "[{":
+        try:
+            def walk(o, depth=0):
+                if depth > 4:
+                    return
+                if isinstance(o, dict):
+                    for k in _BG_JSON_KEYS:
+                        v = o.get(k)
+                        if isinstance(v, str):
+                            cand.append(v)
+                    for v in o.values():
+                        if isinstance(v, (dict, list)):
+                            walk(v, depth + 1)
+                elif isinstance(o, list):
+                    for v in o[:5]:
+                        walk(v, depth + 1)
+                        if isinstance(v, str):
+                            cand.append(v)
+            walk(json.loads(text))
+        except ValueError:
+            pass
+    if not cand and re.match(r"^(https?:)?//\\S+$", text):
+        cand.append(text)
+    if not cand and "<" in text:
+        for pat in (r"""<meta[^>]+(?:property|name)=["'](?:og:image|twitter:image)["'][^>]+content=["']([^"']+)""",
+                    r"""<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["'](?:og:image|twitter:image)""",
+                    r"""<img[^>]+src=["']([^"']+)"""):
+            mm = re.search(pat, text, re.I)
+            if mm:
+                cand.append(mm.group(1))
+                break
+    for c in cand:
+        c = html.unescape(c.strip())
+        u = urllib.parse.urljoin(base, c)
+        if re.match(r"https?://\\S+$", u) and not c.startswith("data:"):
+            return u
+    return ""
+
+
+def bg_fetch(url):
+    """由路由器下载图片链接保存为背景图。必应每日壁纸这类接口会 302 跳到真实图片，urllib 自动跟随。
+    随机图 PHP 接口（xxx.php、/api?format=json）有的直接回图片，有的回 JSON / 纯文本链接 / HTML，
+    这里再取出其中的图片地址下载一次；防盗链返回 403 时带上本站 Referer 重试一次"""
+    url = str(url or "").strip()
+    if not re.match(r"https?://\\S+$", url):
+        return False, "请输入 http(s) 开头的图片链接"
+    target, err, raw = url, "", None
+    for hop in range(2):
+        try:
+            dl_check(target)  # SSRF 防护：禁止内网目标（JSON 里取出的地址同样检查）
+        except IOError as e:
+            return False, str(e)
+        raw, final, err = _bg_get(target)
+        if raw is None and err == "HTTP 403":
+            pu = urllib.parse.urlsplit(target)
+            raw, final, err = _bg_get(target, f"{pu.scheme}://{pu.netloc}/")
+        if raw is None:
+            return False, "下载失败：" + (err or "无法连接")
+        if len(raw) > BG_MAX:
+            return False, "图片不能超过 8MB"
+        if bg_type(raw[:32]) is not None:
+            _bg_write(raw)
+            return True, "背景图已下载到路由器"
+        nxt = bg_extract_url(raw[:200000].decode("utf-8", "replace"), final) if hop == 0 else ""
+        if not nxt:
+            break
+        target = nxt
+    return False, "链接返回的不是图片（支持 JPG / PNG / WebP / GIF / AVIF / BMP，或返回图片地址的 JSON / 文本接口）"
 
 
 def bg_type(head):
@@ -9272,6 +9340,10 @@ def bg_type(head):
         return "image/webp"
     if head[:4] == b"GIF8":
         return "image/gif"
+    if head[4:8] == b"ftyp" and head[8:12] in (b"avif", b"avis"):
+        return "image/avif"
+    if head[:2] == b"BM" and len(head) >= 14:
+        return "image/bmp"
     return None
 
 
@@ -15777,7 +15849,7 @@ class H(NodesAPI, SubsAPI, RulesAPI, SysAPI, BaseHTTPRequestHandler):
             except OSError:
                 return self.send(404, {"message": "未设置背景图"})
             self.send_response(200)
-            self.send_header("Content-Type", bg_type(raw[:16]) or "application/octet-stream")
+            self.send_header("Content-Type", bg_type(raw[:32]) or "application/octet-stream")
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "public, max-age=31536000, immutable")  # 前端用 ?v=修改时间 刷新
             self.end_headers()
