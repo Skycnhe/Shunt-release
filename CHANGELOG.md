@@ -1,5 +1,11 @@
 # 更新记录与详细说明
 
+## v9.4.8 实验（shunt-honk 分支）：修 YouTube 视频 CDN 误直连，googlevideo 不再打不开/断流
+data.json 格式不变。
+- 根因：内置视频白名单 AB_VIDEO_ALLOW 合成进 allow.txt 后，googlevideo.com/ytimg.com 出现在白名单规则里带 geosite:cn 条件直连，且 YouTube 组规则带 !geosite:cn 条件，命中 cn 时视频 CDN 被直连被墙（真机实测 YouTube 打不开/断流，手机同节点正常）
+- 现在 googlevideo/ytimg 无条件走 YouTube 组、nflxvideo 走 Netflix 组，DNS 也走国外上游；广告拦截关掉时流媒体场景规则同样显式带视频 CDN
+- 顺带修同类误分流：抖音/B站等国内视频 CDN 以前被送 streaming/proxy，现在无条件直连；国外视频 CDN（ttvnw/vimeocdn 等）走流媒体组
+
 ## v9.4.7 实验（shunt-honk 分支）：保存设置改热重载核心，不再断流 1–2 秒
 data.json 格式不变。
 - 以前面板每次保存设置、广告列表 / 订阅 / GEO 自动更新都全量重启 honk-core，重启期间拒绝新连接，YouTube 等长连接断流 1–2 秒
