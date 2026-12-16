@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.4.9"
+PANEL_VERSION = "9.4.10"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -379,7 +379,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.4.9"
+PANEL_VERSION = "9.4.10"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -3753,7 +3753,7 @@ import time
 import urllib.request
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
-from .base import AB_DIR, AB_VIDEO_ALLOW, CN_APP_DOMAINS, CTRL_PORT, DATA_FILE, G_AI, G_AUTO, G_DIRECT, G_FINAL, G_GG, G_MANUAL, G_NF, G_OTHER, G_SEL, G_TG, G_YT, PANEL_DIR, PORT, REGIONS
+from .base import AB_DIR, AB_VIDEO_ALLOW, CN_APP_DOMAINS, CTRL_PORT, DOH_DOMAINS, DOH_IPS, DATA_FILE, G_AI, G_AUTO, G_DIRECT, G_FINAL, G_GG, G_MANUAL, G_NF, G_OTHER, G_SEL, G_TG, G_YT, PANEL_DIR, PORT, REGIONS
 from .data import auto_name, lb_dropped_names, lb_names, lb_old_name, region_label
 from .errlog import log_err
 from .groups import clean_custom_group, gcfg, rx, sub_outbounds
@@ -3817,6 +3817,15 @@ def _sc_order(v):
     if miss:
         pos = min(out.index(k) for k in ("steam", "china"))
         out[pos:pos] = miss
+    # ai/media/服务集强制排在 china 前：拖到 china 后会被 geosite:cn/geoip:cn 直连
+    # 影子掉（googlevideo 误直连坑以拖动形式复活），不给用户拖出这个坑的机会
+    if "china" in out:
+        ci = out.index("china")
+        late = [k for k in out[ci + 1:] if k in ("ai", "media") or k in SVC_KEYS]
+        if late:
+            out = [k for k in out if k not in late]
+            ci = out.index("china")
+            out[ci:ci] = late
     return out
 
 
@@ -4806,7 +4815,7 @@ def build_honk(d):
             f"    tcp_check_url: {_honk_q(gc.get('url') or 'https://www.gstatic.com/generate_204')}",
             "    tcp_check_http_method: HEAD",
             f"    check_interval: {hc['check_interval']}s",
-            "    bootstrap_resolver: '1.1.1.1:53'",
+            "    bootstrap_resolver: '1.1.1.1:53', '223.5.5.5:53'",  # 双 bootstrap：国外优先、国内备用，单点被拦时节点/DoH 主机名还能解析
             "    nfqueue_enable: true",
             "}", ""]
     out.append("experimental {")
@@ -4917,6 +4926,8 @@ def build_honk(d):
     out.append("")
 
     # dns {}
+    if isinstance(d.get("dns"), dict) and d["dns"].get("hosts"):
+        warn.append("honk 不支持 DNS hosts 静态记录，面板里填的 hosts 已忽略（局域网主机名走本地上游解析）")
     cn_dns = _honk_dns_upstream(d, "direct", "https://223.5.5.5/dns-query")
     os_dns = _honk_dns_upstream(d, "proxy", "https://8.8.8.8/dns-query")
     if hc.get("dns_remote_mode") == "udp" and os_dns.startswith("https://"):
@@ -4943,19 +4954,31 @@ def build_honk(d):
             "    }",
             "    routing {",
             "        request {"]
-    if not d.get("ipv6"):
-        # 面板 IPv6 关闭时拒 AAAA：否则客户端拿 AAAA 走主路由 IPv6 绕开旁路由 / 卡 IPv6
-        out.append("            qtype(aaaa) -> reject")
-    # 局域网私有域名最先走本地上游：排后面会被国内/国外/广告规则先命中，
+    # 局域网私有域名最先走本地上游（含 AAAA）：排后面会被国内/国外/广告规则先命中，
     # router.lan / nas.local 这类名字送去公网 DNS 必然解析失败
     out.append("            qname(geosite: private) -> local")
+    if not d.get("ipv6"):
+        # 面板 IPv6 关闭时拒非局域网 AAAA：否则客户端拿 AAAA 走主路由 IPv6 绕开旁路由 / 卡 IPv6
+        out.append("            qtype(aaaa) -> reject")
+    # 用户自定义 DOMAIN 规则在 DNS 层同样优先：否则自定义 DIRECT 的域名仍被广告
+    # DNS reject / 国外 DNS 抢先，路由层改了也救不回来
+    for raw in d.get("rules") or []:
+        parts = [x.strip() for x in str(raw or "").strip().split(",")]
+        if len(parts) >= 3 and parts[0].upper() in ("DOMAIN", "DOMAIN-SUFFIX"):
+            dv = _honk_domain_arg(parts[1])
+            tgt = _policy_target(parts[2])
+            if dv and tgt:
+                up = "default" if tgt == "direct" else "reject" if tgt == "block" else "remote"
+                kind = "full" if parts[0].upper() == "DOMAIN" else "suffix"
+                out.append(f"            qname({kind}: {dv}) -> {up}")
     if nodes:
         # 国外服务整体用国外 DNS 并排在 geosite:cn 前：geosite:cn 含 google-cn 等
         # 国外服务的国内收录域名，走国内 DNS 会解析出国内 IP 再被 geoip:cn 直连被墙
         # （谷歌商店下载卡 99% v9.3.4、googlevideo 误直连 v9.4.8 同类坑）。
         # bilibili/tiktok 是 cn 例外（国内部分直连），不进这条
         out.append("            qname(geosite: google, geosite: youtube, geosite: telegram, "
-                   "geosite: netflix, geosite: category-ai-!cn, geosite: github, geosite: docker, "
+                   "geosite: netflix, geosite: category-ai-!cn, geosite: openai, geosite: anthropic, "
+                   "geosite: google-gemini, geosite: github, geosite: docker, "
                    "geosite: cloudflare, geosite: twitter, geosite: instagram, geosite: reddit, "
                    "geosite: blizzard, geosite: nintendo, geosite: microsoft, geosite: onedrive, "
                    "geosite: epicgames, geosite: line, geosite: twitch, geosite: whatsapp, "
@@ -4967,7 +4990,12 @@ def build_honk(d):
     _cn_args = [f"suffix: {x[2:]}" for x in CN_APP_DOMAINS]
     for i in range(0, len(_cn_args), 2000):
         out.append("            qname(" + ", ".join(_cn_args[i:i + 2000]) + ") -> default")
-    out.append("            qname(suffix: steamcontent.com) -> default")
+    out.append("            qname(suffix: steamcontent.com, suffix: szbdyd.com) -> default")
+    if nodes:
+        # 视频 CDN 无条件国外 DNS（不依赖广告拦截开关）：geosite:youtube/netflix
+        # 是否收录 googlevideo 等取决于 GEO 数据版本，不能赌
+        out.append("            qname(suffix: googlevideo.com, suffix: ytimg.com, "
+                   "suffix: nflxvideo.net) -> remote")
     # 路由层直连的国内 geosite 集 DNS 也走国内：只靠 geosite:cn 兜不住时
     # 会落 fallback 国外 DNS，解析出国外 IP 再直连变慢/打不开
     out.append("            qname(geosite: apple-cn, geosite: category-games@cn, "
@@ -4979,14 +5007,9 @@ def build_honk(d):
         _va = {x for x in (_honk_domain_arg(v) for v in AB_VIDEO_ALLOW) if x}
         for _k in ("allow", "allow_imp"):
             ab_sets[_k] = (ab_sets[_k][0] - _va, ab_sets[_k][1])
-        if nodes:
-            # YouTube/Netflix 视频 CDN 用国外 DNS：allow 里混有 googlevideo 等，
-            # 按 geosite:cn 走国内 DNS 会解析出国内 IP 再被 geoip:cn 直连被墙
-            out.append("            qname(suffix: googlevideo.com, suffix: ytimg.com, "
-                       "suffix: nflxvideo.net) -> remote")
         # 广告拦截 DNS 层：白名单先按国内/国外正常分流，黑名单/列表（不限范围）直接 reject；
         # 限定范围（cn/proxy）的列表只在路由层拦截（与旧版口径一致）
-        for key in ("allow_imp", "allow"):
+        def _allow_qname(key):
             # 白名单按可判定国内（CN_APPS/.cn）走国内 DNS，其余国外无条件国外 DNS；
             # 以前带 qname(geosite: cn) 条件，国外域名被 cn 收录时会走国内 DNS 误直连
             suf, ex = ab_sets[key]
@@ -4994,9 +5017,17 @@ def build_honk(d):
             fg_part = (suf - cn_part[0], ex - cn_part[1])
             for part, up in ((cn_part, "default"), (fg_part, "remote")):
                 args = _honk_ab_args(part)
-                for i in range(0, len(args), 2000):  # honk 路由 domain 谓词上限 256，大 chunk 避免大列表超限
+                for i in range(0, len(args), 2000):
                     out.append("            qname(" + ", ".join(args[i:i + 2000]) + f") -> {up}")
-        for key in ("important", "custom", "lists_all"):
+        # 与路由层同序：allow_imp > important > allow > custom/lists，
+        # 以前 DNS 层 allow 全部排在 important 前，同一域名 DNS 能解析、路由被拦
+        _allow_qname("allow_imp")
+        for key in ("important",):
+            args = _honk_ab_args(ab_sets[key])
+            for i in range(0, len(args), 2000):
+                out.append("            qname(" + ", ".join(args[i:i + 2000]) + ") -> reject")
+        _allow_qname("allow")
+        for key in ("custom", "lists_all"):
             args = _honk_ab_args(ab_sets[key])
             for i in range(0, len(args), 2000):
                 out.append("            qname(" + ", ".join(args[i:i + 2000]) + ") -> reject")
@@ -5011,8 +5042,14 @@ def build_honk(d):
             "        response {",
             "            upstream(remote) -> accept",
             "            qname(geosite: private) -> accept",
-            "            ip(geoip: cn) -> accept",
-            "            fallback: remote",
+            # 国内名单用国内 DNS 解析出国外 IP 也直接接受：以前落 fallback 国外重查，
+            # 答案仍国外、路由又无条件直连，白等一轮还可能更慢
+            "            qname(suffix: steamcontent.com, suffix: szbdyd.com, geosite: apple-cn, "
+            "geosite: category-games@cn, geosite: category-ai-cn, geosite: steam@cn) -> accept",
+            "            ip(geoip: cn) -> accept"]
+    for i in range(0, len(_cn_args), 2000):
+        out.append("            qname(" + ", ".join(_cn_args[i:i + 2000]) + ") -> accept")
+    out += ["            fallback: remote",
             "        }",
             "    }",
             "}", ""]
@@ -5031,54 +5068,6 @@ def build_honk(d):
         for i in range(0, len(args), 2000):
             out.append("    domain(" + ", ".join(args[i:i + 2000]) + ")" + cond + f" -> {target}")
         return len(args)
-
-    ads_emitted = False
-    if ab_sets:
-        # 白名单是广告拦截例外，不是直连：以前 allow -> direct 把内置视频白名单里的
-        # ytimg.com/googlevideo.com 等国外视频 CDN 打成直连，国内直连被墙超时，
-        # YouTube 页面能开但封面黑屏、视频不播（真机实测）。改为国内白名单直连、
-        # 国外白名单走代理；国外视频 CDN 跟流媒体组（与 geosite:youtube 同出口）
-        def _allow_rules(domains):
-            # 可判定国内（CN_APPS/.cn）直连，其余国外无条件走代理；
-            # 以前 direct 带 geosite:cn 条件，国外白名单域名被 cn 收录时误直连被墙
-            suf, ex = domains
-            cn_part = ({x for x in suf if _is_cn_domain(x)}, {x for x in ex if _is_cn_domain(x)})
-            fg_part = (suf - cn_part[0], ex - cn_part[1])
-            _domain_rules(cn_part, "direct")
-            _domain_rules(fg_part, "proxy" if nodes else "direct")
-        video_allow = ({x for x in (_honk_domain_arg(v) for v in AB_VIDEO_ALLOW) if x}, set())
-        # 视频 CDN 跟对应服务组同出口：YouTube 固定节点时封面/视频流也走同一节点。
-        # 国外 CDN 无条件走代理组，不能带 !geosite:cn：geosite:cn 含 google-cn 等
-        # 谷歌域名时条件不成立，googlevideo 会落到下面 allow 的 cn->direct 被墙
-        # （真机实测 YouTube 打不开/断流，手机同节点正常）。国内 CDN 无条件直连，
-        # 以前 rest 一律 !cn 走 streaming/proxy，抖音/B站 CDN 被送去代理同样是误分流
-        yt_allow = ({x for x in video_allow[0] if x in ("googlevideo.com", "ytimg.com")}, set())
-        nf_allow = ({x for x in video_allow[0] if x == "nflxvideo.net"}, set())
-        foreign_allow = ({x for x in video_allow[0]
-                          if x in ("mushroomtrack.com", "ttvnw.net", "vimeocdn.com")}, set())
-        cn_allow = (video_allow[0] - yt_allow[0] - nf_allow[0] - foreign_allow[0], set())
-        _domain_rules(yt_allow, "youtube" if nodes else "direct")
-        _domain_rules(nf_allow, "netflix" if nodes else "direct")
-        _domain_rules(foreign_allow, "streaming" if has_media else "proxy" if nodes else "direct")
-        _domain_rules(cn_allow, "direct")
-        # allow.txt 合成时混入了整份 AB_VIDEO_ALLOW，下面 _allow_rules 会再生成
-        # cn->direct / proxy 两条，googlevideo 在里面就是误直连出处；视频白名单
-        # 已在上面按出口分好，从 allow/allow_imp 里剔掉避免重复规则
-        for _k in ("allow", "allow_imp"):
-            ab_sets[_k] = (ab_sets[_k][0] - video_allow[0], ab_sets[_k][1])
-        # 优先级：白名单（压 $important）> $important 拦截 > 普通白名单 > 自定义黑名单 > 订阅列表 > category-ads-all
-        _allow_rules(ab_sets["allow_imp"])
-        _domain_rules(ab_sets["important"], "block")
-        _allow_rules(ab_sets["allow"])
-        _domain_rules(ab_sets["custom"], "block")
-        _domain_rules(ab_sets["custom_cn"], "block", " && domain(geosite: cn)")
-        _domain_rules(ab_sets["custom_proxy"], "block", " && !domain(geosite: cn)")
-        _domain_rules(ab_sets["lists_all"], "block")
-        _domain_rules(ab_sets["lists_cn"], "block", " && domain(geosite: cn)")
-        _domain_rules(ab_sets["lists_proxy"], "block", " && !domain(geosite: cn)")
-    if ads_on:
-        out.append("    domain(geosite: category-ads-all) -> block")
-        ads_emitted = True
 
     # 用户自定义规则
     match_target = None
@@ -5151,11 +5140,81 @@ def build_honk(d):
     if unknown_policies:
         warn.append("自定义规则里有 honk 认不出的策略，已回退 proxy：" + "、".join(sorted(unknown_policies)[:8]))
 
-    # 局域网直连：始终生成（以前只在分流预设的 private 场景里），并排在阻断 QUIC 之前——
-    # 以前排在后面，内网设备之间的 UDP 443（局域网 HTTP/3、投屏等）被当成国外 QUIC 拦掉（v9.3.4 修复）。
-    # geoip:private 含 10/8、172.16/12、192.168/16、100.64/10、127/8、169.254/16、fc00::/7、fe80::/10 等；
-    # 去往内网 53 端口的 DNS 不直连，交给 honk 的 DNS 分流
+    # 局域网直连排在广告规则之前：白名单里的 nas.local / 黑名单里的 router.lan
+    # 以前被广告规则先命中送代理/拦截，NAS 按主机名打不开。用户自定义规则在它
+    # 之前，明确写了的 LAN 规则仍以用户为准
+    out.append("    domain(geosite: private) -> direct")
     out.append("    dip(geoip: private) && !dport(53) -> direct(must)")
+    if not d.get("ipv6"):
+        # IPv6 关时字面 IPv6 地址（缓存 AAAA / 直连 IP）直接拦：以前落 fallback
+        # final 代理，节点不支持 v6 就失败还难排查；局域网 v6 已在上面直连
+        out.append("    dip('::/0') -> block")
+    if isinstance(d.get("dns"), dict) and d["dns"].get("block_bypass"):
+        # 阻止客户端绕过 DNS：DoT/DoQ(853) 与常见公共 DoH 域名/IP 直接拦，
+        # 浏览器/手机「安全 DNS、私人 DNS」不能绕开广告拦截与 DNS 分流。
+        # honk-core 自身 pname 直连在最前，上游 DoH 不受影响；局域网 DNS 已直连
+        out.append("    dport(853) -> block")
+        _doh = [x[2:] for x in DOH_DOMAINS]
+        out.append("    domain(" + ", ".join(f"suffix: {x}" for x in _doh) + ") -> block")
+        _ips = ", ".join(f"'{x}'" if ":" in x else x for x in DOH_IPS)
+        out.append(f"    dip({_ips}) && dport(53, 443, 853) -> block")
+    ads_emitted = False
+    if ab_sets:
+        # 白名单是广告拦截例外，不是直连：以前 allow -> direct 把内置视频白名单里的
+        # ytimg.com/googlevideo.com 等国外视频 CDN 打成直连，国内直连被墙超时，
+        # YouTube 页面能开但封面黑屏、视频不播（真机实测）。改为国内白名单直连、
+        # 国外白名单走代理；国外视频 CDN 跟流媒体组（与 geosite:youtube 同出口）
+        def _allow_rules(domains):
+            # 可判定国内（CN_APPS/.cn）直连，其余国外无条件走代理；
+            # 以前 direct 带 geosite:cn 条件，国外白名单域名被 cn 收录时误直连被墙
+            suf, ex = domains
+            cn_part = ({x for x in suf if _is_cn_domain(x)}, {x for x in ex if _is_cn_domain(x)})
+            fg_part = (suf - cn_part[0], ex - cn_part[1])
+            _domain_rules(cn_part, "direct")
+            # 白名单里的 youtube.com/netflix.com 跟对应服务组同出口：以前走 proxy，
+            # YouTube 固定节点时页面与视频流出口 IP 不一致
+            for svc_dom, svc_tag in (("youtube.com", "youtube"), ("netflix.com", "netflix")):
+                hit = ({x for x in fg_part[0] if x == svc_dom or x.endswith("." + svc_dom)},
+                       {x for x in fg_part[1] if x == svc_dom or x.endswith("." + svc_dom)})
+                if hit[0] or hit[1]:
+                    _domain_rules(hit, svc_tag if nodes else "direct")
+                    fg_part = (fg_part[0] - hit[0], fg_part[1] - hit[1])
+            _domain_rules(fg_part, "proxy" if nodes else "direct")
+        video_allow = ({x for x in (_honk_domain_arg(v) for v in AB_VIDEO_ALLOW) if x}, set())
+        # 视频 CDN 跟对应服务组同出口：YouTube 固定节点时封面/视频流也走同一节点。
+        # 国外 CDN 无条件走代理组，不能带 !geosite:cn：geosite:cn 含 google-cn 等
+        # 谷歌域名时条件不成立，googlevideo 会落到下面 allow 的 cn->direct 被墙
+        # （真机实测 YouTube 打不开/断流，手机同节点正常）。国内 CDN 无条件直连，
+        # 以前 rest 一律 !cn 走 streaming/proxy，抖音/B站 CDN 被送去代理同样是误分流
+        yt_allow = ({x for x in video_allow[0] if x in ("googlevideo.com", "ytimg.com")}, set())
+        nf_allow = ({x for x in video_allow[0] if x == "nflxvideo.net"}, set())
+        foreign_allow = ({x for x in video_allow[0]
+                          if x in ("mushroomtrack.com", "ttvnw.net", "vimeocdn.com")}, set())
+        cn_allow = (video_allow[0] - yt_allow[0] - nf_allow[0] - foreign_allow[0], set())
+        _domain_rules(yt_allow, "youtube" if nodes else "direct")
+        _domain_rules(nf_allow, "netflix" if nodes else "direct")
+        _domain_rules(foreign_allow, "streaming" if has_media else "proxy" if nodes else "direct")
+        _domain_rules(cn_allow, "direct")
+        # allow.txt 合成时混入了整份 AB_VIDEO_ALLOW，下面 _allow_rules 会再生成
+        # cn->direct / proxy 两条，googlevideo 在里面就是误直连出处；视频白名单
+        # 已在上面按出口分好，从 allow/allow_imp 里剔掉避免重复规则
+        for _k in ("allow", "allow_imp"):
+            ab_sets[_k] = (ab_sets[_k][0] - video_allow[0], ab_sets[_k][1])
+        # 优先级：白名单（压 $important）> $important 拦截 > 普通白名单 > 自定义黑名单 > 订阅列表 > category-ads-all
+        _allow_rules(ab_sets["allow_imp"])
+        _domain_rules(ab_sets["important"], "block")
+        _allow_rules(ab_sets["allow"])
+        _domain_rules(ab_sets["custom"], "block")
+        _domain_rules(ab_sets["custom_cn"], "block", " && domain(geosite: cn)")
+        _domain_rules(ab_sets["custom_proxy"], "block", " && !domain(geosite: cn)")
+        _domain_rules(ab_sets["lists_all"], "block")
+        _domain_rules(ab_sets["lists_cn"], "block", " && domain(geosite: cn)")
+        _domain_rules(ab_sets["lists_proxy"], "block", " && !domain(geosite: cn)")
+    if ads_on:
+        out.append("    domain(geosite: category-ads-all) -> block")
+        ads_emitted = True
+
+    # 局域网直连已在广告规则前生成（见上），内网 UDP 443 不会被 QUIC 规则误拦
     # 场景规则按面板里拖动的优先级生成（先命中先生效）。阻断 QUIC 不依赖分流预设开关；
     # 谷歌 / Telegram 规则固定排在「国内直连」前面（谷歌国内 IP 在 geoip:cn 里，排后面会被直连，见 v9.3.4）
     targets = hc["scenario_targets"]
