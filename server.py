@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.3.5"
+PANEL_VERSION = "9.4.1"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -379,7 +379,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.3.5"
+PANEL_VERSION = "9.4.1"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -3772,6 +3772,66 @@ HONK_SCENARIOS = [
     {"key": "steam", "label": "Steam 国内直连", "desc": "geosite:steam@cn 与 steamcontent.com 直连"},
     {"key": "china", "label": "国内直连", "desc": "geoip:cn 与 geosite:cn / apple-cn 等直连"},
 ]
+# 服务集（规则页场景列表里的「服务集」行）：一个 geosite 一行，可开关、选出口组、排序。
+# 已有的不重复加：Google / Telegram 是内置服务组规则；Perplexity 已在 AI 场景的 category-ai-!cn 里；
+# Xbox 全部域名都在 geosite:microsoft 里，并进 Microsoft 一行
+HONK_SERVICE_SETS = [
+    ("github", "GitHub", ["github"]), ("docker", "Docker", ["docker"]), ("cloudflare", "Cloudflare", ["cloudflare"]),
+    ("tiktok", "TikTok", ["tiktok"]), ("twitter", "X (Twitter)", ["twitter"]), ("instagram", "Instagram", ["instagram"]),
+    ("reddit", "Reddit", ["reddit"]), ("blizzard", "Blizzard", ["blizzard"]), ("nintendo", "Nintendo", ["nintendo"]),
+    ("microsoft", "Microsoft（含 Xbox）", ["microsoft"]), ("epicgames", "Epic Games", ["epicgames"]),
+    ("line", "LINE", ["line"]), ("twitch", "Twitch", ["twitch"]), ("bilibili", "Bilibili（港澳台）", ["bilibili"]),
+    ("whatsapp", "WhatsApp", ["whatsapp"]), ("discord", "Discord", ["discord"]),
+]
+SVC_KEYS = ["svc:" + x[0] for x in HONK_SERVICE_SETS]
+SC_KEYS = [x["key"] for x in HONK_SCENARIOS]
+# 场景里可追加域名的（quic 是端口规则，不能加域名）；可改出口组的
+SC_EXTRA_KEYS = ("private", "ads", "ai", "media", "steam", "china")
+SC_TARGET_KEYS = ("ai", "media")
+SC_EXTRA_MAX = 300
+
+
+def _sc_order(v):
+    """场景优先级：去重、丢未知键；缺的场景按默认顺序补在后面，缺的服务集补在 Steam / 国内直连前面"""
+    out = []
+    for k in (v if isinstance(v, list) else []):
+        if (k in SC_KEYS or k in SVC_KEYS) and k not in out:
+            out.append(k)
+    out += [k for k in SC_KEYS if k not in out]
+    miss = [k for k in SVC_KEYS if k not in out]
+    if miss:
+        pos = min(out.index(k) for k in ("steam", "china"))
+        out[pos:pos] = miss
+    return out
+
+
+def _svc_sets(v):
+    """服务集开关与出口组：默认全开、走 proxy"""
+    raw = v if isinstance(v, dict) else {}
+    out = {}
+    for name, _, _ in HONK_SERVICE_SETS:
+        x = raw.get(name) if isinstance(raw.get(name), dict) else {}
+        t = x.get("target")
+        out[name] = {"on": bool(x.get("on", True)), "target": str(t)[:40] if isinstance(t, str) and t else "proxy"}
+    return out
+
+
+def _sc_extra(v):
+    out = {}
+    for k in SC_EXTRA_KEYS + tuple(SVC_KEYS):
+        raw = (v or {}).get(k) if isinstance(v, dict) else None
+        if isinstance(raw, str):
+            raw = re.split(r"[\\s,，]+", raw)
+        doms = []
+        for x in (raw if isinstance(raw, list) else []):
+            dv = _honk_domain_arg(x) if isinstance(x, str) else ""
+            if dv and dv not in doms:
+                doms.append(dv)
+        if doms:
+            out[k] = doms[:SC_EXTRA_MAX]
+    return out
+
+
 _HONK_REGION_CODES = ["hk", "tw", "jp", "sg", "us", "kr", "gb", "de", "fr", "nl", "ca",
                       "au", "ru", "in", "tr", "my", "th", "vn", "ph", "ar", "br"]
 # 服务组独立成组（honk 不能嵌套）：每个服务组有自己的 tag / policy / 固定节点，
@@ -3865,7 +3925,14 @@ def honk_cfg(d):
            "proxy_scope": str(raw.get("proxy_scope") or "")[:60],
            "proxy_node": str(raw.get("proxy_node") or "")[:200],
            "group_policies": {str(k)[:40]: v for k, v in gp.items() if v in HONK_POLICIES},
-           "group_nodes": {str(k)[:40]: str(v)[:200] for k, v in gn.items() if isinstance(v, str) and v}}
+           "group_nodes": {str(k)[:40]: str(v)[:200] for k, v in gn.items() if isinstance(v, str) and v},
+           # 场景规则：优先级（routing 里按此顺序生成，先命中先生效）、AI / 流媒体出口组、各场景追加的域名
+           "scenario_order": _sc_order(raw.get("scenario_order")),
+           "scenario_targets": {k: str(v)[:40] for k, v in (raw.get("scenario_targets") or {}).items()
+                                if k in SC_TARGET_KEYS and isinstance(v, str) and v}
+           if isinstance(raw.get("scenario_targets"), dict) else {},
+           "scenario_extra": _sc_extra(raw.get("scenario_extra")),
+           "service_sets": _svc_sets(raw.get("service_sets"))}
     for k in ("lan_interface", "wan_interface"):  # 可选：手填接口名（逗号分隔），不填 honk 自动识别
         v = str(raw.get(k) or "").strip()
         if v and re.fullmatch(r"[A-Za-z0-9_.\\-,]+", v):
@@ -4754,6 +4821,8 @@ def build_honk(d):
     tag_name = {n["tag"]: n["name"] for n in nodes}
     FAST_LAST.clear()
 
+    group_tags = []
+
     def _group(tag, policy, tags, tolerance=None, final="direct", comment="", default=""):
         if policy in FAST_POLICIES and tags and delays and tag != "manual":
             full = len(tags)
@@ -4762,6 +4831,7 @@ def build_honk(d):
                 FAST_LAST[tag] = list(tags)
             if len(tags) < full:
                 comment = (comment + "；" if comment else "") + f"低延迟优选 {len(tags)}/{full}"
+        group_tags.append(tag)
         if comment:
             out.append(f"    # {comment}")
         out.append(f"    {tag} {{")
@@ -5019,37 +5089,110 @@ def build_honk(d):
     # geoip:private 含 10/8、172.16/12、192.168/16、100.64/10、127/8、169.254/16、fc00::/7、fe80::/10 等；
     # 去往内网 53 端口的 DNS 不直连，交给 honk 的 DNS 分流
     out.append("    dip(geoip: private) && !dport(53) -> direct(must)")
-    if sc["quic"]:
-        # 阻断 QUIC（默认开，不依赖分流预设开关）：非国内 UDP 443 拦截，
-        # 浏览器/YouTube 回落 TCP 走代理，避免 QUIC 绕开分流或 UDP 丢包卡顿
-        out.append("    l4proto(udp) && dport(443) && !dip(geoip: cn) -> block")
-    # 场景预设（仿 HonkLoom render.go 场景规则，顺序 private/ads/quic/ai/media/steam/china）
-    if preset:
-        if sc["private"]:
-            out.append("    domain(geosite: private) -> direct")
-        if sc["ads"] and not ads_emitted:
-            out.append("    domain(geosite: category-ads-all) -> block")
-        if sc["ai"]:
-            out.append("    domain(geosite: openai, suffix: chatgpt.com, geosite: anthropic, suffix: claude.ai, "
-                       "suffix: claude.com, geosite: google-gemini, suffix: gemini.google.com, suffix: cursor.sh, "
-                       f"suffix: cursor.com, geosite: category-ai-!cn) -> {'ai_service' if nodes else 'proxy'}")
-        if sc["media"]:
-            out.append(f"    domain(geosite: youtube) -> {'youtube' if nodes else 'proxy'}")
-            out.append(f"    domain(geosite: netflix) -> {'netflix' if nodes else 'proxy'}")
-            out.append("    domain(geosite: disney, geosite: spotify, geosite: bahamut) -> "
-                       f"{'streaming' if has_media else 'proxy'}")
+    # 场景规则按面板里拖动的优先级生成（先命中先生效）。阻断 QUIC 不依赖分流预设开关；
+    # 谷歌 / Telegram 规则固定排在「国内直连」前面（谷歌国内 IP 在 geoip:cn 里，排后面会被直连，见 v9.3.4）
+    targets = hc["scenario_targets"]
+    extra = hc["scenario_extra"]
+
+    def _target(key, default, t=None, label=None):
+        t = targets.get(key) if t is None else t
+        if not t:
+            return default
+        if t in group_tags or t in ("direct", "proxy"):
+            return t
+        label = label or dict((x["key"], x["label"]) for x in HONK_SCENARIOS)[key]
+        warn.append(f"「{label}」的出口组 {t} 已不存在，已改回默认")
+        return default
+    svc_meta = {"svc:" + n: (lab, geos) for n, lab, geos in HONK_SERVICE_SETS}
+
+    def _extra(key, target):
+        if extra.get(key):
+            out.append("    domain(" + ", ".join(f"suffix: {x}" for x in extra[key]) + f") -> {target}")
+
+    svc_done = False
+
+    def _svc():
         out.append(f"    domain(geosite: google) -> {'google' if nodes else 'proxy'}")
         out.append(f"    domain(geosite: telegram) -> {'telegram' if nodes else 'proxy'}")
         out.append(f"    dip(geoip: telegram) -> {'telegram' if nodes else 'proxy'}")  # Telegram 客户端直接连 IP，不带域名
-        if sc["steam"]:
+
+    for key in hc["scenario_order"]:
+        if key in svc_meta:
+            ss = hc["service_sets"][key[4:]]
+            if not (preset and ss["on"]):
+                continue
+            lab, geos = svc_meta[key]
+            t = _target(key, "proxy", ss["target"], lab)
+            # 走代理时 geosite:cn 里的部分（国内 CDN、国服）仍留给国内直连，不白耗节点流量
+            cond = " && !domain(geosite: cn)" if t != "direct" else ""
+            out.append("    domain(" + ", ".join(f"geosite: {g}" for g in geos) + f"){cond} -> {t}")
+            _extra(key, t)
+            continue
+        if key == "quic":
+            if sc["quic"]:
+                # 非国内 UDP 443 拦截，浏览器/YouTube 回落 TCP 走代理，避免 QUIC 绕开分流或 UDP 丢包卡顿
+                out.append("    l4proto(udp) && dport(443) && !dip(geoip: cn) -> block")
+            continue
+        if not (preset and sc[key]):
+            continue
+        if key == "private":
+            out.append("    domain(geosite: private) -> direct")
+            _extra(key, "direct")
+        elif key == "ads":
+            if not ads_emitted:
+                out.append("    domain(geosite: category-ads-all) -> block")
+            _extra(key, "block")
+        elif key == "ai":
+            t = _target("ai", "ai_service" if nodes else "proxy")
+            out.append("    domain(geosite: openai, suffix: chatgpt.com, geosite: anthropic, suffix: claude.ai, "
+                       "suffix: claude.com, geosite: google-gemini, suffix: gemini.google.com, suffix: cursor.sh, "
+                       f"suffix: cursor.com, geosite: category-ai-!cn) -> {t}")
+            _extra(key, t)
+        elif key == "media":
+            t = _target("media", "")
+            out.append(f"    domain(geosite: youtube) -> {t or ('youtube' if nodes else 'proxy')}")
+            out.append(f"    domain(geosite: netflix) -> {t or ('netflix' if nodes else 'proxy')}")
+            out.append("    domain(geosite: disney, geosite: spotify, geosite: bahamut) -> "
+                       f"{t or ('streaming' if has_media else 'proxy')}")
+            _extra(key, t or ("streaming" if has_media else "proxy"))
+        elif key == "steam":
             out.append("    domain(geosite: steam@cn, suffix: steamcontent.com) -> direct")
-        if sc["china"]:
+            _extra(key, "direct")
+        elif key == "china":
+            if not svc_done:
+                _svc()
+                svc_done = True
+            _extra(key, "direct")  # 追加的国内域名排在 geoip:cn 前，按域名直连
             out.append("    dip(geoip: cn) && !dport(53) -> direct(must)")
             out.append("    domain(geosite: cn, geosite: apple-cn, geosite: category-games@cn, "
                        "geosite: category-ai-cn, geosite: onedrive) -> direct")
+    if preset and not svc_done:
+        _svc()
     out.append(f"    fallback: {match_target or ('final' if nodes else 'direct')}")
     out.append("}")
     return "\\n".join(out) + "\\n", warn
+
+
+def honk_group_options(text):
+    """生成配置里实际存在的组（场景出口下拉用）：[[tag, 说明], ...]，加上 direct"""
+    out, comment, inside = [], "", False
+    for line in text.splitlines():
+        if line == "group {":
+            inside = True
+            continue
+        if inside and line == "}":
+            break
+        if not inside:
+            continue
+        m = re.fullmatch(r"    # (.*)", line)
+        if m:
+            comment = m.group(1)
+            continue
+        m = re.fullmatch(r"    ([A-Za-z0-9_\\-]+) \\{", line)
+        if m:
+            out.append([m.group(1), re.sub(r"（.*", "", comment).strip() or m.group(1)])
+            comment = ""
+    return out + [["direct", "直连"]]
 
 
 def write_honk_config(d, path=None):
@@ -14871,10 +15014,13 @@ class SysAPI:
     @api_route("/api/coreswitch", "GET")
     def api_coreswitch_get(self, m, p, b, q):
         d = load()
-        from .honk import build_honk, honk_cfg, honk_version
+        from .honk import HONK_SCENARIOS, HONK_SERVICE_SETS, build_honk, honk_cfg, honk_group_options, honk_version
+        text, warn = build_honk(d)
         return self.send(200, {"core": "honk", "variant": None, "cache": {},
                                "versions": {"honk": honk_version()}, "fork": False, "lgbm": False,
-                               "honk_cfg": honk_cfg(d), "warn": build_honk(d)[1], "busy": CORE_UPD["busy"],
+                               "honk_cfg": honk_cfg(d), "warn": warn, "busy": CORE_UPD["busy"],
+                               "scenarios": HONK_SCENARIOS, "groups": honk_group_options(text),
+                               "service_sets": [[n, lab, geos] for n, lab, geos in HONK_SERVICE_SETS],
                                "unsupported": "honk 专用版只有 honk-core 一个核心，不支持切换/缓存其他核心"})
 
     @api_route("/api/coreswitch", "POST")
@@ -14889,7 +15035,7 @@ class SysAPI:
 
     @api_route("/api/honk/preset", "POST")
     def api_honk_preset_post(self, m, p, b, q):
-        from .honk import HONK_SCENARIOS, honk_cfg
+        from .honk import HONK_SCENARIOS, SC_EXTRA_KEYS, SC_TARGET_KEYS, SVC_KEYS, _sc_extra, _sc_order, _svc_sets, honk_cfg
         cur = honk_cfg(load())
         if "preset" in b:
             cur["preset"] = bool(b["preset"])
@@ -14899,6 +15045,23 @@ class SysAPI:
             for k, v in sc.items():
                 if k in keys:
                     cur["scenarios"][k] = bool(v)
+        if isinstance(b.get("scenario_order"), list):
+            cur["scenario_order"] = _sc_order(b["scenario_order"])
+        if isinstance(b.get("scenario_targets"), dict):
+            cur["scenario_targets"] = {k: str(v)[:40] for k, v in b["scenario_targets"].items()
+                                       if k in SC_TARGET_KEYS and isinstance(v, str) and v}
+        if isinstance(b.get("service_sets"), dict):
+            ss = dict(cur["service_sets"])
+            for k, v in b["service_sets"].items():
+                if k in ss and isinstance(v, dict):
+                    ss[k] = dict(ss[k], **{x: v[x] for x in ("on", "target") if x in v})
+            cur["service_sets"] = _svc_sets(ss)
+        if isinstance(b.get("scenario_extra"), dict):
+            ex = dict(cur["scenario_extra"])
+            for k, v in b["scenario_extra"].items():
+                if k in SC_EXTRA_KEYS or k in SVC_KEYS:
+                    ex[k] = v
+            cur["scenario_extra"] = _sc_extra(ex)
         if isinstance(b.get("check_interval"), (int, float)):
             cur["check_interval"] = max(30, min(3600, int(b["check_interval"])))
         if isinstance(b.get("tolerance"), (int, float)):

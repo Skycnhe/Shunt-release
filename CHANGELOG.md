@@ -1,5 +1,16 @@
 # 更新记录与详细说明
 
+## v9.4.1 实验（shunt-honk 分支）：规则页「场景与服务集优先级」——拖动排序、出口组、追加域名，新增 16 个服务集
+data.json 新增 honk.scenario_order / scenario_targets / scenario_extra / service_sets，旧配置自动补默认值，不用迁移。
+- 规则页新卡片「场景与服务集优先级」：按住 ≡ 上下拖动排序（手机触屏可用，靠近屏幕边缘自动滚动），越靠上越先匹配；每行一个开关。设置页原来的场景勾选改为指向规则页的链接
+- AI 服务、国际流媒体、服务集可单独选出口策略组（下拉选项来自当前配置里的策略组 + proxy / direct），组被删了自动回默认并提示
+- 点开一行查看包含的 geosite / 域名，可追加域名（每行一个、含子域名，最多 300 条，走这一行的出口）
+- 新增服务集（默认开、走 proxy、排在 Steam / 国内直连前）：GitHub、Docker、Cloudflare、TikTok、X (Twitter)、Instagram、Reddit、Blizzard、Nintendo、Microsoft（含 Xbox）、Epic Games、LINE、Twitch、Bilibili（港澳台）、WhatsApp、Discord
+- 去重没加的：Google / Telegram 已是内置服务组规则；Perplexity 的域名全在 AI 场景的 category-ai-!cn 里；Xbox 的域名全在 geosite:microsoft 里
+- 服务集出口不是直连时带 `&& !domain(geosite: cn)`：国服、国内 CDN 部分仍走国内直连（例如 Bilibili 53 个域名里 48 个属于 geosite:cn，选 proxy 只影响港澳台部分）
+- 不随排序移动的：局域网 IP 直连始终最前；自定义规则、广告订阅始终在场景前；Google / Telegram 规则始终在国内 IP 直连前（防谷歌商店卡 99% 复发）
+- 「阻断国外 QUIC」不再依赖分流预设总开关
+
 ## v9.3.5 实验（shunt-honk 分支）：谷歌商店下载卡住——谷歌 / YouTube / AI 组不再用轮询负载均衡
 data.json 格式不变。
 - 问题：honk-core 的负载均衡（loadbalance）只有轮询（round_robin），没有 mihomo 的一致性哈希 / 粘性会话（beta.7 组策略只有 selector / urltest / load_balance / fallback）。谷歌组选了负载均衡时，同一次下载的各条连接从不同节点出去、出口 IP 一直变；谷歌商店的下载与校验地址绑定出口 IP，下载到 99% 卡住。YouTube 视频流、AI 服务风控同理
