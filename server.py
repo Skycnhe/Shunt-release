@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.4.6"
+PANEL_VERSION = "9.4.7"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -379,7 +379,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.4.6"
+PANEL_VERSION = "9.4.7"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -5720,16 +5720,16 @@ def honk_deadman(d=None):
 
     threading.Thread(target=_run, daemon=True, name="honk-deadman").start()
 '''
-_SRC['shunt.core'] = '''"""核心交互（honk 专用版）：写 config.dae → honk-core 校验 → 重启核心，失败回滚 data.json。"""
+_SRC['shunt.core'] = '''"""核心交互（honk 专用版）：写 config.dae → honk-core 校验 → 热重载核心（失败回退重启），失败回滚 data.json。"""
 import itertools, os, signal, threading, time
 
-from .base import LOCK, wd_hold
+from .base import CORE_LOG, LOCK, wd_hold
 from .errlog import log_err
 from .corehttp import core_json
 from .data import config_version, load, save
 from .groups import provider_nodes
 from .honk import FAST_LAST, HONK_CONF, build_honk, fast_save, check_honk_config, honk_deadman, honk_geo_sync, honk_snapshot, write_honk_config
-from .sysopt import svc_restart
+from .sysopt import core_procs, svc_restart
 from .notify import WD, core_alive, core_proc_alive
 from .core_common import CORE_PID
 
@@ -5938,6 +5938,40 @@ def _same_file(a, b):
         return False
 
 
+def _hot_reload(timeout=5):
+    """给运行中的 honk-core 发 SIGHUP 热重载新 config.dae，连接不中断。
+    honk-core beta.7 实测：容差 / 节点 / 组 / 规则等常规改动热重载毫秒级应用
+    （drain 拒连窗口 <1ms），进程不变、长连接不断；改到 wan_interface /
+    check_interval / clash_api 等字段时核心明确拒绝（日志 reload rejected，
+    旧配置继续跑），此时返回 False 由调用方回退全量重启。
+    以核心日志新增的 applied / rejected 行为准，不凭信号发出去就宣称成功。"""
+    pids = core_procs()
+    if len(pids) != 1 or not core_alive():
+        return False
+    try:
+        pos = os.path.getsize(CORE_LOG)
+    except OSError:
+        pos = 0
+    try:
+        os.kill(pids[0], signal.SIGHUP)
+    except OSError:
+        return False
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            with open(CORE_LOG, encoding="utf-8", errors="ignore") as f:
+                f.seek(pos)
+                new = f.read()
+        except OSError:
+            new = ""
+        if "SIGHUP reload" in new and " applied" in new:
+            return core_alive()
+        if "reload rejected" in new or "SIGHUP reload" in new and " rejected" in new:
+            return False
+        time.sleep(0.1)
+    return False
+
+
 def _reload_core(prev, force=False):
     """校验在锁外做（honk-core check 最长数十秒）；校验完再拿锁，版本没变才替换正式配置。
     新配置与磁盘上完全相同时跳过重启，连接不断。"""
@@ -5996,6 +6030,9 @@ def _reload_core(prev, force=False):
         return True, "配置已保存；核心已手动停止，下次启动时生效"
     retest_soon()
     wd_hold(45, "honk 重载配置")
+    if not force and _hot_reload():
+        honk_deadman()
+        return True, "honk 配置已热重载（连接不中断，60 秒断网自动回滚保护中）"
     svc_restart(timeout=90)
     for _ in range(30):
         time.sleep(1)
