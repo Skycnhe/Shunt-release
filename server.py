@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.4.11"
+PANEL_VERSION = "9.4.12"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -379,7 +379,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.4.11"
+PANEL_VERSION = "9.4.12"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -6095,16 +6095,53 @@ def _same_file(a, b):
         return False
 
 
-def _hot_reload(timeout=5):
-    """给运行中的 honk-core 发 SIGHUP 热重载新 config.dae，连接不中断。
-    honk-core beta.7 实测：容差 / 节点 / 组 / 规则等常规改动热重载毫秒级应用
-    （drain 拒连窗口 <1ms），进程不变、长连接不断；改到 wan_interface /
-    check_interval / clash_api 等字段时核心明确拒绝（日志 reload rejected，
-    旧配置继续跑），此时返回 False 由调用方回退全量重启。
-    以核心日志新增的 applied / rejected 行为准，不凭信号发出去就宣称成功。"""
+HUP_MEM_MARGIN = 96 << 10  # kB：热重载期间新旧两份运行时同时驻留，除了再装一份核心还要留的余量
+
+
+def _kb(path, key):
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as f:
+            for ln in f:
+                if ln.startswith(key + ":"):
+                    return int(ln.split()[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def hup_mem_ok(pid=None):
+    """热重载前的内存检查 → (够不够, 可用 kB, 核心常驻 kB)。
+    honk-core 热重载先把新配置完整建好再切换，期间新旧两份同时在内存里，实测峰值约为常驻的 2 倍
+    （1 GB 容器里常驻 430 MB、峰值 985 MB，撑爆内存）。可用内存装不下再一份核心时不该热重载：
+    保存设置改走重启（先停旧进程，峰值只有一份），低延迟优选跳过这一轮。读不到数据时不拦（v9.4.12）"""
+    if pid is None:
+        pids = core_procs()
+        pid = pids[0] if len(pids) == 1 else None
+    rss = _kb(f"/proc/{pid}/status", "VmRSS") if pid else None
+    avail = _kb("/proc/meminfo", "MemAvailable")
+    if rss is None or avail is None:
+        return True, avail, rss
+    return avail >= rss + HUP_MEM_MARGIN, avail, rss
+
+
+HUP_OK = ("SIGHUP reload applied", "SIGHUP reload committed")  # committed with degraded datapath 也已切到新配置
+HUP_NO = ("SIGHUP reload rejected", "reload rejected", "SIGHUP refused", "reload aborted",
+          "SIGHUP reload worker reconciliation failed", "SIGHUP reload coordinator is unavailable")
+
+
+def _hup(timeout=5, slow=30):
+    """给运行中的 honk-core 发 SIGHUP 热重载新 config.dae，连接不中断 → 结果：
+    applied（已切到新配置）/ rejected（核心拒绝，旧配置继续跑）/ lowmem（内存不够，没发信号）/
+    nosig（核心不在或多进程，没发信号）/ timeout（发了信号但没等到结果）。
+    以核心日志新增的结果行为准；看到「SIGHUP reload request」说明核心在处理，最长等 slow 秒
+    （内存紧、规则多时重载要十几秒，以前只等 5 秒就当失败去重启，正在重载的和新起的叠加更吃内存）"""
     pids = core_procs()
     if len(pids) != 1 or not core_alive():
-        return False
+        return "nosig"
+    ok, avail, rss = hup_mem_ok(pids[0])
+    if not ok:
+        log_err("honk 热重载", f"可用内存 {avail >> 10} MB 不够再装一份核心（常驻 {rss >> 10} MB），不热重载")
+        return "lowmem"
     try:
         pos = os.path.getsize(CORE_LOG)
     except OSError:
@@ -6112,21 +6149,28 @@ def _hot_reload(timeout=5):
     try:
         os.kill(pids[0], signal.SIGHUP)
     except OSError:
-        return False
-    end = time.time() + timeout
-    while time.time() < end:
+        return "nosig"
+    start = time.time()
+    while True:
         try:
             with open(CORE_LOG, encoding="utf-8", errors="ignore") as f:
                 f.seek(pos)
                 new = f.read()
         except OSError:
             new = ""
-        if "SIGHUP reload" in new and " applied" in new:
-            return core_alive()
-        if "reload rejected" in new or "SIGHUP reload" in new and " rejected" in new:
-            return False
+        if any(k in new for k in HUP_NO):
+            return "rejected"
+        if any(k in new for k in HUP_OK):
+            return "applied" if core_alive() else "timeout"
+        limit = slow if "SIGHUP reload request" in new else timeout
+        if time.time() - start >= limit or not core_proc_alive():
+            return "timeout"
         time.sleep(0.1)
-    return False
+
+
+def _hot_reload(timeout=5):
+    """_hup 的布尔版：只有确认 applied 才算成功，其余由调用方回退全量重启"""
+    return _hup(timeout) == "applied"
 
 
 def _reload_core(prev, force=False):
@@ -6207,7 +6251,9 @@ def _reload_core(prev, force=False):
 
 def hot_apply(why="低延迟优选"):
     """按当前数据重新生成配置；和正在用的不同时校验后替换，并用 SIGHUP 让 honk-core 热重载（不重启进程、不断已有连接）。
-    返回 (是否替换, 说明)。核心没在运行 / 手动停止时只比较不替换"""
+    返回 (是否替换, 说明)。核心没在运行 / 手动停止时只比较不替换。
+    这条路只换策略组成员，永不重启核心（v9.4.12）：内存不够就这一轮不换；核心拒绝或没确认就把旧配置放回去，
+    选中结果不落盘，下一轮再试，磁盘和核心始终一致"""
     if WD["manual_stop"] or not core_proc_alive():
         return False, "核心未运行"
     with RELOAD_LOCK:
@@ -6217,11 +6263,16 @@ def hot_apply(why="低延迟优选"):
             picks = dict(FAST_LAST)
             try:
                 with open(HONK_CONF, encoding="utf-8") as f:
-                    if f.read() == text:
-                        fast_save(picks)
-                        return False, "配置无变化"
+                    old = f.read()
             except OSError:
                 return False, "读不到当前配置"
+            if old == text:
+                fast_save(picks)
+                return False, "配置无变化"
+            ok, avail, rss = hup_mem_ok()
+            if not ok:
+                log_err(why, f"可用内存 {avail >> 10} MB 不够热重载（核心常驻 {rss >> 10} MB），这一轮不换节点")
+                return False, "内存不足，本轮跳过"
             tmp = f"{HONK_CONF}.new{next(_TMP_SEQ)}"
             write_honk_config(d, tmp)
         try:
@@ -6236,19 +6287,22 @@ def hot_apply(why="低延迟优选"):
                     log_err("honk 配置快照", e)
                 os.replace(tmp, HONK_CONF)
                 tmp = None
-                fast_save(picks)
             wd_hold(30, "honk 热重载（" + why + "）")
-            if not _hot_reload(timeout=8):
-                # 以前只发信号不看结果：核心拒绝或没收到时继续跑旧成员，磁盘上却已是新配置（v9.4.11）
-                log_err(why, "honk 未确认热重载，改为重启核心让配置生效")
-                svc_restart(timeout=90, why="honk 热重载未确认（" + why + "）")
+            res = _hup(timeout=8)
+            if res != "applied":
+                # 以前未确认就重启核心：内存紧时重载慢，正在重载的加上新起的进程更吃内存，还会断流。
+                # 现在把旧配置放回去（核心没换就仍是旧的；万一已换，下一轮生成同样的新配置会再热重载一次）
+                with LOCK:
+                    with open(HONK_CONF + ".restore", "w", encoding="utf-8") as f:
+                        f.write(old)
+                    os.replace(HONK_CONF + ".restore", HONK_CONF)
+                log_err(why, f"honk 未确认热重载（{res}），已放回原配置，下一轮再试")
+                return False, {"lowmem": "内存不足，本轮跳过", "rejected": "核心拒绝热重载，本轮跳过"}.get(res, "热重载未确认，本轮跳过")
+            with LOCK:
+                fast_save(picks)
         finally:
             if tmp and os.path.exists(tmp):
                 os.remove(tmp)
-    for _ in range(15):
-        time.sleep(1)
-        if core_alive():
-            break
     honk_deadman()
     print(time.strftime("%F %T"), f"[{why}] 策略组成员已更新，honk 已热重载", flush=True)
     return True, "已热重载"

@@ -1,5 +1,13 @@
 # 更新记录与详细说明
 
+## v9.4.12 实验（shunt-honk 分支）：热重载撑爆内存、切换节点被误判重启
+data.json 格式不变。用户 1 GB 容器实测：honk 常驻 430 MB，SIGHUP 热重载时新旧两份运行时同时驻留，峰值 985 MB，撑爆内存；重载变慢后面板 5 秒没等到结果就当失败去重启核心。
+- 热重载前检查可用内存（MemAvailable，容器里按容器上限）：装不下再一份核心时不发 SIGHUP。保存设置改走重启（先停旧进程，峰值只有一份），低延迟优选跳过这一轮
+- 低延迟优选永不重启核心：核心拒绝、内存不够或没确认时把旧配置放回去，选中结果不落盘，下一轮再试，磁盘和核心始终一致
+- 结果判定补全：`SIGHUP reload committed with degraded datapath` 算已切换；`SIGHUP refused` / `reload aborted` 等算拒绝；日志出现 `SIGHUP reload request`（核心正在处理）时最多等 30 秒，不再 5 秒就判失败
+- 建议：honk 版容器内存至少 2 GB（常驻约 450–530 MB，热重载峰值约 2 倍）
+- 新增 tests/test_hup.py
+
 ## v9.4.11 实验（shunt-honk 分支）：限定国内范围的广告拦截会拦掉所有国内网站、域名后缀误伤，低延迟优选热重载确认
 data.json 格式不变。用 honk-core v0.1.0-beta.7 原生接口 routing/trace 逐条核对实际命中规则后修复：
 - 严重：广告拦截里「仅国内」范围的自定义黑名单 / 订阅列表生成 `domain(列表) && domain(geosite: cn) -> block`，honk 会把同一规则里多个正向 domain() 合并成「或」（官方文档写明，trace 实测），等于「列表或任意国内域名」，只要这类列表非空就拦掉百度、淘宝、QQ 等全部国内网站。改为 `&& !domain(geosite: geolocation-!cn)`（否定条件不合并），只拦列表里的国内域名
