@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.4.8"
+PANEL_VERSION = "9.4.9"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -379,7 +379,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.4.8"
+PANEL_VERSION = "9.4.9"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -3753,7 +3753,7 @@ import time
 import urllib.request
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
-from .base import AB_DIR, AB_VIDEO_ALLOW, CTRL_PORT, DATA_FILE, G_AI, G_AUTO, G_DIRECT, G_FINAL, G_GG, G_MANUAL, G_NF, G_OTHER, G_SEL, G_TG, G_YT, PANEL_DIR, PORT, REGIONS
+from .base import AB_DIR, AB_VIDEO_ALLOW, CN_APP_DOMAINS, CTRL_PORT, DATA_FILE, G_AI, G_AUTO, G_DIRECT, G_FINAL, G_GG, G_MANUAL, G_NF, G_OTHER, G_SEL, G_TG, G_YT, PANEL_DIR, PORT, REGIONS
 from .data import auto_name, lb_dropped_names, lb_names, lb_old_name, region_label
 from .errlog import log_err
 from .groups import clean_custom_group, gcfg, rx, sub_outbounds
@@ -3779,11 +3779,26 @@ HONK_SERVICE_SETS = [
     ("github", "GitHub", ["github"]), ("docker", "Docker", ["docker"]), ("cloudflare", "Cloudflare", ["cloudflare"]),
     ("tiktok", "TikTok", ["tiktok"]), ("twitter", "X (Twitter)", ["twitter"]), ("instagram", "Instagram", ["instagram"]),
     ("reddit", "Reddit", ["reddit"]), ("blizzard", "Blizzard", ["blizzard"]), ("nintendo", "Nintendo", ["nintendo"]),
-    ("microsoft", "Microsoft（含 Xbox）", ["microsoft"]), ("epicgames", "Epic Games", ["epicgames"]),
+    ("microsoft", "Microsoft（含 Xbox / OneDrive）", ["microsoft", "onedrive"]), ("epicgames", "Epic Games", ["epicgames"]),
     ("line", "LINE", ["line"]), ("twitch", "Twitch", ["twitch"]), ("bilibili", "Bilibili（港澳台）", ["bilibili"]),
     ("whatsapp", "WhatsApp", ["whatsapp"]), ("discord", "Discord", ["discord"]),
 ]
 SVC_KEYS = ["svc:" + x[0] for x in HONK_SERVICE_SETS]
+# 服务集里保留 !geosite:cn 的例外：bilibili 是港澳台分流（国内部分直连）、
+# tiktok 的 cn 部分是抖音国内域名，留直连合理；其余国外服务无条件走代理，
+# 带 !cn 时被 geosite:cn 收录的国外域名会落国内直连被墙（同 googlevideo 坑）
+_SVC_CN_EXCEPT = ("bilibili", "tiktok")
+_CN_APP_SET = {x[2:] for x in CN_APP_DOMAINS}
+
+def _is_cn_domain(dom):
+    """白名单域名是否可判定为国内：CN_APPS 名单（含子域）或 .cn 后缀。
+    其余一律按国外处理无条件走代理——以前靠 geosite:cn 条件分流，
+    国外域名被 geosite:cn 收录（如 google-cn 系）时会误直连被墙"""
+    dom = dom.lower()
+    if dom.endswith(".cn"):
+        return True
+    parts = dom.split(".")
+    return any(".".join(parts[i:]) in _CN_APP_SET for i in range(len(parts) - 1))
 SC_KEYS = [x["key"] for x in HONK_SCENARIOS]
 # 场景里可追加域名的（quic 是端口规则，不能加域名）；可改出口组的
 SC_EXTRA_KEYS = ("private", "ads", "ai", "media", "steam", "china")
@@ -4929,6 +4944,23 @@ def build_honk(d):
     if not d.get("ipv6"):
         # 面板 IPv6 关闭时拒 AAAA：否则客户端拿 AAAA 走主路由 IPv6 绕开旁路由 / 卡 IPv6
         out.append("            qtype(aaaa) -> reject")
+    if nodes:
+        # 国外服务整体用国外 DNS 并排在 geosite:cn 前：geosite:cn 含 google-cn 等
+        # 国外服务的国内收录域名，走国内 DNS 会解析出国内 IP 再被 geoip:cn 直连被墙
+        # （谷歌商店下载卡 99% v9.3.4、googlevideo 误直连 v9.4.8 同类坑）。
+        # bilibili/tiktok 是 cn 例外（国内部分直连），不进这条
+        out.append("            qname(geosite: google, geosite: youtube, geosite: telegram, "
+                   "geosite: netflix, geosite: category-ai-!cn, geosite: github, geosite: docker, "
+                   "geosite: cloudflare, geosite: twitter, geosite: instagram, geosite: reddit, "
+                   "geosite: blizzard, geosite: nintendo, geosite: microsoft, geosite: onedrive, "
+                   "geosite: epicgames, geosite: line, geosite: twitch, geosite: whatsapp, "
+                   "geosite: discord) -> remote")
+    # 国内 App 名单（geosite:cn 之外兜底，如 snssdk.com）与 Steam 国内 CDN 用国内 DNS，
+    # 解析到国内节点再直连；排在广告白名单前，免得白名单国外规则先命中
+    _cn_args = [f"suffix: {x[2:]}" for x in CN_APP_DOMAINS]
+    for i in range(0, len(_cn_args), 2000):
+        out.append("            qname(" + ", ".join(_cn_args[i:i + 2000]) + ") -> default")
+    out.append("            qname(suffix: steamcontent.com) -> default")
     ab_sets = _honk_ab_sets(d) if ab.get("enabled") else None
     if ab_sets:
         # allow.txt 合成混入整份 AB_VIDEO_ALLOW：视频 CDN 出口在下面 DNS/路由
@@ -4944,11 +4976,15 @@ def build_honk(d):
         # 广告拦截 DNS 层：白名单先按国内/国外正常分流，黑名单/列表（不限范围）直接 reject；
         # 限定范围（cn/proxy）的列表只在路由层拦截（与旧版口径一致）
         for key in ("allow_imp", "allow"):
-            args = _honk_ab_args(ab_sets[key])
-            for i in range(0, len(args), 2000):  # honk 路由 domain 谓词上限 256，大 chunk 避免大列表超限
-                chunk = ", ".join(args[i:i + 2000])
-                out.append(f"            qname({chunk}) && qname(geosite: cn) -> default")
-                out.append(f"            qname({chunk}) -> remote")
+            # 白名单按可判定国内（CN_APPS/.cn）走国内 DNS，其余国外无条件国外 DNS；
+            # 以前带 qname(geosite: cn) 条件，国外域名被 cn 收录时会走国内 DNS 误直连
+            suf, ex = ab_sets[key]
+            cn_part = ({x for x in suf if _is_cn_domain(x)}, {x for x in ex if _is_cn_domain(x)})
+            fg_part = (suf - cn_part[0], ex - cn_part[1])
+            for part, up in ((cn_part, "default"), (fg_part, "remote")):
+                args = _honk_ab_args(part)
+                for i in range(0, len(args), 2000):  # honk 路由 domain 谓词上限 256，大 chunk 避免大列表超限
+                    out.append("            qname(" + ", ".join(args[i:i + 2000]) + f") -> {up}")
         for key in ("important", "custom", "lists_all"):
             args = _honk_ab_args(ab_sets[key])
             for i in range(0, len(args), 2000):
@@ -4959,11 +4995,6 @@ def build_honk(d):
     if ads_on:
         out.append("            qname(geosite: category-ads-all) -> reject")
     out.append("            qname(geosite: private) -> local")
-    if nodes:
-        # 谷歌整体用国外 DNS：geosite:cn 含 google-cn（dl.google.com、c.android.clients.google.com、
-        # update.googleapis.com 等），国内 DNS 解析出谷歌国内 IP（geoip:cn），连接没带上域名（QUIC / 嗅探失败）时
-        # 被 dip(geoip: cn) 直连，谷歌商店下载到 99% 卡在校验 / 安装（v9.3.4 修复）
-        out.append("            qname(geosite: google) -> remote")
     out += ["            qname(geosite: cn) -> default",
             "            fallback: remote",
             "        }",
@@ -4998,8 +5029,13 @@ def build_honk(d):
         # YouTube 页面能开但封面黑屏、视频不播（真机实测）。改为国内白名单直连、
         # 国外白名单走代理；国外视频 CDN 跟流媒体组（与 geosite:youtube 同出口）
         def _allow_rules(domains):
-            _domain_rules(domains, "direct", " && domain(geosite: cn)")
-            _domain_rules(domains, "proxy" if nodes else "direct")
+            # 可判定国内（CN_APPS/.cn）直连，其余国外无条件走代理；
+            # 以前 direct 带 geosite:cn 条件，国外白名单域名被 cn 收录时误直连被墙
+            suf, ex = domains
+            cn_part = ({x for x in suf if _is_cn_domain(x)}, {x for x in ex if _is_cn_domain(x)})
+            fg_part = (suf - cn_part[0], ex - cn_part[1])
+            _domain_rules(cn_part, "direct")
+            _domain_rules(fg_part, "proxy" if nodes else "direct")
         video_allow = ({x for x in (_honk_domain_arg(v) for v in AB_VIDEO_ALLOW) if x}, set())
         # 视频 CDN 跟对应服务组同出口：YouTube 固定节点时封面/视频流也走同一节点。
         # 国外 CDN 无条件走代理组，不能带 !geosite:cn：geosite:cn 含 google-cn 等
@@ -5144,8 +5180,10 @@ def build_honk(d):
                 continue
             lab, geos = svc_meta[key]
             t = _target(key, "proxy", ss["target"], lab)
-            # 走代理时 geosite:cn 里的部分（国内 CDN、国服）仍留给国内直连，不白耗节点流量
-            cond = " && !domain(geosite: cn)" if t != "direct" else ""
+            # 国外服务无条件走代理：带 !geosite:cn 时被 cn 收录的国外域名落国内直连被墙
+            # （同 googlevideo 坑）。例外 bilibili（港澳台，国内部分直连）/ tiktok（cn 部分
+            # 是抖音国内域名）保留 !cn，国内部分不白耗节点流量
+            cond = " && !domain(geosite: cn)" if t != "direct" and key[4:] in _SVC_CN_EXCEPT else ""
             out.append("    domain(" + ", ".join(f"geosite: {g}" for g in geos) + f"){cond} -> {t}")
             _extra(key, t)
             continue
@@ -5181,6 +5219,9 @@ def build_honk(d):
                        f"{t or ('streaming' if has_media else 'proxy')}")
             _extra(key, t or ("streaming" if has_media else "proxy"))
         elif key == "steam":
+            # steamcontent.com 是 Valve 全球 CDN 且有国内节点，DNS 已固定走国内上游
+            # 解析到国内节点，无条件直连是故意的（加 geosite:cn 条件反而可能漏掉
+            # 未被 cn 收录的国内 CDN 域名、被送去代理变慢）
             out.append("    domain(geosite: steam@cn, suffix: steamcontent.com) -> direct")
             _extra(key, "direct")
         elif key == "china":
@@ -5188,9 +5229,14 @@ def build_honk(d):
                 _svc()
                 svc_done = True
             _extra(key, "direct")  # 追加的国内域名排在 geoip:cn 前，按域名直连
+            # 国内 App 名单兜底直连（snssdk.com 等不在 geosite:cn 的国内域名，
+            # 以前 honk 版没引用这份名单，会落 fallback 走代理白耗节点流量）
+            _domain_rules(({x[2:] for x in CN_APP_DOMAINS}, set()), "direct")
             out.append("    dip(geoip: cn) && !dport(53) -> direct(must)")
+            # onedrive 是微软国外服务，不进国内直连（已并入 Microsoft 服务集走代理，
+            # 服务集关掉时落 fallback 代理）；以前写在这里直连易限速/打不开
             out.append("    domain(geosite: cn, geosite: apple-cn, geosite: category-games@cn, "
-                       "geosite: category-ai-cn, geosite: onedrive) -> direct")
+                       "geosite: category-ai-cn) -> direct")
     if preset and not svc_done:
         _svc()
     out.append(f"    fallback: {match_target or ('final' if nodes else 'direct')}")
