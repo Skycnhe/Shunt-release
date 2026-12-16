@@ -2446,11 +2446,12 @@ async function restoreNodes(n,btn){const s=STATE.subs.find(x=>x.name===RMV);if(!
   if(!all&&!n)return;const body=all?{sub:s.name,all:true}:{sub:s.name,names:[n]};btn.disabled=true;
   try{toast('正在恢复并应用…');const j=await api('/api/subs/nodes/restore','POST',body);toast(j.message)}catch(e){toast(e.message)}btn.disabled=false;loadSubs()}
 // 规则
-async function loadRules(){try{await loadState()}catch(e){return toast(e.message)}
+async function loadRules(){loadScenes();  // 场景卡不依赖 STATE，先发请求，不等 loadState
+  try{await loadState()}catch(e){return toast(e.message)}
   $('#r-target').innerHTML=STATE.groups.concat(['DIRECT','REJECT']).map(g=>`<option>${esc(g)}</option>`).join('');
   $('#myrules').innerHTML=STATE.rules.map((r,i)=>`<tr><td class="w">${esc(r)}</td><td style="text-align:right"><button class="btn r sm" onclick="delRule(${jsq(r)})">删除</button></td></tr>`).join('')||'<tr><td class="mut">暂无自定义规则</td></tr>';
   $('#r-bulk').value=STATE.rules.join('\n');
-  loadRCheck();loadScenes();
+  loadRCheck();
   try{ACTIVE_RULES=(await core('/rules')).rules||[]}catch(e){ACTIVE_RULES=[]}renderActiveRules()}
 // 搜索只匹配类型 / 内容 / 策略三列的值：以前匹配整条规则的 JSON，搜「proxy」「payload」「type」「size」会命中全部规则
 const ruleHay=r=>[r.type,r.payload,r.proxy].map(v=>String(v??'')).join('\n').toLowerCase();
@@ -2512,9 +2513,14 @@ const SC_UI={
   media:['国际流媒体解锁','Netflix、YouTube、Disney+、Spotify 走指定流媒体策略组','geosite:youtube / netflix / disney / spotify / bahamut。出口选「默认」时 YouTube、Netflix 各走自己的组，其余走 🎬 其他流媒体。','target'],
   steam:['Steam 游戏下载直连','Steam 国区 CDN 直连，不消耗节点流量','geosite:steam@cn 与 steamcontent.com 直连。','direct'],
   china:['中国大陆直连','国内网站、主流应用与大陆 IP 自动走本地宽带直连','geoip:cn、geosite:cn / apple-cn / category-games@cn / category-ai-cn / onedrive 直连。🔍 Google、📲 Telegram 规则固定排在它前面（谷歌国内 IP 也在 geoip:cn 里）。','direct']};
-let SC={cfg:null,groups:[],svc:{},open:'',busy:false};
+let SC={cfg:null,groups:[],svc:{},open:'',busy:false,pending:null};
+// 先用本机缓存的上一次结果立刻画出来，再从轻量接口 /api/honk/scenes 拿最新的（不重新生成配置、不跑核心二进制）
+function scApply(j){SC.cfg=j.honk_cfg||{};SC.groups=j.groups||[];SC.svc={};(j.service_sets||[]).forEach(x=>SC.svc['svc:'+x[0]]=x)}
 async function loadScenes(){const el=$('#sc-list');if(!el)return;
-  try{const j=await api('/api/coreswitch');SC.cfg=j.honk_cfg||{};SC.groups=j.groups||[];SC.svc={};(j.service_sets||[]).forEach(x=>SC.svc['svc:'+x[0]]=x);renderScenes()}catch(e){el.innerHTML='<div class="mut small">'+esc(e.message)+'</div>'}}
+  if(!SC.cfg){try{const c=JSON.parse(localStorage.getItem('shunt_sc_cache')||'null');if(c&&c.honk_cfg){scApply(c);renderScenes()}}catch(e){}}
+  try{const j=await api('/api/honk/scenes');if(SC.busy)return;scApply(j);renderScenes();
+    try{localStorage.setItem('shunt_sc_cache',JSON.stringify(j))}catch(e){}}
+  catch(e){if(!SC.cfg)el.innerHTML='<div class="mut small">'+esc(e.message)+'</div>'}}
 function scTargetSel(k){const c=SC.cfg,cur=(c.scenario_targets||{})[k]||'';
   const opts=[['',k==='ai'?'默认（ai_service）':'默认（各自服务组）']].concat(SC.groups);
   if(cur&&!SC.groups.some(g=>g[0]===cur))opts.push([cur,cur+'（已不存在）']);
@@ -2557,14 +2563,29 @@ function renderScenes(){const c=SC.cfg,sc=c.scenarios||{},ex=c.scenario_extra||{
         <div class="row" style="margin-top:6px"><span class="sp"></span><button class="btn sm" onclick="scSaveExtra('${k}')">保存</button></div>`)+'</div>':''}
     </div>`}).join('')}
 function scToggleOpen(k){SC.open=SC.open===k?'':k;renderScenes()}
-async function scSave(body){if(SC.busy){toast('正在应用上一次修改，请稍候');return false}SC.busy=true;
-  try{toast('正在应用…');const j=await api('/api/honk/preset','POST',body);toast(j.message||'已生效');SC.busy=false;await loadScenes();return true}
-  catch(e){toast(e.message);SC.busy=false;await loadScenes();return false}}
+// 改动先在本地生效并立刻重画（不等核心重载），后台提交；失败再从服务器拉回真实状态
+function scLocal(body){const c=SC.cfg;
+  if(body.scenarios)c.scenarios=Object.assign({},c.scenarios,body.scenarios);
+  if(body.scenario_order)c.scenario_order=body.scenario_order.slice();
+  if(body.scenario_targets)c.scenario_targets=Object.assign({},body.scenario_targets);
+  if(body.service_sets){c.service_sets=Object.assign({},c.service_sets);for(const k in body.service_sets)c.service_sets[k]=Object.assign({},c.service_sets[k],body.service_sets[k])}
+  if(body.scenario_extra)c.scenario_extra=Object.assign({},c.scenario_extra,body.scenario_extra);
+  if('preset' in body)c.preset=!!body.preset}
+// 核心重载期间的连续改动合并排队，上一次提交完成后一次性提交，不再提示「请稍候」把改动丢掉
+function scMerge(a,b){const o=Object.assign({},a);for(const k in b){
+    if(k==='service_sets'){o[k]=Object.assign({},o[k]);for(const n in b[k])o[k][n]=Object.assign({},o[k][n],b[k][n])}
+    else if(k==='scenarios'||k==='scenario_extra')o[k]=Object.assign({},o[k],b[k]);else o[k]=b[k]}return o}
+async function scSave(body){try{scLocal(body)}catch(e){}renderScenes();
+  if(SC.busy){SC.pending=scMerge(SC.pending||{},body);return true}
+  SC.busy=true;let ok=true;
+  while(body){try{toast('正在应用…');const j=await api('/api/honk/preset','POST',body);toast(j.message||'已生效')}catch(e){toast(e.message);ok=false}
+    body=SC.pending;SC.pending=null}
+  SC.busy=false;await loadScenes();return ok}
 function scSetOn(k,v){const s=Object.assign({},SC.cfg.scenarios||{});s[k]=v;scSave({scenarios:s})}
 function scSetTarget(k,v){const t=Object.assign({},SC.cfg.scenario_targets||{});if(v)t[k]=v;else delete t[k];scSave({scenario_targets:t})}
 function scSaveExtra(k){const v=($('#sc-ex-'+k.replace(':','_'))||{}).value||'';scSave({scenario_extra:{[k]:v.split(/[\s,，]+/).filter(Boolean)}})}
 // 拖动排序：指针事件（手机触屏也能用，≡ 上 touch-action:none），只在 ≡ 上按住才开始；靠近屏幕上下边缘自动滚动，松手后有变化才保存
-function scDrag(ev){const h=ev.currentTarget,row=h.closest('.sc-row'),list=row.parentNode;if(SC.busy)return;
+function scDrag(ev){const h=ev.currentTarget,row=h.closest('.sc-row'),list=row.parentNode;
   ev.preventDefault();const py=e=>e.clientY+window.scrollY;
   let y0=py(ev),last=ev,timer=null;const before=[...list.children].map(r=>r.dataset.k).join();
   row.classList.add('drag');

@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.4.2"
+PANEL_VERSION = "9.4.3"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -379,7 +379,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.4.2"
+PANEL_VERSION = "9.4.3"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -15022,6 +15022,22 @@ class SysAPI:
                                "scenarios": HONK_SCENARIOS, "groups": honk_group_options(text),
                                "service_sets": [[n, lab, geos] for n, lab, geos in HONK_SERVICE_SETS],
                                "unsupported": "honk 专用版只有 honk-core 一个核心，不支持切换/缓存其他核心"})
+
+    @api_route("/api/honk/scenes", "GET")
+    def api_honk_scenes_get(self, m, p, b, q):
+        """规则页「场景与服务集优先级」专用的轻量接口：不跑 honk-core -v，出口组下拉直接读已生成的 config.dae，
+        读不到（还没生成过）才现场生成一份。/api/coreswitch 要整份生成配置再跑一次二进制，路由器上要几秒"""
+        d = load()
+        from .honk import HONK_CONF, HONK_SCENARIOS, HONK_SERVICE_SETS, build_honk, honk_cfg, honk_group_options
+        try:
+            with open(HONK_CONF, encoding="utf-8") as f:
+                groups = honk_group_options(f.read())
+        except OSError:
+            groups = []
+        if len(groups) <= 1:  # 只有 direct：文件不在或没有 group 段
+            groups = honk_group_options(build_honk(d)[0])
+        return self.send(200, {"honk_cfg": honk_cfg(d), "scenarios": HONK_SCENARIOS, "groups": groups,
+                               "service_sets": [[n, lab, geos] for n, lab, geos in HONK_SERVICE_SETS]})
 
     @api_route("/api/coreswitch", "POST")
     def api_coreswitch_post(self, m, p, b, q):
