@@ -1375,8 +1375,8 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
       <div class="mut small" style="margin-bottom:10px">按住 ≡ 拖动排序，越靠上越先匹配；点击场景查看包含的规则、追加域名。自定义规则与广告订阅始终排在场景之前</div>
       <div id="sc-preset"></div><div id="sc-list" class="sc-list"></div>
       <div class="sc-final"><b>默认兜底出口</b><div class="mut small">未命中以上任何规则的流量走「🐟 漏网之鱼」（始终位于最末，策略在策略组页设置）</div></div></div>
-    <div class="card"><div class="row"><h3 class="sp" style="margin:0">当前生效规则 <span class="mut small" id="r-count" style="font-weight:400"></span></h3><input id="r-filter" placeholder="搜索 类型 / 内容 / 策略" aria-label="搜索生效规则" oninput="renderActiveRules()"></div>
-      <div class="tw"><table style="margin-top:10px"><thead><tr><th class="num0">#</th><th>类型</th><th>内容</th><th>策略</th></tr></thead><tbody id="rule-list"></tbody></table></div></div>
+    <div class="card"><div class="row"><h3 class="sp" style="margin:0">当前生效规则 <span class="mut small" id="r-count" style="font-weight:400"></span></h3><button class="btn sm" id="r-hide" onclick="toggleActiveRules()" aria-expanded="true">隐藏</button><input id="r-filter" placeholder="搜索 类型 / 内容 / 策略" aria-label="搜索生效规则" oninput="renderActiveRules()"></div>
+      <div class="tw" id="r-body"><table style="margin-top:10px"><thead><tr><th class="num0">#</th><th>类型</th><th>内容</th><th>策略</th></tr></thead><tbody id="rule-list"></tbody></table></div></div>
   </section>
   <!-- 广告拦截 -->
   <section data-tab="广告拦截">
@@ -2454,7 +2454,12 @@ async function loadRules(){try{await loadState()}catch(e){return toast(e.message
   try{ACTIVE_RULES=(await core('/rules')).rules||[]}catch(e){ACTIVE_RULES=[]}renderActiveRules()}
 // 搜索只匹配类型 / 内容 / 策略三列的值：以前匹配整条规则的 JSON，搜「proxy」「payload」「type」「size」会命中全部规则
 const ruleHay=r=>[r.type,r.payload,r.proxy].map(v=>String(v??'')).join('\n').toLowerCase();
-function renderActiveRules(){const f=$('#r-filter').value.trim().toLowerCase(),hit=ACTIVE_RULES.map((r,i)=>[i,r]).filter(([i,r])=>!f||ruleHay(r).includes(f));
+// 「当前生效规则」可隐藏（记在本机浏览器）：规则多时列表很长，隐藏后搜索框一并收起，不再渲染表格
+function activeRulesHidden(){return localStorage.getItem('shunt_rules_hide')==='1'}
+function applyActiveRulesHide(){const h=activeRulesHidden(),b=$('#r-hide');$('#r-body').hidden=h;$('#r-filter').hidden=h;
+  if(b){b.textContent=h?'显示':'隐藏';b.setAttribute('aria-expanded',String(!h))}}
+function toggleActiveRules(){localStorage.setItem('shunt_rules_hide',activeRulesHidden()?'0':'1');applyActiveRulesHide();if(!activeRulesHidden())renderActiveRules()}
+function renderActiveRules(){applyActiveRulesHide();if(activeRulesHidden()){const n=$('#r-count');if(n)n.textContent=`共 ${ACTIVE_RULES.length} 条，已隐藏`;return}const f=$('#r-filter').value.trim().toLowerCase(),hit=ACTIVE_RULES.map((r,i)=>[i,r]).filter(([i,r])=>!f||ruleHay(r).includes(f));
   $('#rule-list').innerHTML=hit.slice(0,500)
     .map(([i,r])=>`<tr><td class="mut num0">${i+1}</td><td>${esc(r.type)}</td><td class="w">${esc(r.payload)}</td><td>${esc(r.proxy)}</td></tr>`).join('')||
     `<tr><td colspan="4"><div class="empty"><div class="et">${ACTIVE_RULES.length?'没有匹配的规则':'没有读到生效规则'}</div><div class="mut small">${ACTIVE_RULES.length?`共 ${ACTIVE_RULES.length} 条，没有包含「${esc(f)}」的`:'核心未运行或正在重启时读不到，启动后刷新本页'}</div></div></td></tr>`;
