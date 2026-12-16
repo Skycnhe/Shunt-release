@@ -1173,7 +1173,9 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
   section[data-tab="统计"] .card>.row:first-child>h3{flex:1 0 100%;margin-bottom:6px!important}}
 
 /* 概览自定义布局（04a-ovlayout.js）：开启后所有卡片平铺进 12 列网格，宽度 --ovs 列、高度 --ovhgt */
-.ovl-bar{display:flex;align-items:center;gap:8px;margin:0 0 10px;grid-column:1/-1}
+.ovl-bar{display:flex;align-items:center;gap:8px;margin:12px 0 0;grid-column:1/-1;order:99}
+.ovl-bar.on{position:sticky;bottom:12px;z-index:20;padding:8px 12px;border-radius:14px;background:var(--card);border:1px solid var(--card-b);box-shadow:var(--shadow)}
+#ov.ovc>.ovl-bar{order:99!important;margin:0}
 #ov.ovc{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:16px;align-items:stretch}
 #ov.ovc>.ovdash,#ov.ovc>.ovpair{display:none}
 #ov.ovc>.ovb{grid-column:span var(--ovs,12);margin:0!important;min-width:0;order:0!important;position:relative;box-sizing:border-box}
@@ -1186,7 +1188,8 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
 .ovrz{position:absolute;right:2px;bottom:2px;z-index:5;width:22px;height:22px;cursor:nwse-resize;touch-action:none;
   background:linear-gradient(135deg,transparent 50%,var(--pri) 50%);border-radius:0 0 8px 0;opacity:.85}
 @media (max-width:720px){#ov.ovc{grid-template-columns:minmax(0,1fr);gap:10px}#ov.ovc>.ovb{grid-column:1/-1}
-  #ov.ovc>.ovb.ovfix{height:auto;overflow:visible}.ovrz{display:none}}
+  #ov.ovc>.ovb.ovfix{height:auto;overflow:visible}.ovrz{display:none}
+  .ovl-bar.on{bottom:calc(72px + env(safe-area-inset-bottom));flex-wrap:wrap}.ovl-bar.on .mut{flex-basis:100%}.ovl-rzh{display:none}}
 </style>
 </head>
 <body><div id="bgimg"></div><div id="bgdim"></div>
@@ -2070,8 +2073,8 @@ function ovlRestore(){if(!OVL.on)return;
   OVL.home.forEach(({b})=>{b.classList.remove('ovb','ovfix');b.style.removeProperty('--ovs');b.style.removeProperty('--ovhgt');delete b.dataset.ovk});
   $('#ov').classList.remove('ovc');OVL.on=false}
 function ovlBar(){const ov=$('#ov');if(!ov)return;let bar=$('#ovl-bar');
-  if(!bar){bar=document.createElement('div');bar.id='ovl-bar';bar.className='ovl-bar';ov.prepend(bar)}
-  bar.innerHTML=OVL.edit?`<span class="mut small sp">拖卡片左上角标签换位置，拖右下角 ◢ 调整宽度和高度，双击 ◢ 恢复自动高度</span>
+  if(!bar){bar=document.createElement('div');bar.id='ovl-bar';bar.className='ovl-bar';ov.append(bar)}
+  bar.classList.toggle('on',OVL.edit);bar.innerHTML=OVL.edit?`<span class="mut small sp">拖卡片左上角标签换位置<span class="ovl-rzh">，拖右下角 ◢ 调整宽度和高度，双击 ◢ 恢复自动高度</span></span>
       <button class="btn g sm" onclick="ovlReset()">恢复默认</button><button class="btn sm" onclick="ovlEdit(false)">完成</button>`
     :`<span class="sp"></span><button class="btn g sm" onclick="ovlEdit(true)" title="拖动换位置、调整卡片大小">调整布局</button>`;
   ov.classList.toggle('ovedit',OVL.edit);
