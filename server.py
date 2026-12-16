@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.4.7"
+PANEL_VERSION = "9.4.8"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -379,7 +379,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.4.7"
+PANEL_VERSION = "9.4.8"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -4931,6 +4931,16 @@ def build_honk(d):
         out.append("            qtype(aaaa) -> reject")
     ab_sets = _honk_ab_sets(d) if ab.get("enabled") else None
     if ab_sets:
+        # allow.txt 合成混入整份 AB_VIDEO_ALLOW：视频 CDN 出口在下面 DNS/路由
+        # 单独按组生成，从 allow 里剔掉，免得 googlevideo 再被 cn 条件直连
+        _va = {x for x in (_honk_domain_arg(v) for v in AB_VIDEO_ALLOW) if x}
+        for _k in ("allow", "allow_imp"):
+            ab_sets[_k] = (ab_sets[_k][0] - _va, ab_sets[_k][1])
+        if nodes:
+            # YouTube/Netflix 视频 CDN 用国外 DNS：allow 里混有 googlevideo 等，
+            # 按 geosite:cn 走国内 DNS 会解析出国内 IP 再被 geoip:cn 直连被墙
+            out.append("            qname(suffix: googlevideo.com, suffix: ytimg.com, "
+                       "suffix: nflxvideo.net) -> remote")
         # 广告拦截 DNS 层：白名单先按国内/国外正常分流，黑名单/列表（不限范围）直接 reject；
         # 限定范围（cn/proxy）的列表只在路由层拦截（与旧版口径一致）
         for key in ("allow_imp", "allow"):
@@ -4991,14 +5001,25 @@ def build_honk(d):
             _domain_rules(domains, "direct", " && domain(geosite: cn)")
             _domain_rules(domains, "proxy" if nodes else "direct")
         video_allow = ({x for x in (_honk_domain_arg(v) for v in AB_VIDEO_ALLOW) if x}, set())
-        # 视频 CDN 跟对应服务组同出口：YouTube 固定节点时封面/视频流也走同一节点
+        # 视频 CDN 跟对应服务组同出口：YouTube 固定节点时封面/视频流也走同一节点。
+        # 国外 CDN 无条件走代理组，不能带 !geosite:cn：geosite:cn 含 google-cn 等
+        # 谷歌域名时条件不成立，googlevideo 会落到下面 allow 的 cn->direct 被墙
+        # （真机实测 YouTube 打不开/断流，手机同节点正常）。国内 CDN 无条件直连，
+        # 以前 rest 一律 !cn 走 streaming/proxy，抖音/B站 CDN 被送去代理同样是误分流
         yt_allow = ({x for x in video_allow[0] if x in ("googlevideo.com", "ytimg.com")}, set())
         nf_allow = ({x for x in video_allow[0] if x == "nflxvideo.net"}, set())
-        rest_allow = (video_allow[0] - yt_allow[0] - nf_allow[0], set())
-        _domain_rules(yt_allow, "youtube" if nodes else "direct", " && !domain(geosite: cn)")
-        _domain_rules(nf_allow, "netflix" if nodes else "direct", " && !domain(geosite: cn)")
-        _domain_rules(rest_allow, "streaming" if has_media else "proxy" if nodes else "direct",
-                      " && !domain(geosite: cn)")
+        foreign_allow = ({x for x in video_allow[0]
+                          if x in ("mushroomtrack.com", "ttvnw.net", "vimeocdn.com")}, set())
+        cn_allow = (video_allow[0] - yt_allow[0] - nf_allow[0] - foreign_allow[0], set())
+        _domain_rules(yt_allow, "youtube" if nodes else "direct")
+        _domain_rules(nf_allow, "netflix" if nodes else "direct")
+        _domain_rules(foreign_allow, "streaming" if has_media else "proxy" if nodes else "direct")
+        _domain_rules(cn_allow, "direct")
+        # allow.txt 合成时混入了整份 AB_VIDEO_ALLOW，下面 _allow_rules 会再生成
+        # cn->direct / proxy 两条，googlevideo 在里面就是误直连出处；视频白名单
+        # 已在上面按出口分好，从 allow/allow_imp 里剔掉避免重复规则
+        for _k in ("allow", "allow_imp"):
+            ab_sets[_k] = (ab_sets[_k][0] - video_allow[0], ab_sets[_k][1])
         # 优先级：白名单（压 $important）> $important 拦截 > 普通白名单 > 自定义黑名单 > 订阅列表 > category-ads-all
         _allow_rules(ab_sets["allow_imp"])
         _domain_rules(ab_sets["important"], "block")
@@ -5150,8 +5171,12 @@ def build_honk(d):
             _extra(key, t)
         elif key == "media":
             t = _target("media", "")
-            out.append(f"    domain(geosite: youtube) -> {t or ('youtube' if nodes else 'proxy')}")
-            out.append(f"    domain(geosite: netflix) -> {t or ('netflix' if nodes else 'proxy')}")
+            # geosite:youtube 不保证含 googlevideo/ytimg，显式带上视频 CDN，
+            # 广告拦截关掉时（上面视频白名单规则不生成）也不能落到国内直连
+            out.append(f"    domain(geosite: youtube, suffix: googlevideo.com, suffix: ytimg.com) "
+                       f"-> {t or ('youtube' if nodes else 'proxy')}")
+            out.append(f"    domain(geosite: netflix, suffix: nflxvideo.net) "
+                       f"-> {t or ('netflix' if nodes else 'proxy')}")
             out.append("    domain(geosite: disney, geosite: spotify, geosite: bahamut) -> "
                        f"{t or ('streaming' if has_media else 'proxy')}")
             _extra(key, t or ("streaming" if has_media else "proxy"))
