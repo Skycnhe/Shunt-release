@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.3.4"
+PANEL_VERSION = "9.3.5"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -379,7 +379,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.3.4"
+PANEL_VERSION = "9.3.5"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -3784,6 +3784,8 @@ HONK_SERVICE_GROUPS = [
     ("netflix", G_NF, "media", "geosite:netflix 与 nflxvideo 视频 CDN"),
     ("final", G_FINAL, "all", "没有命中其他规则的流量（fallback）"),
 ]
+# 出口 IP 必须稳定的服务组：不能用 honk 的轮询负载均衡
+IP_STICKY_GROUPS = ("google", "youtube", "ai_service")
 _HONK_GROUP_TAGS = {"proxy", "auto", "manual", "ai_service", "streaming", "direct", "block", "GLOBAL",
                     "youtube", "google", "telegram", "netflix", "final"}
 # honk-core v0.1.0-beta.7 实测支持的组 policy（真二进制逐个 mock 验证）；没有轮询/哈希之分
@@ -4803,6 +4805,13 @@ def build_honk(d):
         for tag, name, kind, desc in HONK_SERVICE_GROUPS:
             tags = list(media_tags if kind == "media" else ai_tags if kind == "ai" else all_tags)
             pol = gp.get(tag) or (gp.get("streaming") if tag in ("youtube", "netflix") else None) or "urltest"
+            if pol == "loadbalance" and tag in IP_STICKY_GROUPS:
+                # honk 的 loadbalance 只有轮询（round_robin），没有 mihomo 的一致性哈希 / 粘性会话：
+                # 同一次下载的各条连接从不同节点出去，出口 IP 不停变，谷歌商店下载到 99% 卡住
+                # （下载与校验地址绑定出口 IP），YouTube 视频流 / AI 服务风控同理。这几组按最低延迟生成（v9.3.4）
+                warn.append(f"{name} 选了负载均衡：honk 只有轮询、没有粘性会话，换出口 IP 会让谷歌商店下载卡住、"
+                            "YouTube / AI 出错，已按最低延迟（urltest）生成")
+                pol = "urltest"
             node_tag = name_to_tag.get(gn.get(tag, ""), "")
             if pol == "selector" and node_tag and node_tag not in tags:
                 tags.append(node_tag)
