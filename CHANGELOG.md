@@ -1,5 +1,15 @@
 # 更新记录与详细说明
 
+## v9.4.10 实验（shunt-honk 分支）：分流/DNS 复查修复，规则顺序不再互相影子
+data.json 格式不变。
+- 用户自定义规则与局域网直连提到广告规则之前：白名单里的 nas.local 不再被送代理、黑名单里的 router.lan 不再被拦，自定义 DIRECT 能救回被广告列表拦的域名（DNS 层同样优先）
+- AI / 流媒体 / 服务集强制排在国内直连之前，拖动顺序也不能把它们拖到 china 后面被 geosite:cn 直连影子掉（googlevideo 坑不再以拖动形式复活）
+- 「阻止客户端绕过 DNS」在 honk 版真正生效：开启后拒绝局域网设备的 DoT/DoQ（853）与常见公共 DoH 域名/IP，浏览器/手机安全 DNS 不能绕开广告拦截与 DNS 分流
+- DNS 白名单与 $important 顺序与路由层一致（allow_imp > important > allow）；AI 的 openai/anthropic/google-gemini 集补进国外 DNS；googlevideo/ytimg/nflxvideo 国外 DNS 不再依赖广告拦截开关；B站 PCDN szbdyd.com 补国内 DNS
+- 白名单里的 youtube.com/netflix.com 跟对应服务组同出口，不再走 proxy 与视频流出口不一致
+- DNS 响应层国内名单直接接受，不再国外重查；bootstrap 双解析器（国外优先、国内备用）；面板填了 hosts 时明确提示 honk 不支持已忽略（honk 每组仍只用一个上游，设置页已有说明）
+- IPv6 关闭时局域网 AAAA 照常走本地解析，非局域网字面 IPv6 地址直接拦，不再落漏网之鱼失败
+
 ## v9.4.9 实验（shunt-honk 分支）：分流规则审计修复，国内外域名不再搞错
 data.json 格式不变。
 - OneDrive 移出国内直连，并入 Microsoft 服务集走代理（以前直连易限速/打不开）
