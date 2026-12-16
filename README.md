@@ -90,7 +90,7 @@ wget -qO- https://ghfast.top/https://raw.githubusercontent.com/Skycnhe/Shunt-rel
 curl -fsSL https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt-honk/install.sh | PANEL_BRANCH=shunt-honk SHUNT_HONK=1 sh
 ```
 
-GitHub 下载方式三档：`GH_MODE=auto`（默认，加速镜像 ghfast.top → gh-proxy.com 失败自动切直连，校验不一致换源）/ `GH_MODE=proxy`（只走 GH 加速）/ `GH_MODE=direct`（只直连）。例：`curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/Skycnhe/Shunt-release/shunt-honk/install.sh | GH_MODE=proxy PANEL_BRANCH=shunt-honk SHUNT_HONK=1 sh`。可用 `GH_PROXY=https://你的加速地址/` 自定义加速前缀。装好后也可在面板「设置 → 备份与更新 → 面板更新 → 下载方式」里选自动 / GH 加速 / 直连，面板更新、honk-core、GEO 数据都按所选方式下载；GitHub API 与 Token 无论哪档都只直连，不发给镜像。`--cn` 额外把 apk 换国内镜像。
+GitHub 下载默认自动走加速镜像（ghfast.top → gh-proxy.com → 直连，失败/校验不一致自动换源）；可用 `GH_PROXY=https://你的加速地址/` 自定义加速前缀。`--cn` 额外把 apk 换国内镜像。
 
 可选参数：`--update-core` 重新下载最新 honk-core 与 geo；`--https` 面板启用自签名 HTTPS；`--selftest` 安装后自检。`--honk` / `SHUNT_HONK=1` 为兼容旧命令可省略（本版默认即 honk）。
 
@@ -100,7 +100,7 @@ GitHub 下载方式三档：`GH_MODE=auto`（默认，加速镜像 ghfast.top �
 
 面板「设置 → 核心 → honk 核心」：
 
-- **检查更新 / 下载更新 honk-core**：从 GitHub（daeuniverse/honk）下载官方 musl 静态版，SHA256 校验通过才替换并重启，失败自动恢复旧版本；下载方式与自定义加速前缀在「备份与更新 → 面板更新」里选
+- **检查更新 / 下载更新 honk-core**：从 GitHub（daeuniverse/honk）下载官方 musl 静态版，SHA256 校验通过才替换并重启，失败自动恢复旧版本；可用「备份与更新」里的 GitHub 加速地址
 - **回滚 honk-core**：恢复到更新前的备份版本
 - **系统体检**：逐项检查内核 / BTF / bpffs / NFQUEUE / 转发 / geo / 配置
 - **配置快照**：保存 / 恢复 `config.dae` 快照；每次应用新配置后 60 秒内核心不通，会自动恢复上一份可用配置

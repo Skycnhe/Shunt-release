@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.4.12"
+PANEL_VERSION = "9.4.13"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -379,7 +379,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.4.12"
+PANEL_VERSION = "9.4.13"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -3728,7 +3728,7 @@ def core_json(path, timeout=10):
         return None
 '''
 _SRC['shunt.honk'] = '''"""honk-core 后端：把面板数据（手动节点 / 订阅缓存 / 自定义组 / 自定义规则 / 广告拦截）
-生成 honk 的 config.dae，并负责内核下载、GEO 数据、系统体检、配置快照与断网自动回滚。
+生成 honk 的 config.dae，并负责内核下载、GEO 数据、环境检查（并入网络诊断）、重载前配置快照与断网自动回滚。
 
 只做能直接映射到 honk 的功能：没有链式代理、聚合、7890 入站、FakeIP。
 实测（honk-core v0.1.0-beta.7 --mock-ebpf）：
@@ -3765,7 +3765,6 @@ HONK_GEO_DIR = os.environ.get("HONK_GEO_DIR", os.path.join(HONK_DIR, "geo"))
 HONK_REPO = "daeuniverse/honk"
 HONK_SCENARIOS = [
     {"key": "private", "label": "私有地址直连", "desc": "局域网 / 私有网段与 geosite:private 直连（DNS 53 除外）"},
-    {"key": "ads", "label": "广告拦截", "desc": "geosite:category-ads-all 拦截（DNS 与流量）"},
     {"key": "quic", "label": "阻断 QUIC（默认开）", "desc": "非国内 UDP 443 拦截，迫使浏览器/YouTube 回落 TCP 走代理，通常更快更稳"},
     {"key": "ai", "label": "AI 服务分流", "desc": "OpenAI / Claude / Gemini 等走 ai_service 组（美 / 日 / 新节点）"},
     {"key": "media", "label": "流媒体分流", "desc": "YouTube / Netflix 各走独立服务组，Disney / Spotify / Bahamut 走其他流媒体组"},
@@ -4808,8 +4807,7 @@ def build_honk(d):
             return "other" if "other" in emit_regions else "proxy"
         return None
 
-    ab = d.get("adblock") if isinstance(d.get("adblock"), dict) else {}
-    ads_on = bool(ab.get("enabled")) or (preset and sc["ads"])
+    ads_on = False  # 广告拦截已移除（v9.4.13）：分流只用 GeoIP / GeoSite 数据，不再生成任何拦截规则
     mode = {"rule": "Rule", "global": "Global", "direct": "Direct"}.get(str(d.get("mode") or "rule").lower(), "Rule")
     secret = str(d.get("secret") or "")
     if secret and ("'" in secret or "\\n" in secret):
@@ -5015,7 +5013,7 @@ def build_honk(d):
     # 会落 fallback 国外 DNS，解析出国外 IP 再直连变慢/打不开
     out.append("            qname(geosite: apple-cn, geosite: category-games@cn, "
                "geosite: category-ai-cn, geosite: steam@cn) -> default")
-    ab_sets = _honk_ab_sets(d) if ab.get("enabled") else None
+    ab_sets = None  # 广告拦截已移除（v9.4.13）：订阅列表 / 黑白名单不再内联进配置
     if ab_sets:
         # allow.txt 合成混入整份 AB_VIDEO_ALLOW：视频 CDN 出口在下面 DNS/路由
         # 单独按组生成，从 allow 里剔掉，免得 googlevideo 再被 cn 条件直连
@@ -10438,7 +10436,7 @@ def _exit_ip():
 
 
 def route_verify(target):
-    """真实路由验证：命中规则 / 策略链（复用 rule_test）+ 真实请求 + DNS 解析 + 出口 IP。honk 下 proxy/direct 两次请求都走 eBPF 分流，结果一致。
+    """真实路由验证：命中规则 / 策略链（复用 rule_test）+ 真实请求 + DNS 解析 + 出口 IP。
     核心没跑、目标不通时返回可读的错误，不抛 500"""
     host = clean_target(target)
     if not host:
@@ -10448,8 +10446,7 @@ def route_verify(target):
     chain = res.get("chain") or []
     res["exit_node"] = chain[-1] if chain else ""
     res["exit_ip"] = _exit_ip()
-    res["proxy"] = _fetch(f"https://{host}/", True)
-    res["direct"] = _fetch(f"https://{host}/", False)
+    res["proxy"] = _fetch(f"https://{host}/", True)  # honk 下直连 / 代理两次请求都走 eBPF 分流、结果一致，只发一次（v9.4.13）
     return res
 
 '''
@@ -12105,21 +12102,9 @@ def sched_loop():
                 _bg_tick()
             except Exception as e:
                 print("background image error", e, flush=True)
-            ab = d["adblock"]
-            if ab.get("enabled") and ab.get("lists") and int(ab.get("interval") or 0):
-                if time.time() - max(AB_STATE["last"], ab_last_update()) >= int(ab["interval"]):
-                    due.append("adblock")
-                elif AB_STATE.get("retry") and time.time() >= AB_STATE["retry"]:
-                    due.append("adblock")  # 上次有列表下载失败：10 分钟后补一次，最多 AB_RETRY_MAX 次
             for k in due:
                 if k == "latency":
                     SCHED["done"][k] = time.time()
-                if k == "adblock":
-                    AB_STATE["last"] = int(time.time())  # 失败也等下一个周期，避免频繁重试
-                    AB_STATE["retry"] = 0
-                    if not core_alive():  # 刚开机 / 核心重启中：先等核心起来，否则国外列表只能直连（常被污染）
-                        AB_STATE["retry"] = time.time() + 60
-                        continue
                 srcs = dict(pend) if k == "sub_update" else {}
                 if k == "sub_update":
                     _SUB_REQ.failed = None
@@ -12619,8 +12604,7 @@ def leak_check(live=True):
     cn_up = _honk_dns_upstream(d, "direct", "https://223.5.5.5/dns-query")
     os_up = _honk_dns_upstream(d, "proxy", "https://8.8.8.8/dns-query")
     item("DNS 分流方式", True,
-         "honk eBPF 拦截 53 端口查询：geosite:private → 本机，geosite:cn → 直连 DNS，其余 → 代理 DNS；"
-         "广告拦截开启时 category-ads-all 与黑名单域名直接拒绝")
+         "honk eBPF 拦截 53 端口查询：geosite:private → 本机，geosite:cn → 直连 DNS，其余 → 代理 DNS")
     bad_ns = [os_up] if is_cn_dns(os_up) else []
     if not dc["proxy"]:
         item("默认上游（未知 / 国外域名）", "warn",
@@ -15043,17 +15027,11 @@ class RulesAPI:
 
     @api_route("/api/adblock", "PUT")
     def api_adblock_put(self, m, p, b, q):
-        return self.save_adblock(b)
+        return self.send(410, {"message": "广告拦截已移除（v9.4.13）"})
 
     @api_route("/api/adblock/update", "POST")
     def api_adblock_update_post(self, m, p, b, q):
-        if AB_STATE["updating"]:
-            return self.send(409, {"message": "正在更新中，请稍候"})
-        ids = b.get("ids")
-        if ids is not None and not (isinstance(ids, list) and all(isinstance(x, str) for x in ids)):
-            return self.send(400, {"message": "ids 必须是字符串数组"})
-        threading.Thread(target=adblock_update, args=(ids,), daemon=True).start()
-        return self.send(200, {"message": "已开始下载，完成后自动生效"})
+        return self.send(410, {"message": "广告拦截已移除（v9.4.13）"})
 
     @api_route("/api/adblock/check", "POST")
     def api_adblock_check_post(self, m, p, b, q):
@@ -15191,7 +15169,7 @@ class SysAPI:
         except Exception as e:
             log_err("/api/state：DNS 设置", e)
             out["dns"] = copy.deepcopy(DNS_DEFAULT)
-        out["adblock_on"] = bool((d.get("adblock") or {}).get("enabled")) if isinstance(d.get("adblock"), dict) else False
+        out["adblock_on"] = False  # 广告拦截已移除（v9.4.13）
         try:
             from .honk import honk_cfg, honk_node_meta
             _hc = honk_cfg(d)
@@ -15365,11 +15343,6 @@ class SysAPI:
         return self.send(400, {"message": "honk 专用版只有 honk-core 一个核心，不支持切换核心、预下载或清理其他核心；"
                                           "更新 honk-core 请用「内核更新」"})
 
-    @api_route("/api/honk/health", "GET")
-    def api_honk_health_get(self, m, p, b, q):
-        from .honk import honk_health
-        return self.send(200, {"items": honk_health()})
-
     @api_route("/api/honk/preset", "POST")
     def api_honk_preset_post(self, m, p, b, q):
         from .honk import HONK_SCENARIOS, SC_EXTRA_KEYS, SC_TARGET_KEYS, SVC_KEYS, _sc_extra, _sc_order, _svc_sets, honk_cfg
@@ -15423,23 +15396,6 @@ class SysAPI:
         prev = load()
         update(lambda d: d.__setitem__("honk", cur))
         return self.reply(*reload_core(prev=prev))
-
-    @api_route("/api/honk/snapshots", "GET")
-    def api_honk_snapshots_get(self, m, p, b, q):
-        from .honk import honk_snapshots
-        return self.send(200, {"snapshots": honk_snapshots()})
-
-    @api_route("/api/honk/snapshots", "POST")
-    def api_honk_snapshots_post(self, m, p, b, q):
-        from .honk import honk_snapshot, honk_snapshot_restore
-        if b.get("action") == "restore":
-            ok, msg = honk_snapshot_restore(str(b.get("id") or ""))
-            if ok:
-                from .sysopt import svc_restart
-                svc_restart(timeout=90)
-            return self.reply(ok, msg)
-        sid = honk_snapshot(str(b.get("label") or "手动快照"))
-        return self.reply(True, f"已保存 honk 配置快照 {sid}")
 
     @api_route("/api/coreupdate/status", "GET")
     def api_coreupdate_status_get(self, m, p, b, q):
@@ -16356,10 +16312,14 @@ def default_tz():
 
 
 def _startup_ab_refresh(d):
+    """广告拦截已移除（v9.4.13）：启动时删掉以前下载的列表文件，释放磁盘"""
     try:
-        adblock.ab_builtin_refresh(d)
+        import shutil
+        from .base import AB_DIR
+        if os.path.isdir(AB_DIR):
+            shutil.rmtree(AB_DIR, ignore_errors=True)
     except Exception as e:
-        log_err("广告拦截白名单合成", e)
+        log_err("清理广告拦截列表", e)
 
 
 def main():

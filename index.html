@@ -1239,9 +1239,7 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
     </div>
     <div class="o3 grid g4" style="margin-bottom:16px">
       <div class="card stat" style="margin:0"><div class="k">代理模式</div><div class="seg" id="mode" style="margin-top:8px"><button data-m="rule">规则</button><button data-m="global">全局</button><button data-m="direct">直连</button></div></div>
-      <div class="card stat" style="margin:0"><div class="k">代理方式</div><div class="v" id="s-pm">-</div><div class="s" id="s-pm2"></div></div>
       <div class="card stat srg" style="margin:0"><div class="k">活动连接</div><div class="v" id="s-conn">-</div><div class="s" id="s-devs"></div><div class="ring sm pri" id="rg-conn" aria-hidden="true"></div></div>
-      <div class="card stat srg" style="margin:0"><div class="k">今日拦截广告</div><div class="v" id="s-ad">-</div><div class="s" id="s-ad2"></div><div class="ring sm warn" id="rg-ad" title="今天被拦截的请求占全部连接请求的比例" aria-hidden="true"></div></div>
     </div>
         <div class="o4 hstats sysbar" aria-label="系统信息">
       <div class="chip up dup" title="当前上传速率"><span class="k"><i>↑</i> 上传</span><b id="h-up">-</b></div>
@@ -1249,7 +1247,6 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
       <div class="chip up" title="核心启动以来累计上传"><span class="k">累计上传</span><b id="h-ut">-</b></div>
       <div class="chip down" title="核心启动以来累计下载"><span class="k">累计下载</span><b id="h-dt">-</b></div>
       <div class="chip" title="honk-core 内存占用"><span class="k">内存</span><b id="h-mem">-</b></div>
-      <div class="chip ad" id="h-ad" onclick="go('广告拦截')" title="今天拦截的广告请求（本地时间 0 点清零，与概览「今日拦截广告」一致），点击查看"><span class="k"><i>⊘</i> 广告拦截</span><b>-</b></div>
       <div class="vchips"><div class="chip vchip" id="hv-panel" onclick="goUpd('upd-chk')" title="面板版本，点击去设置检查更新"><span class="k">面板</span><b>-</b></div>
       <div class="chip vchip" id="hv-core" onclick="goUpd('sw-chk')" title="honk-core 版本，点击去设置检查更新"><span class="k">内核</span><b>-</b></div></div>
     </div>
@@ -1262,9 +1259,7 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
         <div id="qs" class="qs"><div class="node skel"></div><div class="node skel"></div><div class="node skel"></div><div class="node skel"></div><div class="node skel"></div><div class="node skel"></div></div></div>
     </div>
     <div class="ovpair">
-      <div class="o8 card" id="ovab"><div class="row"><div class="sp"><h3 style="margin:0">域名过滤</h3><div class="mut small" style="margin-top:2px">最近 24 个小时段 · 核心日志统计的连接请求与广告拦截</div></div><a class="btn g sm" onclick="go('广告拦截')">管理</a><label class="sw sm"><input type="checkbox" id="ovab-on"><span></span></label></div>
-        <div id="ovab-body"></div></div>
-      <div class="o9 card" id="ovtp"><div class="row"><div class="sp"><h3 style="margin:0">🕸️ 当前负载均衡</h3><div class="mut small" style="margin-top:2px" id="ovtp-sub"></div></div><a class="btn g sm" onclick="go('拓扑')">拓扑</a></div>
+      <div class="o9 card" id="ovtp" style="grid-column:1/-1"><div class="row"><div class="sp"><h3 style="margin:0">🕸️ 当前负载均衡</h3><div class="mut small" style="margin-top:2px" id="ovtp-sub"></div></div><a class="btn g sm" onclick="go('拓扑')">拓扑</a></div>
         <div id="ovtp-body"></div></div>
     </div>
     <div class="ovpair">
@@ -1377,9 +1372,8 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
   <!-- 规则 -->
   <section data-tab="规则">
     <div class="card"><h3>规则测试</h3>
-      <div class="row"><input id="rt-target" placeholder="输入域名或 IP，如 chatgpt.com / 8.8.8.8" class="sp" onkeydown="if(event.key==='Enter')ruleTest()"><button class="btn" id="rt-btn" onclick="ruleTest()">测试</button><button class="btn g" id="rtv-btn" onclick="routeVerify()">真实路由验证</button></div>
-      <div class="mut small" style="margin-top:6px">「直连」是面板本机直接请求；面板自身流量也经 honk eBPF 分流，对照耗时仅供参考</div>
-      <div id="rt-result" style="margin-top:10px"></div><div id="rtv-result" style="margin-top:10px"></div></div>
+      <div class="row"><input id="rt-target" placeholder="输入域名或 IP，如 chatgpt.com / 8.8.8.8" class="sp" onkeydown="if(event.key==='Enter')routeVerify()"><button class="btn" id="rtv-btn" onclick="routeVerify()">测试</button></div>
+      <div id="rtv-result" style="margin-top:10px"></div></div>
     <div class="card"><h3>自定义规则（优先于内置规则）</h3>
       <div class="mut small" style="margin-bottom:10px">honk 支持 DOMAIN / DOMAIN-SUFFIX / DOMAIN-KEYWORD / GEOSITE / GEOIP / IP-CIDR / SRC-IP-CIDR / DST-PORT / PROCESS-NAME；不支持规则集（RULE-SET），旧数据里的 RULE-SET 规则会被跳过并在下方提示</div>
       <div class="row" style="margin-bottom:10px">
@@ -1391,54 +1385,11 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
       <textarea id="r-bulk" rows="6"></textarea>
       <div class="row" style="margin-top:8px"><span class="sp"></span><button class="btn" onclick="saveBulk()">保存批量规则</button></div></div>
     <div class="card" id="sc-card"><h3>场景与服务集优先级</h3>
-      <div class="mut small" style="margin-bottom:10px">按住 ≡ 拖动排序，越靠上越先匹配；点击场景查看包含的规则、追加域名。自定义规则与广告订阅始终排在场景之前</div>
+      <div class="mut small" style="margin-bottom:10px">按住 ≡ 拖动排序，越靠上越先匹配；点击场景查看包含的规则、追加域名。自定义规则始终排在场景之前</div>
       <div id="sc-preset"></div><div id="sc-list" class="sc-list"></div>
       <div class="sc-final"><b>默认兜底出口</b><div class="mut small">未命中以上任何规则的流量走「🐟 漏网之鱼」（始终位于最末，策略在策略组页设置）</div></div></div>
     <div class="card"><div class="row"><h3 class="sp" style="margin:0">当前生效规则 <span class="mut small" id="r-count" style="font-weight:400"></span></h3><button class="btn sm" id="r-hide" onclick="toggleActiveRules()" aria-expanded="true">隐藏</button><input id="r-filter" placeholder="搜索 类型 / 内容 / 策略" aria-label="搜索生效规则" oninput="renderActiveRules()"></div>
       <div class="tw" id="r-body"><table style="margin-top:10px"><thead><tr><th class="num0">#</th><th>类型</th><th>内容</th><th>策略</th></tr></thead><tbody id="rule-list"></tbody></table></div></div>
-  </section>
-  <!-- 广告拦截 -->
-  <section data-tab="广告拦截">
-    <div class="card"><div class="opt" style="padding-top:0"><div class="sp"><div class="t" style="font-size:16px">广告拦截</div>
-        <div class="dsc">订阅 AdGuard / ABP / hosts / 域名列表，域名内联进 honk 的 config.dae（DNS 层拒绝 + 路由层拦截），排在所有规则之前；白名单与列表中的 @@ 例外优先放行，被放行的域名照常分流。列表还没下载到本地时不生效，点「立即更新全部」后自动重载。</div></div>
-        <button class="btn g abhd" onclick="abUpdate()">立即更新全部</button>
-        <label class="sw"><input type="checkbox" id="ab-on"><span></span></label></div>
-      <div class="grid mt" style="grid-template-columns:repeat(auto-fill,minmax(160px,1fr))">
-        <div class="stat" style="padding:4px 0"><div class="k">已加载规则</div><div class="v" id="ab-total">-</div></div>
-        <div class="stat" style="padding:4px 0"><div class="k">今日拦截</div><div class="v" id="ab-today">-</div></div>
-        <div class="stat" style="padding:4px 0"><div class="k">订阅列表</div><div class="v" id="ab-nlist">-</div></div>
-        <div class="stat" style="padding:4px 0"><div class="k">上次更新</div><div class="v" id="ab-last" style="font-size:16px;margin-top:6px">-</div></div>
-      </div>
-      <div class="row mt"><span id="ab-msg" class="sp mut small"></span><button class="btn abft" id="ab-upd" onclick="abUpdate()">立即更新全部</button></div></div>
-    <div class="cols">
-      <div>
-        <div class="card"><h3>过滤列表</h3>
-          <div class="tw"><table><thead><tr><th>启用</th><th>名称</th><th>范围</th><th>规则数</th><th>今日拦截</th><th>更新</th><th></th></tr></thead><tbody id="ab-lists"></tbody></table></div>
-          <div class="lbl">内置规则（点击添加，已添加的显示为灰色）</div>
-          <div id="ab-presets" class="abps mb"></div>
-          <div class="lbl">添加列表（AdGuard / ABP、hosts、纯域名、Clash 规则格式）</div>
-          <div class="row"><input id="ab-name" placeholder="名称" style="width:130px"><input id="ab-url" placeholder="https://.../filter.txt" class="sp"><button class="btn" onclick="abAdd()">添加</button></div>
-          <div class="opt mt"><div class="sp"><div class="t">自动更新</div><div class="dsc">按间隔重新下载全部列表，更新后重新生成 config.dae 并重载核心</div></div>
-            <select id="ab-int" onchange="abSave({interval:+this.value},'已保存')"><option value="0">不自动更新</option><option value="21600">每 6 小时</option><option value="43200">每 12 小时</option><option value="86400">每天</option><option value="259200">每 3 天</option><option value="604800">每周</option></select></div>
-          <div class="mut small mt">DNS 层与路由层拦截同时生效（不可单独关闭）：不限范围的列表在 DNS 层直接拒绝、路由层拦截连接；限定「国内直连 / 国外代理」范围的只在路由层拦截。</div></div>
-      </div>
-      <div>
-        <div class="card"><h3>检测域名</h3>
-          <div class="row"><input id="ab-check" placeholder="如 ad.doubleclick.net" class="sp" onkeydown="if(event.key==='Enter')abCheck()"><button class="btn" id="ab-check-btn" onclick="abCheck()">检测</button></div>
-          <div id="ab-check-r" class="mt"></div></div>
-        <div class="card"><div class="row"><h3 class="sp" style="margin:0">今日拦截排行</h3><button class="btn g sm" onclick="loadAB()">刷新</button></div>
-          <div class="tw mt"><table><thead><tr><th>域名</th><th style="width:40%"></th><th>次数</th></tr></thead><tbody id="ab-top"></tbody></table></div>
-          <div class="mut small mt">从 honk-core 日志统计被广告规则拦截的连接；保留 14 天</div></div>
-        <div class="card"><h3>自定义规则</h3>
-          <div class="mut small">每行一个：<code>example.com</code>（含子域）、<code>||example.com^</code>、<code>0.0.0.0 example.com</code>；白名单也接受 <code>@@||example.com^</code>。白名单对所有范围优先；「只拦国内直连 / 国外代理」按 geosite:cn 区分，只在规则层拦截，不做 DNS 层拦截</div>
-          <div class="cols" style="margin-top:8px;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">
-            <div><div class="lbl" style="margin-top:0">黑名单（全部流量）</div><textarea id="ab-black" rows="7" placeholder="ads.example.com"></textarea></div>
-            <div><div class="lbl" style="margin-top:0" title="只拦 geosite:cn 的国内域名，走代理的海外流量不受影响">黑名单（只拦国内直连）</div><textarea id="ab-black-cn" rows="7" placeholder="ad.cn-example.com"></textarea></div>
-            <div><div class="lbl" style="margin-top:0" title="只拦 geosite:cn 以外的海外域名，国内直连不受影响">黑名单（只拦国外代理）</div><textarea id="ab-black-proxy" rows="7" placeholder="ads.example.com"></textarea></div>
-            <div><div class="lbl" style="margin-top:0">白名单（总是放行，优先）</div><textarea id="ab-white" rows="7" placeholder="safe.example.com"></textarea></div></div>
-          <div class="row mt"><span class="sp"></span><button class="btn" onclick="abSaveBW()">保存并应用</button></div></div>
-      </div>
-    </div>
   </section>
   <!-- DNS -->
   <section data-tab="DNS">
@@ -1502,9 +1453,7 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
   <section data-tab="设置">
     <div class="snav" id="snav"><button data-g="net">网络</button><button data-g="core">核心</button><button data-g="sec">通知与安全</button><button data-g="bak">备份与更新</button><button data-g="look">外观</button></div>
     <div class="sgrid">
-    <div data-sg="net" class="card"><h3>代理方式</h3>
-      <div class="mut small">honk 用 eBPF 在内核里做透明代理，没有 TProxy / TUN 切换，也没有 7890 mixed 代理口和 FakeIP。把客户端（或主路由 DHCP 下发）的网关和 DNS 指向本机即可全局透明代理；要停用代理请在页面顶部停止核心（停止后经旁路由的设备将无法上网）。IPv6 流量由 honk 一并接管，无单独开关。</div>
-      <div class="opt mt"><div class="sp"><div class="t">故障自动直连（看门狗）</div><div class="dsc">核心挂掉时自动重启，仍失败则停止核心保证局域网能上网</div></div><label class="sw"><input type="checkbox" id="wd"><span></span></label></div></div>
+    <div data-sg="net" class="card"><div class="opt" style="padding-top:0"><div class="sp"><div class="t">故障自动直连（看门狗）</div><div class="dsc">核心挂掉时自动重启，仍失败则停止核心保证局域网能上网</div></div><label class="sw"><input type="checkbox" id="wd"><span></span></label></div></div>
     <div data-sg="net" class="card"><div class="row"><h3 class="sp" style="margin:0">流媒体 / AI 解锁检测</h3><button class="btn g sm" id="unlock-btn" onclick="testUnlock()">检测</button></div>
           <div class="mut small" style="margin-top:4px">本机流量经 honk eBPF 按当前规则分流检测，结果反映各服务实际走的节点</div>
           <div class="grid" id="unlock" style="margin-top:12px;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px"><span class="mut" style="grid-column:1/-1">点击“检测”开始（约 10 秒）</span></div></div>
@@ -1528,12 +1477,12 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
           <div class="mut small" style="margin-top:4px">检查 honk-core、eBPF 环境、IP 转发、DNS 解析与出站连通性，并给出修复建议</div>
           <div id="diag" style="margin-top:8px"></div></div>
     <div data-sg="core" class="card"><div class="row"><h3 class="sp" style="margin:0">honk 核心</h3><span class="tag" id="sw-cur"></span></div>
-      <div class="mut small" style="margin:4px 0 8px">唯一核心 honk-core（eBPF 透明代理），配置文件 <code>/etc/honk/config.dae</code> 由面板按订阅、节点、规则、DNS、广告拦截设置自动生成；新配置先校验，通过后才重启，应用后 60 秒内核心不通会自动恢复上一份可用配置。</div>
+      <div class="mut small" style="margin:4px 0 8px">唯一核心 honk-core（eBPF 透明代理），配置文件 <code>/etc/honk/config.dae</code> 由面板按订阅、节点、规则、DNS 设置自动生成；新配置先校验，通过后才重启，应用后 60 秒内核心不通会自动恢复上一份可用配置。</div>
       <div id="sw-ver" class="mut small"></div>
       <div id="sw-note" class="small mt"></div>
       <div id="sw-prog" class="hide mt"><div style="height:6px;border-radius:3px;background:rgba(127,127,127,.2);overflow:hidden"><div id="sw-bar" style="height:6px;width:0;background:var(--pri);transition:width .3s"></div></div>
         <div id="sw-log" class="mut small mt" style="white-space:pre-line;max-height:120px;overflow:auto"></div></div>
-      <div class="row mt" style="flex-wrap:wrap;gap:8px"><button class="btn g sm" onclick="honkHealth()">系统体检</button><button class="btn g sm" id="sw-chk" onclick="honkCheck(this)">检查更新</button><button class="btn sm" onclick="honkUpdate()">下载 / 更新 honk-core</button><button class="btn g sm" onclick="honkRollback()">回滚 honk-core</button><button class="btn g sm" onclick="honkSnap()">保存配置快照</button><button class="btn g sm" onclick="honkSnaps()">快照列表 / 恢复</button></div>
+      <div class="row mt" style="flex-wrap:wrap;gap:8px"><button class="btn g sm" id="sw-chk" onclick="honkCheck(this)">检查更新</button><button class="btn sm" onclick="honkUpdate()">下载 / 更新 honk-core</button><button class="btn g sm" onclick="honkRollback()">回滚 honk-core</button></div>
       <div class="mut small mt">更新从 GitHub（daeuniverse/honk）下载官方 musl 静态版并校验，使用「备份与更新 → 面板更新」里填写的 GitHub 加速地址；新程序校验通过后才替换并重启，失败自动恢复旧版本。</div></div>
     <div data-sg="core" class="card"><h3>核心服务</h3><div class="row">
       <button class="btn" onclick="svc('reload')">重载配置</button><button class="btn g" onclick="svc('geo')">更新 GEO 数据库</button>
@@ -1608,7 +1557,7 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
       <div id="hist" class="small"></div></div>
     <div data-sg="bak" class="card"><h3>备份 / 恢复</h3><div class="row"><button class="btn g" onclick="backup()">下载备份</button>
       <label class="btn g filebtn">从文件恢复…<input type="file" id="restore-file" accept=".json,application/json" onchange="restore()"></label></div>
-      <div class="mut small" style="margin-top:6px">备份含订阅链接、手动节点、广告拦截与 DNS 设置和 Telegram Token，请妥善保管</div></div>
+      <div class="mut small" style="margin-top:6px">备份含订阅链接、手动节点、DNS 设置和 Telegram Token，请妥善保管</div></div>
     <div data-sg="bak" class="card"><div class="row"><h3 class="sp" style="margin:0">版本备份</h3><button class="btn g sm" onclick="createBackup(this)">立即备份</button></div>
       <div class="mut small" style="margin:4px 0 6px">更新面板时会自动备份当前版本（带版本号）。想回到某个版本，点「恢复」，面板会自动重启；只保留最近 10 个</div>
       <div id="verbak-list" class="small"><span class="mut">加载中…</span></div></div>
@@ -1645,12 +1594,12 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
 <script>
 const $=s=>document.querySelector(s);
 let STATE={},TAB='概览',ACTIVE_RULES=[],timers=[],DEVS={},LIVE={},CONNS=[];
-const TABS=['概览','节点','策略组','订阅','规则','DNS','广告拦截','连接','统计','日志','测速','拓扑','设置'];
+const TABS=['概览','节点','策略组','订阅','规则','DNS','连接','统计','日志','测速','拓扑','设置'];
 const HOME='概览';  // 主页：不在抽屉菜单里列出，点抽屉顶部的 Shunt 图标回来
 // 地址栏 #hash ↔ 页面：#nodes 等英文名或中文页名都能直达；#overview / #home / 空 hash / 不认识的都回主页
-const TAB_SLUG={节点:'nodes',策略组:'groups',订阅:'subs',规则:'rules',DNS:'dns',广告拦截:'adblock',连接:'conns',统计:'stats',日志:'logs',设置:'settings',测速:'speed',拓扑:'topo'};
+const TAB_SLUG={节点:'nodes',策略组:'groups',订阅:'subs',规则:'rules',DNS:'dns',连接:'conns',统计:'stats',日志:'logs',设置:'settings',测速:'speed',拓扑:'topo'};
 const SLUG_ALIAS={proxies:'节点',node:'节点',group:'策略组',proxygroups:'策略组',sub:'订阅',subscriptions:'订阅',subscription:'订阅',rule:'规则',
-  ad:'广告拦截',ads:'广告拦截',connections:'连接',connection:'连接',conn:'连接',stat:'统计',statistics:'统计',log:'日志',setting:'设置',speedtest:'测速',test:'测速'};
+  connections:'连接',connection:'连接',conn:'连接',stat:'统计',statistics:'统计',log:'日志',setting:'设置',speedtest:'测速',test:'测速'};
 function tabFromHash(h){h=String(h??'').replace(/^#\/?/,'').split(/[?&/]/)[0];try{h=decodeURIComponent(h)}catch(e){}
   const k=h.trim().toLowerCase();if(!k)return HOME;
   if(TABS.includes(h.trim()))return h.trim();
@@ -1798,7 +1747,7 @@ const NAV_ICO={"概览": "<path d=\"M3 13h8V3H3zM13 21h8V11h-8zM3 21h8v-6H3zM13 
   "设置": "<circle cx=\"12\" cy=\"12\" r=\"3\"/><path d=\"M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z\"/>"};
 const svgI=t=>`<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${NAV_ICO[t]||''}</svg>`;
 // 侧边栏 / 抽屉里的分组（概览也列在里面，宽屏侧边栏常驻时更直观）；手机底部常用页面栏：前 4 个 + 「更多」打开抽屉
-const NAV_GROUPS=[['','概览','节点','策略组','订阅','拓扑'],['分流','规则','DNS','广告拦截'],['监控','连接','统计','日志','测速'],['系统','设置']];
+const NAV_GROUPS=[['','概览','节点','策略组','订阅','拓扑'],['分流','规则','DNS'],['监控','连接','统计','日志','测速'],['系统','设置']];
 const BNAV=['概览','节点','策略组','连接'];
 function navList(){const seen=new Set(),out=[];NAV_GROUPS.forEach(([h,...ts])=>{const v=ts.filter(t=>TABS.includes(t));if(!v.length)return;out.push({h,ts:v});v.forEach(t=>seen.add(t))});
   const rest=TABS.filter(t=>!seen.has(t));if(rest.length)out.push({h:'',ts:rest});return out}
@@ -1883,7 +1832,7 @@ function setHash(t,replace){const h=t===HOME?'':'#'+(TAB_SLUG[t]||encodeURICompo
 addEventListener('hashchange',()=>{closeDrawer(false);const t=tabFromHash(location.hash);if(t!==TAB)go(t,1)});
 addEventListener('popstate',()=>{const t=tabFromHash(location.hash);if(t!==TAB)go(t,1)});
 function go(t,fromHash){if(!TABS.includes(t))t=HOME;if(TAB==='日志'&&t!=='日志')stopLive();TAB=t;nav();scrollTo({top:0});setHash(t,fromHash);
-  ({节点:loadProxies,策略组:loadGroupsPage,订阅:loadSubs,规则:loadRules,DNS:loadDNSPage,广告拦截:loadAB,统计:loadStats,日志:openLogs,设置:renderSettings,概览:renderOverview,连接:loadDevs,测速:()=>loadSpeed(),拓扑:()=>loadTopo()})[t]?.()}
+  ({节点:loadProxies,策略组:loadGroupsPage,订阅:loadSubs,规则:loadRules,DNS:loadDNSPage,统计:loadStats,日志:openLogs,设置:renderSettings,概览:renderOverview,连接:loadDevs,测速:()=>loadSpeed(),拓扑:()=>loadTopo()})[t]?.()}
 // Chrome「桌面版网站」：手机按约 980px 宽的电脑布局显示、整体缩得很小（这个模式下浏览器不认 viewport 设置，网页改不了）。
 // 认出来后加 dsk 类（顶栏、抽屉再放大一档），并在抽屉底部提示怎么关
 const DSK=(()=>{try{const sw=Math.min(screen.width,screen.height);return matchMedia('(hover:none) and (pointer:coarse)').matches&&innerWidth>720&&sw<=540&&innerWidth>=sw*1.5}catch(e){return false}})();
@@ -1891,18 +1840,13 @@ if(DSK){document.documentElement.classList.add('dsk');
   $('#d-foot').innerHTML='手机上显示得很小？可能开了 Chrome「桌面版网站」：点浏览器右上角 ⋮ 取消勾选，即可使用手机布局'}
 layoutAttrs();
 // 顶栏：核心状态 + 启停 + 实时数据
-let AD_TODAY=null; // 今日拦截数（/api/ping 每 15 秒带回）
-function renderAdChip(){const el=$('#h-ad');if(!el)return;const on=STATE.adblock_on!==false;
-  el.querySelector('b').textContent=!on||AD_TODAY==null?'-':(+AD_TODAY||0).toLocaleString('zh-CN');
-  el.title=on?'今天拦截的广告请求（本地时间 0 点清零，与概览「今日拦截广告」一致），点击查看':'广告拦截未开启，点击去开启'}
 let STATE_VER=-1; // data.json 的版本（每次 save 自增），变化时才拉全量 /api/state
 async function loadState(){
   let v=null;
-  try{const pg=await api('/api/ping');v=pg.version;AD_TODAY=pg.ad_today}catch(e){/* 心跳失败则回退全量拉取 */}
-  renderAdChip();
+  try{const pg=await api('/api/ping');v=pg.version}catch(e){/* 心跳失败则回退全量拉取 */}
   if(v!==null&&v===STATE_VER&&STATE.running!==undefined)return; // 配置无变化：顶栏运行状态由 1 秒实时流保持
   STATE=await api('/api/state');STATE_VER=v;
-  renderCore(STATE.running);renderAdChip();renderMode();renderWD();renderPMStat();renderVer();authUI()}
+  renderCore(STATE.running);renderMode();renderWD();renderVer();authUI()}
 function renderCore(run){$('#h-dot').className='dot '+(run?'on':'off');$('#h-run').textContent=SVC_ING?SVC_TXT[SVC_ING]+'中…':run?'运行中':'已停止';
   $('#h-mode').innerHTML=run?'<span class="ok">● 代理</span>':'<span class="mut">● 直连</span>';
   $('#h-ver').textContent=run&&STATE.version&&STATE.version!=='-'?STATE.version:'';$('#h-run').parentNode.title=run&&STATE.version&&STATE.version!=='-'?(CORE_LABEL[STATE.core]||STATE.core||'')+' '+STATE.version:'';
@@ -1912,7 +1856,7 @@ function renderHdr(l){$('#h-up').textContent=fmt(l.up)+'/s';$('#h-down').textCon
   setNum($('#ov-up'),fmt(l.up),'/s');setNum($('#ov-down'),fmt(l.down),'/s');
   $('#ov-tot').textContent=`累计 ↑${fmt(l.upTotal)} ↓${fmt(l.downTotal)} · 内存 ${l.inuse?fmt(l.inuse):'-'}`;
   if(l.running!==undefined&&l.running!==STATE.running){STATE.running=l.running;renderCore(l.running)}}
-function renderOverview(){renderMode();renderWD();renderPMStat();loadDevs();loadAdStat();loadQS();loadIpInfo();if(Date.now()-SITES_T>55e3)testSites()}
+function renderOverview(){renderMode();renderWD();loadDevs();loadDnsQ();loadQS();loadIpInfo();if(Date.now()-SITES_T>55e3)testSites()}
 
 // 顶栏版本：面板 / 内核当前版本，有更新时标「有更新」。检查结果按版本缓存 6 小时（检查要访问 GitHub API，
 // 未登录每小时 60 次，不能每次打开都查）；设置页手动检查后也会刷新这里
@@ -1960,7 +1904,6 @@ async function qsTest(b){b.disabled=true;b.classList.add('busy');b.textContent='
   const gs=[SEL].concat((PROXIES[SEL]?.all||[]).filter(n=>PROXIES[n]?.all));
   await Promise.all(gs.map(testGroupKeep));
   b.disabled=false;b.classList.remove('busy');b.textContent='测速';loadQS()}
-function renderPMStat(){$('#s-pm').textContent='honk eBPF';$('#s-pm2').textContent='内核透明代理 · 无 7890 / FakeIP'}
 // 迷你曲线：平滑折线 + 渐变填充，null 视为缺数据跳过
 function spark(vals,col,empty){let pts=vals.map((v,i)=>[i,v]).filter(p=>p[1]!=null);
   if(!pts.length)return `<div class="spk mut small" style="display:grid;place-items:center">${empty||'暂无数据'}</div>`;
@@ -1971,23 +1914,8 @@ function spark(vals,col,empty){let pts=vals.map((v,i)=>[i,v]).filter(p=>p[1]!=nu
   const id='g'+Math.random().toString(36).slice(2,8);
   return `<svg class="spk" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${col}" stop-opacity=".28"/><stop offset="1" stop-color="${col}" stop-opacity=".02"/></linearGradient></defs>
     <path d="${d} L${xy[xy.length-1][0].toFixed(1)},${H} L${xy[0][0].toFixed(1)},${H} Z" fill="url(#${id})"/><path d="${d}" fill="none" stroke="${col}" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/></svg>`}
-async function loadAdStat(){let a;try{a=await api('/api/adblock')}catch(e){return}
-  const n=v=>(+v||0).toLocaleString('zh-CN'),rules=Object.entries(a.loaded||{}).filter(([k])=>k!=='ad-allow').reduce((s,[,v])=>s+(v||0),0);
-  if(a.enabled)setNum($('#s-ad'),n(a.stats.today));else{$('#s-ad').textContent='未开启';$('#s-ad')._nv=null}AD_TODAY=a.stats.today;STATE.adblock_on=a.enabled;renderAdChip();$('#s-ad2').textContent=a.enabled?'规则 '+n(rules)+' 条':'在“广告拦截”中开启';
-  const on=$('#ovab-on');on.checked=a.enabled;on.disabled=!!a.updating;
-  on.onchange=async e=>{const v=e.target.checked;try{toast('正在应用…');const j=await api('/api/adblock','PUT',{enabled:v});toast(/下载/.test(j.message||'')?j.message:'广告拦截已'+(v?'开启':'关闭'))}catch(x){toast(x.message)}loadAdStat()};
-  const H=a.stats.hours||[],req=H.reduce((s,h)=>s+h.req,0),blk=H.reduce((s,h)=>s+h.blk,0),dv=H.filter(h=>h.dns!=null),
-    D=a.stats.dns||{},dns=D.avg!=null?Math.round(D.avg):dv.length?Math.round(dv.reduce((s,h)=>s+h.dns,0)/dv.length):null,
-    dser=D.series||H.map(h=>h.dns),dsub=D.samples?(D.mode==='recent'?'最近 '+D.series.length+' 次':'24 小时 · '+D.samples+' 次')+(D.last!=null?' · 最新 '+D.last+' ms':''):'',pct=req?(blk/req*100).toFixed(1)+'%':'',
-    top=(a.stats.top||[]).slice(0,5),tmx=top.length?top[0][1]:1,O='#ff9f0a';
-  setRing('#rg-ad',a.enabled&&req?blk/req:0,a.enabled?'warn':'mut');
-  $('#ovab-body').innerHTML=`<div class="dft">
-    <div class="card dfc"><div class="k row"><span class="sp">平均解析耗时</span><span class="mut" style="font-size:11.5px" title="${esc(dsub)}">${esc(dsub)}</span></div><div class="v">${dns==null?'-':dns+'<small>ms</small>'}</div>${spark(dser,cssv('--ok'),'等待首次检测（约 10 秒）')}</div>
-    <div class="card dfc"><div class="k">连接请求</div><div class="v">${n(req)}</div>${spark(H.map(h=>h.req),cssv('--pri'))}</div>
-    <div class="card dfc"><div class="k row"><span class="sp">已拦截</span><span style="color:${O}">${a.enabled?pct:'未开启'}</span></div><div class="v" style="color:${O}">${n(blk)}</div>${spark(H.map(h=>h.blk),O)}</div>
-    <div class="card dfc dfrank"><div class="k">被拦截域名排行</div><div class="dtop">${top.length?top.map(([d,c])=>`<div class="dti" title="${esc(d)}：${n(c)} 次"><div class="row"><span class="sp w">${esc(d)}</span><b>${n(c)}</b></div><div class="dtb"><i style="width:${Math.max(3,c/tmx*100)}%"></i></div></div>`).join(''):'<div class="mut small" style="margin-top:8px">'+(a.enabled?(blk?'已拦截 '+n(blk)+' 次；honk 核心不提供被拦域名明细，排行暂无数据':'今天还没有拦截记录'):'广告拦截未开启')+'</div>'}</div></div>
-  </div>${a.enabled?'<div class="mut small" style="margin-top:8px">广告域名在 DNS 层直接拒绝并计入拦截次数（核心 debug 日志统计）；honk 不提供被拦域名 / 各列表命中明细</div>':''}`;
-  renderDnsQ(a.stats.dnsq)}
+// DNS 查询卡的数据仍来自 /api/adblock 的核心日志统计（广告拦截已移除，接口只读统计，v9.4.13）
+async function loadDnsQ(){let a;try{a=await api('/api/adblock')}catch(e){return}renderDnsQ(a.stats&&a.stats.dnsq)}
 function renderMode(){document.querySelectorAll('#mode button').forEach(b=>{b.classList.toggle('on',b.dataset.m===STATE.mode);
   b.onclick=()=>busyBtn(document.querySelectorAll('#mode button'),async()=>{try{await api('/api/mode','PUT',{mode:b.dataset.m});STATE.mode=b.dataset.m;renderMode();toast('已切换模式')}catch(e){toast(e.message)}})})}
 const WDS={ok:['ok','正常'],restarting:['warn','正在重启核心'],direct:['bad','已切换直连'],stopped:['mut','核心已手动停止'],off:['mut','已关闭']};function renderWD(){const w=STATE.wd||{};const s=WDS[w.status]||['mut',w.status||'-'];
@@ -2053,9 +1981,9 @@ function heatGo(g){NF.r=g;NF.q='';const q=$('#nf-q');if(q)q.value='';go('节点'
 // 概览卡片自定义布局：点「调整布局」后拖卡片左上角标签换位置、拖右下角调整宽度（按 12 列吸附）和高度。
 // 布局只存在本浏览器（localStorage shunt_ov_layout），换设备、清缓存互不影响；「恢复默认」回到原始排版。
 // 手机（≤720px）只按顺序单列排，宽高设置不生效
-const OVL_KEY='shunt_ov_layout',OVL_IDS=['o1','o2','o3','o4','o5','o6','o7','o8','o9','o10','o11'],
-  OVL_W={o1:8,o2:4,o3:12,o4:12,o5:12,o6:6,o7:6,o8:6,o9:6,o10:6,o11:6},
-  OVL_NAME={o1:'实时流量',o2:'当前出口',o3:'状态卡',o4:'系统状态条',o5:'网站延迟',o6:'节点热力图',o7:'节点选择',o8:'广告拦截',o9:'负载均衡',o10:'看门狗',o11:'DNS 查询'};
+const OVL_KEY='shunt_ov_layout',OVL_IDS=['o1','o2','o3','o4','o5','o6','o7','o9','o10','o11'],
+  OVL_W={o1:8,o2:4,o3:12,o4:12,o5:12,o6:6,o7:6,o9:6,o10:6,o11:6},
+  OVL_NAME={o1:'实时流量',o2:'当前出口',o3:'状态卡',o4:'系统状态条',o5:'网站延迟',o6:'节点热力图',o7:'节点选择',o9:'负载均衡',o10:'看门狗',o11:'DNS 查询'};
 let OVL={on:false,edit:false,home:null,cfg:null};
 function ovlLoad(){try{const c=JSON.parse(localStorage.getItem(OVL_KEY)||'null');if(c&&Array.isArray(c.order))return c}catch(e){}return null}
 function ovlSave(){try{localStorage.setItem(OVL_KEY,JSON.stringify(OVL.cfg))}catch(e){}}
@@ -2549,18 +2477,9 @@ function delRule(v){const r=STATE.rules.slice(),i=r.indexOf(v);if(i<0){toast('�
 // 批量编辑是整体替换：清空文本框再保存会删掉全部自定义规则，先确认
 function saveBulk(){const r=$('#r-bulk').value.split('\n').filter(x=>x.trim());
   if(!r.length&&(STATE.rules||[]).length&&!confirm(`删除全部 ${STATE.rules.length} 条自定义规则？`))return;saveRules(r)}
-async function ruleTest(){const t=$('#rt-target').value.trim();if(!t)return toast('请输入域名或 IP');const b=$('#rt-btn');b.disabled=true;
-  $('#rt-result').innerHTML='<span class="mut">测试中…</span>';
-  try{const r=await api('/api/ruletest','POST',{target:t});const live=r.method==='live';
-    let h=`<div class="tw"><table><tbody><tr><th>目标</th><td>${esc(r.host)}</td></tr>
-      <tr><th>方式</th><td class="w">${live?'<span class="ok">实时</span>（本机流量经 honk eBPF 分流发起真实连接，读取核心匹配结果）':'<span class="warn">静态推断</span>（实时检测失败：'+esc(r.live_error||'-')+'）'}</td></tr>
-      <tr><th>命中规则</th><td class="w"><b>${esc(r.rule)}</b> ${esc(r.payload||'')}</td></tr>
-      <tr><th>节点链路</th><td class="w">${esc((r.chain||[]).join(' → ')||'-')}</td></tr>${r.note?`<tr><th>说明</th><td class="w mut">${esc(r.note)}</td></tr>`:''}</tbody></table></div>`;
-    if(!live&&r.uncertain&&r.uncertain.length)h+=`<div class="mut small" style="margin-top:6px">以下规则（GEOSITE/GEOIP 等）无法静态判断，排在命中规则之前，实际可能先命中：<br>${r.uncertain.map(esc).join('<br>')}</div>`;
-    $('#rt-result').innerHTML=h}catch(e){$('#rt-result').innerHTML=`<span class="bad">${esc(e.message)}</span>`}b.disabled=false}
 // 真实路由验证：命中规则 / 策略链 + 对目标真实发一次请求（代理 vs 直连）+ DNS 解析 + 出口 IP
 async function routeVerify(){const t=$('#rt-target').value.trim();if(!t)return toast('请输入域名或 IP');const b=$('#rtv-btn');b.disabled=true;
-  $('#rtv-result').innerHTML='<span class="mut">真实请求验证中…</span>';
+  $('#rtv-result').innerHTML='<span class="mut">测试中…</span>';
   try{const r=await api('/api/routetest','POST',{target:t});
     const row=(k,v)=>`<tr><th>${k}</th><td class="w">${v}</td></tr>`;
     const ms=x=>x&&x.ok?`${x.ms} ms（HTTP ${x.status}）`:(x?`<span class="bad">失败：${esc(x.error||'')}</span>`:'-');
@@ -2571,7 +2490,6 @@ async function routeVerify(){const t=$('#rt-target').value.trim();if(!t)return t
       ${row('出口 IP',esc(r.exit_ip||'-'))}
       ${row('DNS 解析',esc((r.dns||[]).join(', ')||'未解析到'))}
       ${row('经代理',ms(r.proxy))}
-      ${row('直连',ms(r.direct))}
       </tbody></table></div>${r.note?`<div class="mut small" style="margin-top:6px">${esc(r.note)}</div>`:''}`}
   catch(e){$('#rtv-result').innerHTML=`<span class="bad">${esc(e.message)}</span>`}b.disabled=false}
 
@@ -2579,7 +2497,6 @@ async function routeVerify(){const t=$('#rt-target').value.trim();if(!t)return t
 // 保存走 /api/honk/preset（只提交场景相关字段），后端按顺序生成 routing 并重载核心
 const SC_UI={
   private:['局域网与私有地址直连','自动放行内网设备与面板端口，防止环路失联','内网 IP（10/8、172.16/12、192.168/16、100.64/10 等）始终直连，不受排序影响；这里控制 geosite:private 域名直连。','direct'],
-  ads:['广告域名拦截','屏蔽常见追踪器与广告请求，保持页面清爽','geosite:category-ads-all 拦截；开了「广告拦截」页的订阅时，订阅列表排在所有场景之前。','block'],
   quic:['屏蔽海外 UDP 443（QUIC）','迫使浏览器回退 TCP，提升视频加载稳定性','非国内 IP 的 UDP 443 拦截。端口规则，不能追加域名；不受分流预设开关影响。',''],
   ai:['AI 服务专用分流','OpenAI、Claude、Gemini 等大模型走指定策略组','geosite:openai / anthropic / google-gemini / category-ai-!cn，chatgpt.com、claude.ai、claude.com、gemini.google.com、cursor.com 等。','target'],
   media:['国际流媒体解锁','Netflix、YouTube、Disney+、Spotify 走指定流媒体策略组','geosite:youtube / netflix / disney / spotify / bahamut。出口选「默认」时 YouTube、Netflix 各走自己的组，其余走 🎬 其他流媒体。','target'],
@@ -2674,63 +2591,6 @@ function scDrag(ev){const h=ev.currentTarget,row=h.closest('.sc-row'),list=row.p
     if(order.join()!==before)scSave({scenario_order:order})};
   // 监听挂在 window 上：换位时行会被移出再插回 DOM，挂在 ≡ 上的指针捕获会丢，拖一格就停
   addEventListener('pointermove',move);addEventListener('pointerup',up);addEventListener('pointercancel',up)}
-// 广告拦截
-let AB=null,_abt=0,AB_SAVING=false;
-async function loadAB(){clearTimeout(_abt);try{AB=await api('/api/adblock')}catch(e){if(AB?.updating){_abt=setTimeout(loadAB,5000);return}return toast(e.message)}renderAB();if(AB.updating)_abt=setTimeout(loadAB,2500)}
-// 页面切回前台时重新拉一次状态（手机后台时轮询会被暂停或失败）
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&typeof TAB!=='undefined'&&TAB==='广告拦截')loadAB()})
-function abLists(){return AB.lists.map(({name,url,enabled,scope})=>({name,url,enabled,scope:scope||'all'}))}
-// 生效范围：全部；只拦国内直连（geosite:cn 域名）；只拦国外代理（非 geosite:cn）。限定范围的列表只在规则层拦截，不进 DNS 层
-const AB_SCOPE={all:'全部',cn:'国内直连',proxy:'国外代理'};
-function abScope(i,v){if(abBusy())return;const l=abLists();l[i].scope=v;abSave({lists:l},'「'+AB.lists[i].name+'」改为'+(v==='all'?'拦截全部流量':'只拦'+AB_SCOPE[v]))}
-function renderAB(){const a=AB;$('#ab-on').checked=a.enabled;$('#ab-on').onchange=e=>abSave({enabled:e.target.checked},e.target.checked?'广告拦截已开启':'广告拦截已关闭');
-  $('#ab-int').value=String(a.interval);
-  const total=Object.entries(a.loaded).filter(([k])=>k!=='ad-allow').reduce((s,[,v])=>s+(v||0),0);
-  $('#ab-total').textContent=a.enabled?total.toLocaleString('zh-CN',{hour12:false}):'未开启';$('#ab-today').textContent=a.stats.today.toLocaleString('zh-CN',{hour12:false});
-  $('#ab-nlist').textContent=a.lists.filter(l=>l.enabled).length+' / '+a.lists.length;
-  $('#ab-last').textContent=ago(Math.max(0,...a.lists.map(l=>l.updated||0)));
-  $('#ab-msg').innerHTML=(a.updating?'<span class="warn">● 正在更新…</span>':esc(a.msg||''));document.querySelectorAll('#ab-upd,.abhd').forEach(b=>b.disabled=a.updating);
-  $('#ab-lists').innerHTML=a.lists.map((l,i)=>{const ld=a.loaded['ad-'+l.id];
-    return `<tr><td><label class="sw sm"><input type="checkbox" ${l.enabled?'checked':''} onchange="abToggle(${i},this.checked)"><span></span></label></td>
-    <td class="w" style="min-width:150px"><b style="font-weight:600">${esc(l.name)}</b><div class="mut" style="font-size:11px;max-width:300px">${esc(l.url)}</div></td>
-    <td><select class="sm" style="width:auto" title="全部：所有流量都拦截\n国内直连：只拦 geosite:cn 的国内域名，走代理的海外流量不受影响\n国外代理：只拦 geosite:cn 以外的海外域名，国内直连不受影响\n（限定范围的列表只在规则层拦截，不做 DNS 层拦截）" onchange="abScope(${i},this.value)">${Object.entries(AB_SCOPE).map(([k,v])=>`<option value="${k}" ${(l.scope||'all')===k?'selected':''}>${v}</option>`).join('')}</select></td>
-    <td>${l.count!=null?Number(l.count).toLocaleString('zh-CN',{hour12:false}):'-'}${l.allow?`<div class="mut" style="font-size:11px">例外 ${l.allow}</div>`:''}${a.enabled&&l.enabled&&ld==null&&l.count?'<div class="warn" style="font-size:11px">未加载</div>':''}</td>
-    <td>${(l.hits||0).toLocaleString('zh-CN',{hour12:false})}</td>
-    <td class="w" style="font-size:12px;min-width:90px">${l.error?`<span class="bad" title="${esc(l.error)}">失败：${esc(l.error.slice(0,40))}</span>`:ago(l.updated)}</td>
-    <td style="text-align:right;white-space:nowrap"><button class="btn g sm" onclick="abUpdate(${jsq(l.id)})">更新</button> <button class="btn r sm" onclick="abDel(${i})">删除</button></td></tr>`}).join('')
-    +(a.black.length?`<tr><td></td><td><b style="font-weight:600">自定义黑名单</b></td><td class="mut small">全部</td><td>${(a.loaded['ad-custom']??a.black.length).toLocaleString('zh-CN',{hour12:false})}</td><td>${(a.custom_hits||0).toLocaleString('zh-CN',{hour12:false})}</td><td></td><td></td></tr>`:'')
-    +[['black_cn','customcn','cn'],['black_proxy','customproxy','proxy']].map(([k,p,s])=>(a[k]||[]).length?`<tr><td></td><td><b style="font-weight:600">自定义黑名单</b></td><td class="mut small">${AB_SCOPE[s]}</td><td>${(a.loaded['ad-'+p]??a[k].length).toLocaleString('zh-CN',{hour12:false})}</td><td>${(a['custom_'+s+'_hits']||0).toLocaleString('zh-CN',{hour12:false})}</td><td></td><td></td></tr>`:'').join('')
-    ||'<tr><td colspan="7" class="mut">还没有列表，点下方内置规则一键添加</td></tr>';
-  const cats=[...new Set(a.presets.map(p=>p.cat||'其他'))];
-  $('#ab-presets').innerHTML=cats.map(c=>`<div class="abpr"><span class="mut small abpc">${esc(c)}</span><span class="row">`+a.presets.map((p,i)=>(p.cat||'其他')!==c?'':`<button class="btn g sm" title="${esc((p.dsc||'')+(p.big?'（大列表，'+p.big+'，可能影响速度与视频）':''))}" onclick="abPreset(${i})" ${a.lists.some(l=>l.url===p.url)?'disabled':''}>${esc(p.name)}${p.big?' ⚠':''}</button>`).join('')+'</span></div>').join('');
-  if(document.activeElement!==$('#ab-black'))$('#ab-black').value=a.black.join('\n');
-  if(document.activeElement!==$('#ab-black-cn'))$('#ab-black-cn').value=(a.black_cn||[]).join('\n');
-  if(document.activeElement!==$('#ab-black-proxy'))$('#ab-black-proxy').value=(a.black_proxy||[]).join('\n');
-  if(document.activeElement!==$('#ab-white'))$('#ab-white').value=a.white.join('\n');
-  const top=a.stats.top||[],mx=top.length?top[0][1]:1;
-  $('#ab-top').innerHTML=top.map(([d,n])=>`<tr><td class="w">${esc(d)}</td><td><div class="bar" style="width:${Math.max(2,n/mx*100)}%"></div></td><td>${n}</td></tr>`).join('')||(a.stats.today?'<tr><td class="mut" colspan="3">今天已拦截 '+a.stats.today+' 次；honk 核心不提供被拦域名明细，排行暂无数据</td></tr>':'<tr><td class="mut" colspan="3">今天还没有拦截记录</td></tr>')}
-async function abSave(patch,msg){AB_SAVING=true;let ok=false;try{toast('正在应用…');const j=await api('/api/adblock','PUT',patch);toast(msg&&!/下载/.test(j.message||'')?msg:j.message);ok=true}catch(e){toast(e.message)}
-  try{await loadAB()}finally{AB_SAVING=false}return ok}
-// 列表的增删 / 开关都提交整份列表（按当前 AB 拼出来）：上一次保存（含重载核心，要几秒）还没完成时再改，
-// 拼出来的列表里还是旧状态，会把上一次的修改覆盖回去（连点两个开关，第一个又被关回去）。保存期间先拦住
-function abBusy(){if(!AB_SAVING)return false;toast('正在应用上一次修改，请稍候再试');renderAB();return true}
-function abPreset(i){if(abBusy())return;const p=AB.presets[i];if(p.big&&!confirm(`${p.name} 是大列表（${p.big}）：会多占几十 MB 内存，并且可能整域名误拦视频 CDN、接口域名，导致视频打不开、网页变慢。确定添加？`))return;abSave({lists:abLists().concat([{name:p.name,url:p.url,enabled:true}]),enabled:true},'已添加 '+p.name)}
-// 保存成功后才清空输入框（以前先清空，失败时填的地址就没了）
-async function abAdd(){if(abBusy())return;const url=$('#ab-url').value.trim(),name=$('#ab-name').value.trim();if(!/^https?:\/\//.test(url))return toast('请填写列表地址');
-  if(AB.lists.some(l=>l.url===url))return toast('这个列表已经添加过了');
-  if(await abSave({lists:abLists().concat([{name,url,enabled:true}])})){$('#ab-url').value='';$('#ab-name').value=''}}
-function abDel(i){if(abBusy())return;if(!confirm('删除列表 '+AB.lists[i].name+'？'))return;const l=abLists();l.splice(i,1);abSave({lists:l},'已删除')}
-function abToggle(i,v){if(abBusy())return;const l=abLists();l[i].enabled=v;abSave({lists:l},v?'已启用':'已停用')}
-async function abUpdate(id){try{const j=await api('/api/adblock/update','POST',id?{ids:[id]}:{});toast(j.message)}catch(e){toast(e.message)}setTimeout(loadAB,800)}
-function abSaveBW(){abSave({black:lines($('#ab-black').value),black_cn:lines($('#ab-black-cn').value),black_proxy:lines($('#ab-black-proxy').value),white:lines($('#ab-white').value)},'自定义规则已生效')}
-async function abCheck(){const d=$('#ab-check').value.trim();if(!d)return toast('请输入域名');
-  return busyBtn($('#ab-check-btn'),async()=>{try{const r=await api('/api/adblock/check','POST',{domain:d});
-    const st=r.blocked?'<span class="bad">● 会被拦截</span>':r.blocked_by.length&&r.allowed_by.length?'<span class="ok">● 放行（白名单优先）</span>':r.blocked_by.length&&!r.enabled?'<span class="warn">● 命中列表，但广告拦截未开启</span>':'<span class="ok">● 不拦截</span>';
-    $('#ab-check-r').innerHTML=`<div class="kv"><span>域名</span><b>${esc(r.host)}</b><span>结果</span><span>${st}</span>
-      <span>命中拦截</span><span>${r.blocked_by.map(x=>esc(x.name)+' <span class="tag">'+esc(x.rule)+'</span>').join('<br>')||'-'}</span>
-      <span>命中放行</span><span>${r.allowed_by.map(x=>esc(x.name)+' <span class="tag">'+esc(x.rule)+'</span>').join('<br>')||'-'}</span></div>`}
-  catch(e){$('#ab-check-r').innerHTML=`<span class="bad">${esc(e.message)}</span>`}})}
-
 // 连接
 // v9.1.17：速率基线（每次拉取更新）与表格绘制分开：搜索、排序、暂停时也能立即重绘；顶部汇总条（连接 / 设备 / 总速率 / TCP·UDP）；表头可排序
 let prevConn=new Map(),_prevConnT=0,CONN_RATES=new Map(),CONN_SORT={k:'dur',d:1};
@@ -3067,8 +2927,8 @@ async function honkUpdate(){if(!confirm('下载 / 更新 honk-core（官方 musl
 async function honkRollback(){if(!confirm('回滚 honk-core 到上一个版本？核心会重启。'))return;
   try{const j=await api('/api/coreupdate','POST',{action:'rollback',core:'honk'});toast(j.message);await loadState().catch(()=>{});loadHonkCore()}catch(e){toast(e.message)}}
 async function rollbackPanel(){if(!confirm('回滚到上次更新前的面板版本？'))return;try{const j=await api('/api/selfupdate','POST',{action:'rollback'});toast(j.message);setTimeout(()=>location.reload(),5000)}catch(e){toast(e.message)}}
-// honk 核心卡片（设置 → 核心）：唯一核心 honk-core，核心信息 / 兼容提示 / 系统体检 /
-// HonkLoom 分流预设 / 配置快照 / 60 秒断网自动回滚说明；下载更新回滚见 20-coreupdate.js
+// honk 核心卡片（设置 → 核心）：唯一核心 honk-core，核心信息 / 兼容提示 /
+// HonkLoom 分流预设 / 60 秒断网自动回滚说明；下载更新回滚见 20-coreupdate.js
 async function loadHonkCore(){try{const j=await api('/api/coreswitch');
     $('#sw-cur').textContent='honk-core '+((j.versions||{}).honk||'未安装');
     $('#sw-ver').innerHTML='honk-core 当前版本：<b>'+esc((j.versions||{}).honk||'未安装')+'</b>（官方 musl 静态版，Alpine / Debian 通用；点「检查更新」看最新版）';
@@ -3077,13 +2937,12 @@ async function loadHonkCore(){try{const j=await api('/api/coreswitch');
   }catch(e){const el=$('#sw-ver');if(el)el.textContent=e.message}}
 function honkNote(j){const cfg=j.honk_cfg||{preset:true};
   let h='<div class="warn">honk 核心（eBPF 透明代理，唯一核心）：</div><ul style="margin:4px 0 8px 18px;padding:0">'
-  +'<li>要求宿主机内核 6.12+、BTF、bpffs；PVE LXC 需特权容器（tun + bpffs 挂载），先点「系统体检」确认</li>'
+  +'<li>要求宿主机内核 6.12+、BTF、bpffs；PVE LXC 需特权容器（tun + bpffs 挂载），先点「网络诊断」确认</li>'
   +'<li>组不能嵌套：「🚀 节点选择」顶部可选最低延迟 / 故障转移 / 轮询·哈希 / 地区竞技，也可手动选节点</li>'
   +'<li>不支持：链式代理、WARP、7890 mixed 代理口、FakeIP、规则集（RULE-SET）、带宽择优、入口旁路；ssr / snell / wireguard / http 代理节点会被跳过</li>'
   +'<li>应用新配置后 60 秒内核心不通会自动恢复上一份可用配置（断网自动回滚）</li></ul>';
   if((j.warn||[]).length)h+='<div class="warn">当前配置的兼容提示：</div><ul style="margin:4px 0 8px 18px;padding:0">'+j.warn.map(w=>`<li>${esc(w)}</li>`).join('')+'</ul>';
-  h+='<div id="honk-health" class="small mt"></div>'
-  +'<div class="row mt"><span class="sp small">HonkLoom 分流策略预设（服务组独立选策略/固定节点 + 场景规则）</span>'
+  h+='<div class="row mt"><span class="sp small">HonkLoom 分流策略预设（服务组独立选策略/固定节点 + 场景规则）</span>'
   +'<label class="sw"><input type="checkbox" id="honk-preset" '+(cfg.preset?'checked':'')+' onchange="honkPreset()"><span></span></label></div>'
   +'<div class="small mut" style="margin-top:6px">场景开关、优先级排序和出口组在 <a href="#" onclick="go(\'规则\');return false">规则页「场景规则优先级」</a>里设置</div>'
   +'<div class="row mt" style="gap:8px;flex-wrap:wrap"><span class="small">LAN 接口</span>'
@@ -3100,19 +2959,12 @@ function honkNote(j){const cfg=j.honk_cfg||{preset:true};
   +'<span class="small">缓存时长（秒）</span><input id="honk-dnsttl" type="number" min="0" max="86400" value="'+(cfg.dns_cache_ttl==null?600:cfg.dns_cache_ttl)+'" style="width:80px">'
   +'<span class="small">国外 DNS</span><select id="honk-dnsmode"><option value="doh"'+(cfg.dns_remote_mode==='udp'?'':' selected')+'>DoH（稳）</option><option value="udp"'+(cfg.dns_remote_mode==='udp'?' selected':'')+'>UDP（快，需节点支持 UDP）</option></select>'
   +'<button class="btn g sm" onclick="honkPreset()">保存 DNS 设置</button></div>'
-  +'<div class="mut small">乐观缓存：解析过期先回旧答案、后台刷新，重复打开站点不用等国外上游经代理查询。国外 DNS 用 UDP 少一轮 TLS 握手更快，但节点不支持 UDP 转发时国外解析会失败，默认 DoH 求稳。国内直连解析与广告拦截不受影响。</div>'
-  +'<div id="honk-snaps" class="small mt"></div>';
+  +'<div class="mut small">乐观缓存：解析过期先回旧答案、后台刷新，重复打开站点不用等国外上游经代理查询。国外 DNS 用 UDP 少一轮 TLS 握手更快，但节点不支持 UDP 转发时国外解析会失败，默认 DoH 求稳。国内直连解析不受影响。</div>'
+  ;
   return h}
-async function honkHealth(){const el=$('#honk-health');if(!el)return;el.textContent='体检中…';try{const j=await api('/api/honk/health');
-  el.innerHTML='<div class="tw"><table><tbody>'+j.items.map(x=>`<tr><td>${x.ok?'✅':'❌'} ${esc(x.name)}</td><td>${esc(x.detail||'')}${!x.ok&&x.fix?'<div class="mut" style="white-space:pre-line">'+esc(x.fix)+'</div>':''}</td></tr>`).join('')+'</tbody></table></div>'}catch(e){el.textContent=e.message}}
 async function honkPreset(){
   try{const j=await api('/api/honk/preset','POST',{preset:$('#honk-preset').checked,check_interval:+($('#honk-ci')||{}).value||60,tolerance:+($('#honk-tol')||{}).value||0,dns_cache:($('#honk-dnscache')||{}).checked!==false,dns_cache_ttl:+($('#honk-dnsttl')||{}).value||600,dns_remote_mode:($('#honk-dnsmode')||{}).value||'doh',
     lan_interface:($('#honk-lan')||{}).value||'',wan_interface:($('#honk-wan')||{}).value||''});toast(j.message);loadHonkCore()}catch(e){toast(e.message)}}
-async function honkSnap(){try{const j=await api('/api/honk/snapshots','POST',{action:'save'});toast(j.message)}catch(e){toast(e.message)}}
-async function honkSnaps(){const el=$('#honk-snaps');if(!el)return;try{const j=await api('/api/honk/snapshots');
-  el.innerHTML=j.snapshots.length?j.snapshots.map(x=>`<div class="row"><span class="sp">${esc(x.label||x.id)} <span class="mut">${x.time?new Date(x.time*1000).toLocaleString():''}</span></span><button class="btn g sm" onclick="honkRestore(${jsq(x.id)})">恢复</button></div>`).join(''):'<span class="mut">还没有快照</span>'}catch(e){el.textContent=e.message}}
-async function honkRestore(id){if(!confirm('恢复这份 honk 配置快照？核心会重启。'))return;
-  try{const j=await api('/api/honk/snapshots','POST',{action:'restore',id});toast(j.message)}catch(e){toast(e.message)}}
 // 网络诊断
 async function runDiag(){const b=$('#diag-btn');b.disabled=true;b.textContent='诊断中…';$('#diag').innerHTML='<span class="mut small">正在检查，约需 10 秒…</span>';
   try{const r=await api('/api/diag');const bad=r.filter(x=>x.ok!==true).length;
@@ -3175,7 +3027,7 @@ async function start(){
   // 设备名单只在用得到它的概览 / 连接 / 统计页轮询（统计页 loadStats 自带）；站点延迟卡片只在概览，测速也只在概览跑
   timers.forEach(clearInterval);timers=[setInterval(tick,1000),setInterval(vis(()=>{if(TAB==='概览')testSites()}),60000),setInterval(vis(()=>loadState().catch(()=>{})),15000),
     setInterval(vis(()=>{if(TAB==='概览'||TAB==='连接')loadDevs()}),30000),
-    setInterval(vis(()=>{if(TAB==='统计')loadStats();if(TAB==='概览')loadAdStat();if(TAB==='广告拦截')loadAB()}),30000)];
+    setInterval(vis(()=>{if(TAB==='统计')loadStats();if(TAB==='概览')loadDnsQ()}),30000)];
   loadDevs();tick();bgSync()}
 // 切回前台时立即刷新一次
 document.addEventListener('visibilitychange',()=>{if(document.hidden||$('#app').classList.contains('hide'))return;_skip=0;tick();loadState().catch(()=>{});if(TAB==='节点')loadProxies()});
