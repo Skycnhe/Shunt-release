@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.4.10"
+PANEL_VERSION = "9.4.11"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -379,7 +379,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.4.10"
+PANEL_VERSION = "9.4.11"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -4508,6 +4508,21 @@ def _honk_ab_sets(d):
     return out
 
 
+_SUFFIX_RX = re.compile(r"(?<![\\w.:-])suffix: ([A-Za-z0-9][A-Za-z0-9.-]*)")
+
+
+def _honk_suffix_boundary(text):
+    """honk 的 suffix: 按原始文本比后缀：suffix: ad.com 也命中 bad.com（官方文档写明，routing/trace 实测
+    suffix: ads.example.com 命中 cnads.example.com）。生成的配置里每个 suffix: X 改成 full: X, suffix: .X，
+    只匹配域名本身和它的子域名（v9.4.11）。注释行不动"""
+    out = []
+    for line in text.split("\\n"):
+        if "suffix: " in line and not line.lstrip().startswith("#"):
+            line = _SUFFIX_RX.sub(lambda m: f"full: {m.group(1)}, suffix: .{m.group(1)}", line)
+        out.append(line)
+    return "\\n".join(out)
+
+
 def _honk_ab_args(domains):
     """(suffix, exact) → dae 参数列表，排序保证配置文本稳定。
     性能归一（语义不变）：suffix 父域已覆盖的子域 suffix、被 suffix 覆盖的 exact 都是冗余，
@@ -5205,10 +5220,13 @@ def build_honk(d):
         _domain_rules(ab_sets["important"], "block")
         _allow_rules(ab_sets["allow"])
         _domain_rules(ab_sets["custom"], "block")
-        _domain_rules(ab_sets["custom_cn"], "block", " && domain(geosite: cn)")
+        # 限定国内范围：不能写 && domain(geosite: cn)——honk 把同一规则里多个正向 domain() 合并成「或」
+        # （官方文档写明；routing/trace 实测等于「列表 ∪ 全部国内域名」→ 拦掉所有国内网站）。
+        # 用否定条件「不在海外域名列表」表示国内，否定条件不合并（v9.4.11）
+        _domain_rules(ab_sets["custom_cn"], "block", " && !domain(geosite: geolocation-!cn)")
         _domain_rules(ab_sets["custom_proxy"], "block", " && !domain(geosite: cn)")
         _domain_rules(ab_sets["lists_all"], "block")
-        _domain_rules(ab_sets["lists_cn"], "block", " && domain(geosite: cn)")
+        _domain_rules(ab_sets["lists_cn"], "block", " && !domain(geosite: geolocation-!cn)")
         _domain_rules(ab_sets["lists_proxy"], "block", " && !domain(geosite: cn)")
     if ads_on:
         out.append("    domain(geosite: category-ads-all) -> block")
@@ -5310,7 +5328,7 @@ def build_honk(d):
         _svc()
     out.append(f"    fallback: {match_target or ('final' if nodes else 'direct')}")
     out.append("}")
-    return "\\n".join(out) + "\\n", warn
+    return _honk_suffix_boundary("\\n".join(out) + "\\n"), warn
 
 
 def honk_group_options(text):
@@ -5871,7 +5889,6 @@ from .groups import provider_nodes
 from .honk import FAST_LAST, HONK_CONF, build_honk, fast_save, check_honk_config, honk_deadman, honk_geo_sync, honk_snapshot, write_honk_config
 from .sysopt import core_procs, svc_restart
 from .notify import WD, core_alive, core_proc_alive
-from .core_common import CORE_PID
 
 
 _CONN_SNAP = {}
@@ -6212,8 +6229,6 @@ def hot_apply(why="低延迟优选"):
             if not ok:
                 log_err(why, "新配置校验失败：" + str(err)[:300])
                 return False, "配置校验失败"
-            with open(CORE_PID) as f:
-                pid = int(f.read().strip())
             with LOCK:
                 try:
                     honk_snapshot("重载前")
@@ -6223,7 +6238,10 @@ def hot_apply(why="低延迟优选"):
                 tmp = None
                 fast_save(picks)
             wd_hold(30, "honk 热重载（" + why + "）")
-            os.kill(pid, signal.SIGHUP)
+            if not _hot_reload(timeout=8):
+                # 以前只发信号不看结果：核心拒绝或没收到时继续跑旧成员，磁盘上却已是新配置（v9.4.11）
+                log_err(why, "honk 未确认热重载，改为重启核心让配置生效")
+                svc_restart(timeout=90, why="honk 热重载未确认（" + why + "）")
         finally:
             if tmp and os.path.exists(tmp):
                 os.remove(tmp)

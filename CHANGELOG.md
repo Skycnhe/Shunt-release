@@ -1,5 +1,12 @@
 # 更新记录与详细说明
 
+## v9.4.11 实验（shunt-honk 分支）：限定国内范围的广告拦截会拦掉所有国内网站、域名后缀误伤，低延迟优选热重载确认
+data.json 格式不变。用 honk-core v0.1.0-beta.7 原生接口 routing/trace 逐条核对实际命中规则后修复：
+- 严重：广告拦截里「仅国内」范围的自定义黑名单 / 订阅列表生成 `domain(列表) && domain(geosite: cn) -> block`，honk 会把同一规则里多个正向 domain() 合并成「或」（官方文档写明，trace 实测），等于「列表或任意国内域名」，只要这类列表非空就拦掉百度、淘宝、QQ 等全部国内网站。改为 `&& !domain(geosite: geolocation-!cn)`（否定条件不合并），只拦列表里的国内域名
+- 域名后缀误伤：honk 的 `suffix:` 按原始文本比后缀，`suffix: ad.com` 也命中 `bad.com`、`suffix: ads.example.com` 命中 `cnads.example.com`。生成配置里的后缀统一写成「本名 + .本名」（`full: x, suffix: .x`），只匹配域名本身和子域名：自定义规则、广告拦截、白名单、国内 App 名单、AI / 视频 CDN、追加域名、DNS 规则全部生效
+- 低延迟优选热重载：以前只发 SIGHUP 不看结果，核心拒绝时还跑旧成员、磁盘已是新配置；现在按核心日志确认，未确认就重启核心让配置一致
+- 新增测试：同一规则不得出现多个正向 domain()/qname()、后缀边界、真二进制校验带范围黑名单的配置；corecheck 同步
+
 ## v9.4.10 实验（shunt-honk 分支）：分流/DNS 复查修复，规则顺序不再互相影子
 data.json 格式不变。
 - 用户自定义规则与局域网直连提到广告规则之前：白名单里的 nas.local 不再被送代理、黑名单里的 router.lan 不再被拦，自定义 DIRECT 能救回被广告列表拦的域名（DNS 层同样优先）
