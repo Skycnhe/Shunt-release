@@ -2497,6 +2497,7 @@ async function routeVerify(){const t=$('#rt-target').value.trim();if(!t)return t
 // 保存走 /api/honk/preset（只提交场景相关字段），后端按顺序生成 routing 并重载核心
 const SC_UI={
   private:['局域网与私有地址直连','自动放行内网设备与面板端口，防止环路失联','内网 IP（10/8、172.16/12、192.168/16、100.64/10 等）始终直连，不受排序影响；这里控制 geosite:private 域名直连。','direct'],
+  ads:['广告域名拦截','屏蔽常见追踪器与广告请求，保持页面清爽','geosite:category-ads-all 拦截（DNS 与流量），只用 GeoSite 数据，不内联列表、几乎不占内存。','block'],
   quic:['屏蔽海外 UDP 443（QUIC）','迫使浏览器回退 TCP，提升视频加载稳定性','非国内 IP 的 UDP 443 拦截。端口规则，不能追加域名；不受分流预设开关影响。',''],
   ai:['AI 服务专用分流','OpenAI、Claude、Gemini 等大模型走指定策略组','geosite:openai / anthropic / google-gemini / category-ai-!cn，chatgpt.com、claude.ai、claude.com、gemini.google.com、cursor.com 等。','target'],
   media:['国际流媒体解锁','Netflix、YouTube、Disney+、Spotify 走指定流媒体策略组','geosite:youtube / netflix / disney / spotify / bahamut。出口选「默认」时 YouTube、Netflix 各走自己的组，其余走 🎬 其他流媒体。','target'],
