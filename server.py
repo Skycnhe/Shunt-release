@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.3.3"
+PANEL_VERSION = "9.3.4"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -379,7 +379,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.3.3"
+PANEL_VERSION = "9.3.4"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -4869,8 +4869,13 @@ def build_honk(d):
                         + "（在广告拦截页点更新列表后自动重载）")
     if ads_on:
         out.append("            qname(geosite: category-ads-all) -> reject")
-    out += ["            qname(geosite: private) -> local",
-            "            qname(geosite: cn) -> default",
+    out.append("            qname(geosite: private) -> local")
+    if nodes:
+        # 谷歌整体用国外 DNS：geosite:cn 含 google-cn（dl.google.com、c.android.clients.google.com、
+        # update.googleapis.com 等），国内 DNS 解析出谷歌国内 IP（geoip:cn），连接没带上域名（QUIC / 嗅探失败）时
+        # 被 dip(geoip: cn) 直连，谷歌商店下载到 99% 卡在校验 / 安装（v9.3.4 修复）
+        out.append("            qname(geosite: google) -> remote")
+    out += ["            qname(geosite: cn) -> default",
             "            fallback: remote",
             "        }",
             "        response {",
@@ -5000,6 +5005,11 @@ def build_honk(d):
     if unknown_policies:
         warn.append("自定义规则里有 honk 认不出的策略，已回退 proxy：" + "、".join(sorted(unknown_policies)[:8]))
 
+    # 局域网直连：始终生成（以前只在分流预设的 private 场景里），并排在阻断 QUIC 之前——
+    # 以前排在后面，内网设备之间的 UDP 443（局域网 HTTP/3、投屏等）被当成国外 QUIC 拦掉（v9.3.4 修复）。
+    # geoip:private 含 10/8、172.16/12、192.168/16、100.64/10、127/8、169.254/16、fc00::/7、fe80::/10 等；
+    # 去往内网 53 端口的 DNS 不直连，交给 honk 的 DNS 分流
+    out.append("    dip(geoip: private) && !dport(53) -> direct(must)")
     if sc["quic"]:
         # 阻断 QUIC（默认开，不依赖分流预设开关）：非国内 UDP 443 拦截，
         # 浏览器/YouTube 回落 TCP 走代理，避免 QUIC 绕开分流或 UDP 丢包卡顿
@@ -5007,7 +5017,6 @@ def build_honk(d):
     # 场景预设（仿 HonkLoom render.go 场景规则，顺序 private/ads/quic/ai/media/steam/china）
     if preset:
         if sc["private"]:
-            out.append("    dip(geoip: private) && !dport(53) -> direct(must)")
             out.append("    domain(geosite: private) -> direct")
         if sc["ads"] and not ads_emitted:
             out.append("    domain(geosite: category-ads-all) -> block")
@@ -5022,6 +5031,7 @@ def build_honk(d):
                        f"{'streaming' if has_media else 'proxy'}")
         out.append(f"    domain(geosite: google) -> {'google' if nodes else 'proxy'}")
         out.append(f"    domain(geosite: telegram) -> {'telegram' if nodes else 'proxy'}")
+        out.append(f"    dip(geoip: telegram) -> {'telegram' if nodes else 'proxy'}")  # Telegram 客户端直接连 IP，不带域名
         if sc["steam"]:
             out.append("    domain(geosite: steam@cn, suffix: steamcontent.com) -> direct")
         if sc["china"]:

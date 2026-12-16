@@ -1,5 +1,12 @@
 # 更新记录与详细说明
 
+## v9.3.4 实验（shunt-honk 分支）：国内外分流修复——局域网直连、谷歌商店卡 99%
+data.json 格式不变。用真 honk-core 的路由追踪接口（/api/v1/routing/trace）逐条核对生成规则的实际走向后修复：
+- 修复：局域网直连 `dip(geoip: private)` 排在「阻断国外 QUIC」后面，内网设备之间的 UDP 443（局域网 HTTP/3、投屏等）被当成国外 QUIC 拦掉；现在排在它前面。另外以前只在分流预设的「局域网」场景开着时才生成，关掉预设后内网流量会走代理；现在始终生成。自定义规则仍排在最前（可以把某个内网段指定走代理）
+- 核对：geoip:private 含 10/8、172.16/12、192.168/16、100.64/10（CGNAT / Tailscale）、127/8、169.254/16、fc00::/7、fe80::/10 等；去往内网 53 端口的 DNS 不直连，仍交给 honk 的 DNS 分流
+- 修复谷歌商店下载到 99% 卡住：geosite:cn 含 google-cn（dl.google.com、c.android.clients.google.com、update.googleapis.com 等 112 个域名），这些域名被国内 DNS 解析成谷歌国内 IP（geoip:cn）；连接没带上域名（QUIC、嗅探失败）时被 `dip(geoip: cn)` 直连，卡在下载完成后的校验 / 安装。现在 DNS 里 `qname(geosite: google) -> remote` 排在 `geosite: cn` 前，谷歌域名一律用国外 DNS、拿国外 IP，走「谷歌」组；国外 IP 的 QUIC 被拦后回落 TCP
+- 新增：`dip(geoip: telegram) -> telegram`，Telegram 客户端直接连 IP（不带域名）时也走 Telegram 组，以前落到漏网之鱼
+
 ## v9.3.3 实验（shunt-honk 分支）：低延迟优选——自动组只用最快的 10 个节点
 data.json 格式不变（新增可选设置 honk.fast_top，默认 10，0 关闭）。
 - 问题：策略选了「负载均衡」时，honk-core 在组内全部存活节点里轮流用（round_robin，不看延迟），几百 ms 的节点也会轮到；「故障转移」按成员顺序取第一个存活的，也不看延迟；内核没有「只用最快 N 个」的选项（实测 beta.7 的组配置接口只能改容差、测速间隔，改不了成员）
