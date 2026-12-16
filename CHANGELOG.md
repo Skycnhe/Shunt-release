@@ -1,5 +1,14 @@
 # 更新记录与详细说明
 
+## v9.4.9 实验（shunt-honk 分支）：分流规则审计修复，国内外域名不再搞错
+data.json 格式不变。
+- OneDrive 移出国内直连，并入 Microsoft 服务集走代理（以前直连易限速/打不开）
+- GitHub/Cloudflare/Microsoft 等国外服务集去掉 !geosite:cn 条件无条件走代理，被 cn 收录的国外域名不再落国内直连被墙（同 googlevideo 坑）；Bilibili 港澳台、TikTok 的 cn 部分保留直连
+- DNS 分流给 YouTube/Telegram/AI/Netflix 与各国外服务集加国外 DNS 并排在 geosite:cn 前，不再被国内 DNS 解析成国内 IP 后误直连
+- 国内 App 名单（snssdk.com 等不在 geosite:cn 的国内域名）现在生成直连规则并用国内 DNS，不再落漏网之鱼走代理白耗节点流量
+- 广告白名单按可判定国内（国内 App 名单/.cn）直连、其余国外无条件走代理与国外 DNS
+- Steam 国内 CDN（steamcontent.com）保留直连并固定国内 DNS 解析到国内节点
+
 ## v9.4.8 实验（shunt-honk 分支）：修 YouTube 视频 CDN 误直连，googlevideo 不再打不开/断流
 data.json 格式不变。
 - 根因：内置视频白名单 AB_VIDEO_ALLOW 合成进 allow.txt 后，googlevideo.com/ytimg.com 出现在白名单规则里带 geosite:cn 条件直连，且 YouTube 组规则带 !geosite:cn 条件，命中 cn 时视频 CDN 被直连被墙（真机实测 YouTube 打不开/断流，手机同节点正常）
