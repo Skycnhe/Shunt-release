@@ -4924,8 +4924,10 @@ def build_honk(d):
         # 前提是节点支持 UDP 转发，不支持时国外解析会失败，设置页已说明，默认仍 DoH 求稳
         host = urlsplit(os_dns).hostname or "8.8.8.8"
         os_dns = f"udp://{host}:53"
-    out += ["dns {",
-            "    client_subnet: auto"]
+    # 不写 client_subnet: auto：ECS 会把家里真实网段发给国外上游（隐私），
+    # 还可能让国外 DNS 按国内位置返回 CDN 答案，抵消国外 DNS 分流；国内上游
+    # 直连查询本身就是国内源 IP，不需要 ECS 也能拿到国内 CDN 节点
+    out += ["dns {"]
     if hc.get("dns_cache", True):
         # honk DNS 乐观缓存（真二进制核对字段）：过期先回旧答案、后台刷新，
         # 重复打开站点不再等国外上游经代理查询（实测 0.28s）；TTL 为乐观缓存时长（秒，整数）
@@ -4944,6 +4946,9 @@ def build_honk(d):
     if not d.get("ipv6"):
         # 面板 IPv6 关闭时拒 AAAA：否则客户端拿 AAAA 走主路由 IPv6 绕开旁路由 / 卡 IPv6
         out.append("            qtype(aaaa) -> reject")
+    # 局域网私有域名最先走本地上游：排后面会被国内/国外/广告规则先命中，
+    # router.lan / nas.local 这类名字送去公网 DNS 必然解析失败
+    out.append("            qname(geosite: private) -> local")
     if nodes:
         # 国外服务整体用国外 DNS 并排在 geosite:cn 前：geosite:cn 含 google-cn 等
         # 国外服务的国内收录域名，走国内 DNS 会解析出国内 IP 再被 geoip:cn 直连被墙
@@ -4954,13 +4959,19 @@ def build_honk(d):
                    "geosite: cloudflare, geosite: twitter, geosite: instagram, geosite: reddit, "
                    "geosite: blizzard, geosite: nintendo, geosite: microsoft, geosite: onedrive, "
                    "geosite: epicgames, geosite: line, geosite: twitch, geosite: whatsapp, "
-                   "geosite: discord) -> remote")
+                   "geosite: discord, geosite: disney, geosite: spotify, geosite: bahamut, "
+                   "suffix: chatgpt.com, suffix: claude.ai, suffix: claude.com, "
+                   "suffix: gemini.google.com, suffix: cursor.sh, suffix: cursor.com) -> remote")
     # 国内 App 名单（geosite:cn 之外兜底，如 snssdk.com）与 Steam 国内 CDN 用国内 DNS，
     # 解析到国内节点再直连；排在广告白名单前，免得白名单国外规则先命中
     _cn_args = [f"suffix: {x[2:]}" for x in CN_APP_DOMAINS]
     for i in range(0, len(_cn_args), 2000):
         out.append("            qname(" + ", ".join(_cn_args[i:i + 2000]) + ") -> default")
     out.append("            qname(suffix: steamcontent.com) -> default")
+    # 路由层直连的国内 geosite 集 DNS 也走国内：只靠 geosite:cn 兜不住时
+    # 会落 fallback 国外 DNS，解析出国外 IP 再直连变慢/打不开
+    out.append("            qname(geosite: apple-cn, geosite: category-games@cn, "
+               "geosite: category-ai-cn, geosite: steam@cn) -> default")
     ab_sets = _honk_ab_sets(d) if ab.get("enabled") else None
     if ab_sets:
         # allow.txt 合成混入整份 AB_VIDEO_ALLOW：视频 CDN 出口在下面 DNS/路由
@@ -4994,7 +5005,6 @@ def build_honk(d):
                         + "（在广告拦截页点更新列表后自动重载）")
     if ads_on:
         out.append("            qname(geosite: category-ads-all) -> reject")
-    out.append("            qname(geosite: private) -> local")
     out += ["            qname(geosite: cn) -> default",
             "            fallback: remote",
             "        }",
