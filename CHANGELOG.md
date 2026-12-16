@@ -1,5 +1,11 @@
 # 更新记录与详细说明
 
+## v9.4.7 实验（shunt-honk 分支）：保存设置改热重载核心，不再断流 1–2 秒
+data.json 格式不变。
+- 以前面板每次保存设置、广告列表 / 订阅 / GEO 自动更新都全量重启 honk-core，重启期间拒绝新连接，YouTube 等长连接断流 1–2 秒
+- 现在先给运行中的 honk-core 发 SIGHUP 热重载新 config.dae，并以核心日志新增的 applied 行为准确认生效，连接不中断（真 honk-core v0.1.0-beta.7 沙箱实测：容差 20→50 热重载 0.1 秒应用、进程不变）
+- 改到 wan_interface / check_interval / clash_api 等核心拒绝热重载的字段时（日志 reload rejected，旧配置继续跑），自动回退全量重启；手动重载按钮行为不变
+
 ## v9.4.6 实验（shunt-honk 分支）：「调整布局」按钮移到概览页右下角
 data.json 格式不变。
 - 「调整布局」从概览页右上角移到页面最底部右下角，不再占顶部位置
