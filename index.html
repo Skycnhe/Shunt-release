@@ -1171,6 +1171,22 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
 @media (max-width:720px){.sttab th:nth-child(2),.sttab th:nth-child(3),.sttab td:nth-child(2),.sttab td:nth-child(3){display:none}
   .sttab td:first-child{min-width:120px;word-break:normal;overflow-wrap:anywhere}
   section[data-tab="统计"] .card>.row:first-child>h3{flex:1 0 100%;margin-bottom:6px!important}}
+
+/* 概览自定义布局（04a-ovlayout.js）：开启后所有卡片平铺进 12 列网格，宽度 --ovs 列、高度 --ovhgt */
+.ovl-bar{display:flex;align-items:center;gap:8px;margin:0 0 10px;grid-column:1/-1}
+#ov.ovc{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:16px;align-items:stretch}
+#ov.ovc>.ovdash,#ov.ovc>.ovpair{display:none}
+#ov.ovc>.ovb{grid-column:span var(--ovs,12);margin:0!important;min-width:0;order:0!important;position:relative;box-sizing:border-box}
+#ov.ovc>.ovb.card{container-type:inline-size}
+#ov.ovc>.ovb.ovfix{height:var(--ovhgt);overflow:auto}
+#ov.ovedit>.ovb{outline:2px dashed color-mix(in srgb,var(--pri) 55%,transparent);outline-offset:3px;padding-top:34px!important}
+#ov.ovedit>.ovb.ovdrag{opacity:.55}
+.ovh{position:absolute;left:8px;top:6px;z-index:5;font-size:12px;padding:3px 9px;border-radius:999px;background:var(--pri);color:#fff;cursor:grab;touch-action:none;user-select:none;white-space:nowrap}
+.ovh:active{cursor:grabbing}
+.ovrz{position:absolute;right:2px;bottom:2px;z-index:5;width:22px;height:22px;cursor:nwse-resize;touch-action:none;
+  background:linear-gradient(135deg,transparent 50%,var(--pri) 50%);border-radius:0 0 8px 0;opacity:.85}
+@media (max-width:720px){#ov.ovc{grid-template-columns:minmax(0,1fr);gap:10px}#ov.ovc>.ovb{grid-column:1/-1}
+  #ov.ovc>.ovb.ovfix{height:auto;overflow:visible}.ovrz{display:none}}
 </style>
 </head>
 <body><div id="bgimg"></div><div id="bgdim"></div>
@@ -2031,6 +2047,59 @@ function renderHeat(px){const el=$('#heat');if(!el)return;
     <span class="hn">${esc(r.g.slice(0,-2))}</span><span class="hc">${r.ds.map(([n,d])=>`<i class="${heatCls(d)}" title="${esc(n)}：${dtxt(d)}"></i>`).join('')}</span><span class="hb ${dcls(r.best)}">${r.best!==undefined?r.best+' ms':r.dead?'超时':'--'}</span></div>`).join('')
     +`<div class="hl"><span>快</span><i class="h1"></i><i class="h2"></i><i class="h3"></i><i class="h4"></i><i class="h5"></i><span>慢</span><i class="h6"></i><span>超时</span><i class="h0"></i><span>未测</span></div>`}
 function heatGo(g){NF.r=g;NF.q='';const q=$('#nf-q');if(q)q.value='';go('节点')}
+// 概览卡片自定义布局：点「调整布局」后拖卡片左上角标签换位置、拖右下角调整宽度（按 12 列吸附）和高度。
+// 布局只存在本浏览器（localStorage shunt_ov_layout），换设备、清缓存互不影响；「恢复默认」回到原始排版。
+// 手机（≤720px）只按顺序单列排，宽高设置不生效
+const OVL_KEY='shunt_ov_layout',OVL_IDS=['o1','o2','o3','o4','o5','o6','o7','o8','o9','o10','o11'],
+  OVL_W={o1:8,o2:4,o3:12,o4:12,o5:12,o6:6,o7:6,o8:6,o9:6,o10:6,o11:6},
+  OVL_NAME={o1:'实时流量',o2:'当前出口',o3:'状态卡',o4:'系统状态条',o5:'网站延迟',o6:'节点热力图',o7:'节点选择',o8:'广告拦截',o9:'负载均衡',o10:'看门狗',o11:'DNS 查询'};
+let OVL={on:false,edit:false,home:null,cfg:null};
+function ovlLoad(){try{const c=JSON.parse(localStorage.getItem(OVL_KEY)||'null');if(c&&Array.isArray(c.order))return c}catch(e){}return null}
+function ovlSave(){try{localStorage.setItem(OVL_KEY,JSON.stringify(OVL.cfg))}catch(e){}}
+function ovlBlock(id){return document.querySelector('#ov .'+id)}
+function ovlFlatten(){const ov=$('#ov');if(!ov||OVL.on)return;
+  OVL.home=OVL_IDS.map(id=>{const b=ovlBlock(id);return b&&{b,p:b.parentNode,n:b.nextSibling}}).filter(Boolean);
+  const c=OVL.cfg,order=c.order.filter(id=>OVL_IDS.includes(id));OVL_IDS.forEach(id=>{if(!order.includes(id))order.push(id)});c.order=order;
+  order.forEach(id=>{const b=ovlBlock(id);if(!b)return;b.classList.add('ovb');b.dataset.ovk=id;ov.appendChild(b)});
+  ov.classList.add('ovc');OVL.on=true;ovlApply()}
+function ovlApply(){const c=OVL.cfg;if(!c)return;
+  OVL_IDS.forEach(id=>{const b=ovlBlock(id);if(!b)return;b.style.setProperty('--ovs',c.w?.[id]||OVL_W[id]);
+    const h=c.h?.[id];if(h)b.style.setProperty('--ovhgt',h+'px');else b.style.removeProperty('--ovhgt');b.classList.toggle('ovfix',!!h)})}
+function ovlRestore(){if(!OVL.on)return;
+  for(let i=OVL.home.length-1;i>=0;i--){const {b,p,n}=OVL.home[i];if(n&&n.parentNode===p)p.insertBefore(b,n);else p.appendChild(b)}
+  OVL.home.forEach(({b})=>{b.classList.remove('ovb','ovfix');b.style.removeProperty('--ovs');b.style.removeProperty('--ovhgt');delete b.dataset.ovk});
+  $('#ov').classList.remove('ovc');OVL.on=false}
+function ovlBar(){const ov=$('#ov');if(!ov)return;let bar=$('#ovl-bar');
+  if(!bar){bar=document.createElement('div');bar.id='ovl-bar';bar.className='ovl-bar';ov.prepend(bar)}
+  bar.innerHTML=OVL.edit?`<span class="mut small sp">拖卡片左上角标签换位置，拖右下角 ◢ 调整宽度和高度，双击 ◢ 恢复自动高度</span>
+      <button class="btn g sm" onclick="ovlReset()">恢复默认</button><button class="btn sm" onclick="ovlEdit(false)">完成</button>`
+    :`<span class="sp"></span><button class="btn g sm" onclick="ovlEdit(true)" title="拖动换位置、调整卡片大小">调整布局</button>`;
+  ov.classList.toggle('ovedit',OVL.edit);
+  OVL_IDS.forEach(id=>{const b=ovlBlock(id);if(!b)return;b.querySelectorAll(':scope>.ovh,:scope>.ovrz').forEach(x=>x.remove());if(!OVL.edit)return;
+    const h=document.createElement('div');h.className='ovh';h.textContent='≡ '+OVL_NAME[id];h.title='拖动换位置';h.onpointerdown=ev=>ovlDrag(ev,b);
+    const r=document.createElement('div');r.className='ovrz';r.title='拖动调整大小，双击恢复自动高度';r.onpointerdown=ev=>ovlResize(ev,b);
+    r.ondblclick=()=>{delete (OVL.cfg.h||{})[id];ovlApply();ovlSave();ovlRedraw()};b.append(h,r)})}
+function ovlEdit(on){if(on){if(!OVL.cfg)OVL.cfg={order:OVL_IDS.slice(),w:{},h:{}};ovlFlatten();ovlSave()}OVL.edit=!!on;ovlBar();ovlRedraw()}
+function ovlReset(){OVL.edit=false;OVL.cfg=null;try{localStorage.removeItem(OVL_KEY)}catch(e){}ovlRestore();ovlBar();ovlRedraw();toast('已恢复默认布局')}
+function ovlRedraw(){clearTimeout(OVL.t);OVL.t=setTimeout(()=>dispatchEvent(new Event('resize')),60)}
+function ovlOrder(){OVL.cfg.order=[...$('#ov').children].map(x=>x.dataset?.ovk).filter(Boolean);ovlSave()}
+// 换位置：按住 ⠿ 拖到别的卡片上，过了它的中线就插到它后面，没过就插到前面
+function ovlDrag(ev,b){ev.preventDefault();const ov=$('#ov');b.classList.add('ovdrag');
+  const mv=e=>{const t=document.elementsFromPoint(e.clientX,e.clientY).map(x=>x.closest&&x.closest('.ovb')).find(x=>x&&x!==b);if(!t)return;
+      const r=t.getBoundingClientRect(),rb=b.getBoundingClientRect(),rowSame=Math.abs(r.top-rb.top)<20,
+        after=rowSame?e.clientX>r.left+r.width/2:e.clientY>r.top+r.height/2;
+      if(after){if(t.nextSibling!==b)ov.insertBefore(b,t.nextSibling)}else if(t.previousSibling!==b)ov.insertBefore(b,t)},
+    up=()=>{removeEventListener('pointermove',mv);removeEventListener('pointerup',up);b.classList.remove('ovdrag');ovlOrder();ovlRedraw()};
+  addEventListener('pointermove',mv);addEventListener('pointerup',up)}
+// 调大小：宽度按 12 列吸附（最少 3 列），高度按像素（最少 80px）
+function ovlResize(ev,b){ev.preventDefault();ev.stopPropagation();const ov=$('#ov'),id=b.dataset.ovk,r0=b.getBoundingClientRect(),
+    gap=parseFloat(getComputedStyle(ov).columnGap)||16,col=(ov.clientWidth-gap*11)/12,x0=ev.clientX,y0=ev.clientY;
+  OVL.cfg.w=OVL.cfg.w||{};OVL.cfg.h=OVL.cfg.h||{};b.classList.add('ovdrag');
+  const mv=e=>{const w=r0.width+e.clientX-x0,s=Math.max(3,Math.min(12,Math.round((w+gap)/(col+gap))));
+      OVL.cfg.w[id]=s;if(Math.abs(e.clientY-y0)>4)OVL.cfg.h[id]=Math.max(80,Math.round(r0.height+e.clientY-y0));ovlApply()},
+    up=()=>{removeEventListener('pointermove',mv);removeEventListener('pointerup',up);b.classList.remove('ovdrag');ovlSave();ovlRedraw()};
+  addEventListener('pointermove',mv);addEventListener('pointerup',up)}
+(function(){OVL.cfg=ovlLoad();if(OVL.cfg)ovlFlatten();ovlBar()})();
 // 每秒：/api/live（速率、累计、内存）；概览 / 连接页额外拉取连接列表
 // 页面不可见时全部暂停；连续失败按 2、4、8…最多 30 秒退避；连接页每 2 秒拉完整连接列表（暂停时不拉），概览每 3 秒只拉连接数 / 设备数
 let _cn=0,_busy=false,_fail=0,_skip=0;
