@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.4.21"
+PANEL_VERSION = "9.4.22"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -400,7 +400,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.4.21"
+PANEL_VERSION = "9.4.22"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -15235,11 +15235,15 @@ class RulesAPI:
 
     @api_route("/api/adblock", "PUT")
     def api_adblock_put(self, m, p, b, q):
-        return self.send(410, {"message": "广告拦截已移除（v9.4.13）"})
+        # 广告拦截 v9.4.14 起已恢复，接口同步恢复（v9.4.13 移除时代的 410 残留，v9.4.22 修）
+        return self.save_adblock(b)
 
     @api_route("/api/adblock/update", "POST")
     def api_adblock_update_post(self, m, p, b, q):
-        return self.send(410, {"message": "广告拦截已移除（v9.4.13）"})
+        if AB_STATE["updating"]:
+            return self.send(200, {"message": "正在更新中"})
+        threading.Thread(target=adblock_update, daemon=True).start()
+        return self.send(200, {"message": "正在更新广告规则…"})
 
     @api_route("/api/adblock/check", "POST")
     def api_adblock_check_post(self, m, p, b, q):
@@ -16527,14 +16531,15 @@ def default_tz():
 
 
 def _startup_ab_refresh(d):
-    """广告拦截已移除（v9.4.13）：启动时删掉以前下载的列表文件，释放磁盘"""
+    """启动/重启核心前刷新广告拦截合成文件（allow.txt 等内置白名单守卫）。
+    广告拦截 v9.4.14 起已恢复：列表缓存是生成 config.dae 的唯一数据源，绝不能删
+    （v9.4.13 移除时代的 rmtree 残留曾让每次核心重启后广告规则全部消失，v9.4.22 修）。
+    禁用时也不删，用户重新启用时缓存还在。"""
     try:
-        import shutil
-        from .base import AB_DIR
-        if os.path.isdir(AB_DIR):
-            shutil.rmtree(AB_DIR, ignore_errors=True)
+        if (d.get("adblock") or {}).get("enabled"):
+            adblock.ab_builtin_refresh(d)
     except Exception as e:
-        log_err("清理广告拦截列表", e)
+        log_err("刷新广告拦截列表", e)
 
 
 def main():
