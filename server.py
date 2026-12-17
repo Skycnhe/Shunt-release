@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.4.18"
+PANEL_VERSION = "9.4.19"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -383,7 +383,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.4.18"
+PANEL_VERSION = "9.4.19"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -3782,7 +3782,7 @@ HONK_GEO_DIR = os.environ.get("HONK_GEO_DIR", os.path.join(HONK_DIR, "geo"))
 HONK_REPO = "daeuniverse/honk"
 HONK_SCENARIOS = [
     {"key": "private", "label": "私有地址直连", "desc": "局域网 / 私有网段与 geosite:private 直连（DNS 53 除外）"},
-    {"key": "ads", "label": "广告域名拦截", "desc": "geosite:category-ads-all 拦截（DNS 与流量）；honk 会多占约 500 MB 内存，热重载峰值翻倍，默认关"},
+    {"key": "ads", "label": "广告域名拦截", "desc": "订阅小列表拦截（DNS 与流量）；单列表超过 2 万条自动跳过，不再用 geosite:category-ads-all 大集（honk 多占约 500 MB 内存）"},
     {"key": "quic", "label": "阻断 QUIC（默认开）", "desc": "非国内 UDP 443 拦截，迫使浏览器/YouTube 回落 TCP 走代理，通常更快更稳"},
     {"key": "ai", "label": "AI 服务分流", "desc": "OpenAI / Claude / Gemini 等走 ai_service 组（美 / 日 / 新节点）"},
     {"key": "media", "label": "流媒体分流", "desc": "YouTube / Netflix 各走独立服务组，Disney / Spotify / Bahamut 走其他流媒体组"},
@@ -3931,7 +3931,7 @@ def honk_cfg(d):
     """d["honk"] 合并默认值；check_interval / deadman 单位秒"""
     raw = d.get("honk") if isinstance(d, dict) else None
     raw = raw if isinstance(raw, dict) else {}
-    sc = {"private": True, "ads": False, "quic": True, "ai": True, "media": True, "steam": True, "china": True}
+    sc = {"private": True, "ads": True, "quic": True, "ai": True, "media": True, "steam": True, "china": True}
     if isinstance(raw.get("scenarios"), dict):
         for k in sc:
             if k in raw["scenarios"]:
@@ -4524,6 +4524,9 @@ def _honk_ab_read(fn):
     return suf, ex
 
 
+AB_INLINE_MAX = 20000  # 单个订阅列表内联上限（条）：秋风/Frogeye 这类小列表够用，anti-AD/HaGeZi 大集跳过
+
+
 def _honk_ab_sets(d):
     """广告拦截域名集（honk 内联 domain/qname 规则用）：
     allow_imp（白名单+@@important，能压过 $important）/ important（$important 拦截）/
@@ -4542,11 +4545,14 @@ def _honk_ab_sets(d):
            "allow": allow,
            "custom": custom("black"), "custom_cn": custom("black_cn"), "custom_proxy": custom("black_proxy"),
            "lists_all": (set(), set()), "lists_cn": (set(), set()), "lists_proxy": (set(), set()),
-           "lists_missing": []}
+           "lists_missing": [], "lists_skipped": []}
     for l in ab.get("lists") or []:
         if not isinstance(l, dict) or not l.get("enabled", True) or not re.fullmatch(r"[0-9a-f]{8}", str(l.get("id") or "")):
             continue
         suf, ex = _honk_ab_read(l["id"] + ".txt")
+        if len(suf) + len(ex) > AB_INLINE_MAX:  # 大列表内联进 config.dae 后 honk 常驻/热重载峰值翻倍，只用小列表（v9.4.19）
+            out["lists_skipped"].append((str(l.get("name") or l["id"]), len(suf) + len(ex)))
+            continue
         if not suf and not ex:
             out["lists_missing"].append(str(l.get("name") or l["id"]))
             continue
@@ -4862,7 +4868,7 @@ def build_honk(d):
             return "other" if "other" in emit_regions else "proxy"
         return None
 
-    ads_on = bool(preset and sc["ads"])  # 场景「广告域名拦截」：只一条 geosite:category-ads-all，不内联订阅列表（v9.4.14）
+    ads_on = bool(preset and sc["ads"])  # 场景「广告域名拦截」：只内联订阅小列表，category-ads-all 大集已移除（v9.4.19）
     mode = {"rule": "Rule", "global": "Global", "direct": "Direct"}.get(str(d.get("mode") or "rule").lower(), "Rule")
     secret = str(d.get("secret") or "")
     if secret and ("'" in secret or "\\n" in secret):
@@ -5070,7 +5076,7 @@ def build_honk(d):
     # 会落 fallback 国外 DNS，解析出国外 IP 再直连变慢/打不开
     out.append("            qname(geosite: apple-cn, geosite: category-games@cn, "
                "geosite: category-ai-cn, geosite: steam@cn) -> default")
-    ab_sets = None  # 广告拦截已移除（v9.4.13）：订阅列表 / 黑白名单不再内联进配置
+    ab_sets = _honk_ab_sets(d) if ads_on else None  # 小列表内联（单列表上限 AB_INLINE_MAX，超限跳过并提示）
     if ab_sets:
         # allow.txt 合成混入整份 AB_VIDEO_ALLOW：视频 CDN 出口在下面 DNS/路由
         # 单独按组生成，从 allow 里剔掉，免得 googlevideo 再被 cn 条件直连
@@ -5103,9 +5109,10 @@ def build_honk(d):
                 out.append("            qname(" + ", ".join(args[i:i + 2000]) + ") -> reject")
         if ab_sets["lists_missing"]:
             warn.append("广告拦截列表还没下载到本地，未生效：" + "、".join(ab_sets["lists_missing"][:5])
-                        + "（在广告拦截页点更新列表后自动重载）")
-    if ads_on:
-        out.append("            qname(geosite: category-ads-all) -> reject")
+                        + "（后台自动更新下载后生效）")
+        if ab_sets["lists_skipped"]:
+            warn.append("广告大列表已跳过（超过 %d 条，内联会让 honk 内存翻倍）：" % AB_INLINE_MAX
+                        + "、".join("%s（%d 条）" % x for x in ab_sets["lists_skipped"][:5]))
     out += ["            qname(geosite: cn) -> default",
             "            fallback: remote",
             "        }",
@@ -5233,7 +5240,6 @@ def build_honk(d):
         out.append("    domain(" + ", ".join(f"suffix: {x}" for x in _doh) + ") -> block")
         _ips = ", ".join(f"'{x}'" if ":" in x else x for x in DOH_IPS)
         out.append(f"    dip({_ips}) && dport(53, 443, 853) -> block")
-    ads_emitted = False
     if ab_sets:
         # 白名单是广告拦截例外，不是直连：以前 allow -> direct 把内置视频白名单里的
         # ytimg.com/googlevideo.com 等国外视频 CDN 打成直连，国内直连被墙超时，
@@ -5275,7 +5281,7 @@ def build_honk(d):
         # 已在上面按出口分好，从 allow/allow_imp 里剔掉避免重复规则
         for _k in ("allow", "allow_imp"):
             ab_sets[_k] = (ab_sets[_k][0] - video_allow[0], ab_sets[_k][1])
-        # 优先级：白名单（压 $important）> $important 拦截 > 普通白名单 > 自定义黑名单 > 订阅列表 > category-ads-all
+        # 优先级：白名单（压 $important）> $important 拦截 > 普通白名单 > 自定义黑名单 > 订阅小列表
         _allow_rules(ab_sets["allow_imp"])
         _domain_rules(ab_sets["important"], "block")
         _allow_rules(ab_sets["allow"])
@@ -5342,8 +5348,7 @@ def build_honk(d):
             out.append("    domain(geosite: private) -> direct")
             _extra(key, "direct")
         elif key == "ads":
-            if not ads_emitted:
-                out.append("    domain(geosite: category-ads-all) -> block")
+            # 订阅小列表已在场景规则前生成（白名单优先级在它之前）；这里只生成场景追加域名
             _extra(key, "block")
         elif key == "ai":
             t = _target("ai", "ai_service" if nodes else "proxy")
@@ -12237,6 +12242,16 @@ def sched_loop():
                 bw_tick(d)
             except Exception as e:
                 log_err("带宽择优：定时触发", e)
+            # 广告小列表自动更新（v9.4.19 恢复）：场景「广告域名拦截」开着且有启用列表时，
+            # 按 adblock.interval（默认每天）下载，更新后热重载生效；大列表下载了也不内联
+            _hk = d.get("honk") if isinstance(d.get("honk"), dict) else {}
+            _sc = _hk.get("scenarios") if isinstance(_hk.get("scenarios"), dict) else {}
+            _ab = d.get("adblock") if isinstance(d.get("adblock"), dict) else {}
+            if _hk.get("preset", True) and _sc.get("ads", True) and any(
+                    isinstance(l, dict) and l.get("enabled", True) for l in _ab.get("lists") or []):
+                _iv = max(int(_ab.get("interval") or 86400), 3600)
+                if time.time() - max(ab_last_update(), SCHED["done"].get("adblock", 0)) >= _iv:
+                    due.append("adblock")
             mins = int(sc.get("latency") or 0)
             if mins and time.time() - SCHED["done"].get("latency", 0) >= mins * 60:
                 due.append("latency")
@@ -12255,7 +12270,7 @@ def sched_loop():
             except Exception as e:
                 print("background image error", e, flush=True)
             for k in due:
-                if k == "latency":
+                if k in ("latency", "adblock"):
                     SCHED["done"][k] = time.time()
                 srcs = dict(pend) if k == "sub_update" else {}
                 if k == "sub_update":
