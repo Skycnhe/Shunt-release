@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.4.17"
+PANEL_VERSION = "9.4.18"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -248,12 +248,15 @@ AB_DIR = os.path.join(CONF_DIR, "adblock")
 AB_STATS_FILE = os.path.join(PANEL_DIR, "adblock_stats.json")
 LEASE_FILES = ["/var/lib/misc/dnsmasq.leases", "/tmp/dhcp.leases", "/var/lib/dnsmasq/dnsmasq.leases"]
 
-DEFAULT_EXCLUDE = "剩余|到期|官网|流量|过期|Expire|Traffic"
+# 订阅信息节点过滤（与 HonkLoom 对齐）：只作新订阅的默认值，已保存的订阅 exclude 不覆盖
+DEFAULT_EXCLUDE = "官网|剩余|流量|套餐|免费|订阅|到期|过期|重置|直连|续费|应急|公告|通知|网址|客服|Expire|Traffic"
 PROXY_MODES = ("tproxy", "tun", "off")
 DEFAULT_FAKE_FILTER = ["*.lan", "+.local", "+.msftconnecttest.com", "+.msftncsi.com", "time.*.com", "ntp.*.com", "+.ntp.org",
                        "+.stun.*.*", "+.market.xiaomi.com", "localhost.ptlogin2.qq.com"]
-DNS_DEFAULT = {"direct": ["https://doh.pub/dns-query", "https://dns.alidns.com/dns-query"],
-               "proxy": ["https://1.1.1.1/dns-query#🚀 节点选择", "https://dns.google/dns-query#🚀 节点选择"],
+# 默认上游与 HonkLoom 对齐：国内阿里 223.5.5.5 DoH 直连、国外 Google 8.8.8.8 DoH 经节点选择组；
+# 只作新装默认值，用户已配置的 DNS 不覆盖（honk 每组只用第一个上游，列多个也不生效）
+DNS_DEFAULT = {"direct": ["https://223.5.5.5/dns-query"],
+               "proxy": ["https://8.8.8.8/dns-query#🚀 节点选择"],
                "default": ["223.5.5.5", "119.29.29.29"], "pserver": [], "mode": "fake-ip", "fake_filter": DEFAULT_FAKE_FILTER,
                "cache": "arc", "policy": True, "respect_rules": True, "block_bypass": False, "hosts": [], "policies": []}
 # 局域网主机名（NAS / 打印机 / 路由器等）：只有主路由（DHCP 服务器）的 DNS 认识。以前它们按 geosite:private 交给公共 DoH
@@ -352,7 +355,7 @@ AB_PRESETS = [
 TUN_DEFAULT = {"stack": "auto", "device": "Meta", "auto_redirect": True, "strict_route": False,
                "mtu": 9000, "quic_block": True, "mss_clamp": False}
 GROUPS_DEFAULT = {"type": "url-test", "lb": True, "rr": True, "auto": True, "strategy": "consistent-hashing", "interval": 60,
-                  "tolerance": 50, "url": "https://www.gstatic.com/generate_204", "extra": True, "other": True, "lazy": True,
+                  "tolerance": 50, "url": "http://www.gstatic.com/generate_204", "extra": True, "other": True, "lazy": True,
                   "lgbm": False}
 SCHED_DEFAULT = {"sub_update": "04:00", "core_restart": "", "geo_update": "", "latency": 0}
 DEFAULT = {"secret": "", "mode": "rule", "tproxy": True, "subs": [], "rules": [],
@@ -366,6 +369,7 @@ TESTS = [
     {"name": "YouTube", "url": "https://www.youtube.com/generate_204"},
     {"name": "Telegram", "url": "https://api.telegram.org"},
     {"name": "GitHub", "url": "https://github.com"},
+    {"name": "Claude", "url": "https://api.anthropic.com"},
     {"name": "百度", "url": "https://www.baidu.com"},
     {"name": "淘宝", "url": "https://www.taobao.com"},
 ]
@@ -379,7 +383,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.4.17"
+PANEL_VERSION = "9.4.18"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -412,7 +416,7 @@ GROUP_TYPES = ("select", "url-test", "fallback", "load-balance")
 LB_STRATEGIES = ("consistent-hashing", "round-robin")  # 自定义负载均衡组：一致性哈希（同一域名固定节点）/ 轮询（每条新连接换下一个节点）
 SIDE_GROUPS = [G_YT, G_GG, G_TG, G_AI, G_NF, G_FINAL]
 BUILTIN_POLICIES = {"DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"}
-HC = "https://www.gstatic.com/generate_204"
+HC = "http://www.gstatic.com/generate_204"  # 节点测速地址（与 HonkLoom 对齐：http 免 TLS 握手，timeout 5000）
 # 直连测速用国内地址（DIRECT 是国内直连，测谷歌没有意义）；第一个不可用时试下一个
 # 直连测速地址：与概览「百度」卡片同一个地址、同一种测法，两处数字才可比
 DIRECT_HC = "https://www.baidu.com"
@@ -1160,6 +1164,17 @@ def parse_hysteria(line):
     return p
 
 
+def parse_juicity(line):
+    qs, host, port, name, user, pw = link_parts(line)
+    p = {"name": name, "type": "juicity", "server": host, "port": int(port), "uuid": user, "password": pw or "",
+         "udp": True}
+    common_tls(p, qs, "sni")
+    p.pop("client-fingerprint", None)
+    if q1(qs, "congestion_control", "congestion-control"):
+        p["congestion-controller"] = q1(qs, "congestion_control", "congestion-control")
+    return p
+
+
 def parse_socks(line):
     qs, host, port, name, user, pw = link_parts(line, first_port=True)
     if pw is None and user and ":" not in user:  # socks://base64(user:pass)@host:port
@@ -1179,6 +1194,7 @@ def parse_socks(line):
 
 LINK_PARSERS = {"vmess": parse_vmess, "ss": parse_ss, "vless": parse_vless, "trojan": parse_trojan, "hysteria2": parse_hysteria2,
                 "hy2": parse_hysteria2, "tuic": parse_tuic, "anytls": parse_anytls, "hysteria": parse_hysteria, "hy": parse_hysteria,
+                "juicity": parse_juicity,
                 "socks": parse_socks, "socks5": parse_socks, "socks5h": parse_socks}
 
 
@@ -3877,8 +3893,8 @@ _HONK_GROUP_TAGS = {"proxy", "auto", "manual", "ai_service", "streaming", "direc
 HONK_POLICIES = ("selector", "urltest", "fallback", "loadbalance")
 # 实测 beta.7 节点协议只有 socks5/socks4/socks4a/ss/trojan/anytls/vmess/vless/hysteria2/hysteria/hy2/tuic/juicity，
 # http/https 代理节点会让整份配置 fatal，只能跳过
-_HONK_LINK_SCHEMES = {"ss", "vmess", "vless", "trojan", "hysteria2", "hy2", "tuic", "anytls",
-                      "socks", "socks5", "socks5h"}
+_HONK_LINK_SCHEMES = {"ss", "vmess", "vless", "trojan", "hysteria2", "hy2", "hysteria", "hy", "tuic", "anytls",
+                      "juicity", "socks", "socks5", "socks5h"}  # ssr / snell 不在白名单，跳过
 
 
 def honk_region_code(name):
@@ -3934,13 +3950,15 @@ def honk_cfg(d):
     gn = raw.get("group_nodes") if isinstance(raw.get("group_nodes"), dict) else {}
     # 迁移：旧版设置页没有测速间隔输入框，每次保存预设都自动写入旧默认 300；
     # 无 tolerance 键且间隔为 300 的视为旧默认，迁到新默认 60。用户在新设置页保存过
-    # （带 tolerance 键）后，300 是明确选择，保留不覆盖。容差新键默认 20ms。
+    # （带 tolerance 键）后，300 是明确选择，保留不覆盖。容差默认 50ms（与 HonkLoom 对齐；已保存的值不覆盖）。
+    # check_interval 保留面板默认 60s，不照抄 HonkLoom 的 300s：故障转移 / urltest 的空窗就是测速间隔，
+    # 300s 意味着节点挂了最长 5 分钟才切走（用户实测断流问题），60s 是已验证的取舍；用户可自行改大。
     ci = _int("check_interval", 60, 30, 3600)
     if ci == 300 and "tolerance" not in raw:
         ci = 60
     out = {"preset": bool(raw.get("preset", True)), "scenarios": sc,
            "check_interval": ci,
-           "tolerance": _int("tolerance", 20, 0, 1000),
+           "tolerance": _int("tolerance", 50, 0, 1000),
            "fast_top": _int("fast_top", FAST_TOP_DEFAULT, 0, 100),
            "dns_cache": bool(raw.get("dns_cache", True)),
            "dns_cache_ttl": _int("dns_cache_ttl", 600, 0, 86400),
@@ -4148,6 +4166,30 @@ def _honk_uri_from_proxy(p, name):
     if t == "anytls":
         q = _honk_tls_params(p, "sni")
         return f"anytls://{quote(str(p.get('password') or ''), safe='')}@{hp}{_honk_qs(q)}{frag}"
+    if t == "juicity":
+        q = {}
+        sni = p.get("sni") or p.get("servername")
+        if sni:
+            q["sni"] = str(sni)
+        if p.get("skip-cert-verify"):
+            q["allow_insecure"] = "1"
+        if p.get("congestion-controller") or p.get("congestion_control"):
+            q["congestion_control"] = str(p.get("congestion-controller") or p.get("congestion_control"))
+        user = quote(str(p.get("uuid") or ""), safe="")
+        pw = quote(str(p.get("password") or ""), safe="")
+        return f"juicity://{user}:{pw}@{hp}{_honk_qs(q)}{frag}"
+    if t in ("hysteria", "hy"):
+        q = _honk_tls_params(p, "sni")
+        q.pop("fp", None)
+        if p.get("auth-str") or p.get("auth"):
+            q["auth"] = str(p.get("auth-str") or p.get("auth"))
+        if p.get("obfs"):
+            q["obfsParam"] = str(p["obfs"])
+        if p.get("up"):
+            q["upmbps"] = str(p["up"]).split()[0]
+        if p.get("down"):
+            q["downmbps"] = str(p["down"]).split()[0]
+        return f"hysteria://{hp}{_honk_qs(q)}{frag}"
     if t == "http":
         raise ValueError("http 代理协议 honk 不支持")
     if t == "socks5":
@@ -4242,10 +4284,15 @@ def _honk_uri_key(uri):
             raw += "=" * (-len(raw) % 4)
             j = json.loads(base64.b64decode(raw).decode("utf-8", "ignore"))
             j.pop("ps", None)
+            if isinstance(j.get("add"), str):
+                j["add"] = j["add"].lower()
             return "vmess://" + json.dumps(j, sort_keys=True, ensure_ascii=False)
         except Exception:
             pass
     base = u.split("#", 1)[0]
+    m = re.match(r"^([A-Za-z][\\w+.\\-]*)://([^@/?#]*@)?(\\[[^\\]]*\\]|[^:/?#]*)(.*)$", base, re.S)
+    if m:  # 指纹去备注、scheme / host 小写（凭据大小写敏感，不动 userinfo）
+        base = m.group(1).lower() + "://" + (m.group(2) or "") + m.group(3).lower() + m.group(4)
     if "?" in base:
         head, qs = base.split("?", 1)
         base = head + "?" + "&".join(sorted(qs.split("&")))
@@ -4681,7 +4728,7 @@ def build_honk(d):
                 break
         else:
             other_tags.append(n["tag"])
-    auto_tol = int(hc.get("tolerance", 20))  # urltest 容差（ms）：新节点快过容差才切换，默认 20
+    auto_tol = int(hc.get("tolerance", 50))  # urltest 容差（ms）：新节点快过容差才切换，默认 50（HonkLoom 同）
     ai_tags = [t for c in ("us", "jp", "sg") for t in region_tags[c]] or list(all_tags)
     media_tags = [t for c in ("hk", "tw", "jp", "sg", "us") for t in region_tags[c]] or list(all_tags)
     emit_regions = []
@@ -4766,8 +4813,14 @@ def build_honk(d):
     for entry in customs:
         tags, marker = _resolve_custom(entry["cg"]["name"], ())
         entry["tags"], entry["marker"] = tags, marker
-        if tags or marker:
+        if tags or marker or nodes:
+            # 显式范围（成员 / 筛选正则 / 勾选节点）空匹配也照常生成组：filter 写 __honk_empty__、
+            # final direct，规则指向它就直连，不膨胀成全部节点、也不回退 proxy（与 HonkLoom 对齐）。
+            # 没有任何节点时不生成（整份配置只有 proxy 空组，规则回退 proxy 直连）
             emitted_customs.append(entry)
+            if not tags and not marker:
+                warn.append(f"自定义组「{entry['cg']['name']}」当前没有匹配的节点，已生成空组（流量直连），"
+                            "不会扩大成全部节点；订阅恢复后自动有成员")
             if marker and tags:
                 warn.append(f"自定义组「{entry['cg']['name']}」含 {'DIRECT' if marker == 'direct' else 'REJECT'} 成员："
                             f"honk 组里不能放 direct/block，已改为 final: {marker}（节点全不可用时才走它）")
@@ -4827,7 +4880,7 @@ def build_honk(d):
             "    dial_mode: domain",
             "    auto_config_kernel_parameter: true",
             f"    data_dir: {_honk_q(HONK_DIR)}",
-            f"    tcp_check_url: {_honk_q(gc.get('url') or 'https://www.gstatic.com/generate_204')}",
+            f"    tcp_check_url: {_honk_q(gc.get('url') or 'http://www.gstatic.com/generate_204')}",
             "    tcp_check_http_method: HEAD",
             f"    check_interval: {hc['check_interval']}s",
             "    bootstrap_resolver: '1.1.1.1:53', '223.5.5.5:53'",  # 双 bootstrap：国外优先、国内备用，单点被拦时节点/DoH 主机名还能解析
@@ -4891,12 +4944,14 @@ def build_honk(d):
     # 选地区竞技时 scope=地区组名，proxy 只含该地区节点并按 urltest 选最低延迟
     gp = hc["group_policies"]
     scope_tags = region_name_tags.get(hc["proxy_scope"]) if hc["proxy_scope"] else None
-    proxy_tags = scope_tags if scope_tags else all_tags
+    # 明确选了地区范围就只用该地区节点：该地区暂时没节点时生成空组（final direct），
+    # 不膨胀成全部节点（与 HonkLoom 显式范围空匹配一致）；没选范围才用全部
+    proxy_tags = scope_tags if scope_tags is not None else all_tags
     proxy_pol = hc["proxy_policy"] if nodes else "selector"
     out.append("group {")
     _group("proxy", proxy_pol, proxy_tags, tolerance=auto_tol,
            default=name_to_tag.get(hc["proxy_node"], ""),
-           comment=G_SEL + f"（policy: {proxy_pol}" + (f"，范围 {hc['proxy_scope']}" if scope_tags else "") + "）")
+           comment=G_SEL + f"（policy: {proxy_pol}" + (f"，范围 {hc['proxy_scope']}" if scope_tags is not None else "") + "）")
     if nodes:
         _group("auto", gp.get("auto", "urltest"), all_tags, tolerance=auto_tol, comment=G_AUTO,
                default=name_to_tag.get(hc["group_nodes"].get("auto", ""), ""))
@@ -5073,6 +5128,11 @@ def build_honk(d):
     out.append("routing {")
     out.append("    dip(224.0.0.0/3, 'ff00::/8') -> direct")
     out.append("    pname(honk-core) -> direct(must)")
+    # 守卫（与 HonkLoom 对齐）：本机其他代理 / DNS / 内网穿透进程、BT 下载、DSCP 标记流量一律直连，
+    # 避免代理套代理、BT 流量进节点、已标记分流的流量被二次分流
+    out.append("    pname(honkloom, AdGuardHome, mosdns, mihomo, sing-box, clash, frpc, xray, v2ray) -> direct(must)")
+    out.append("    pname(qbittorrent, transmission-da, aria2c) -> direct(must)")
+    out.append("    dscp(4) -> direct(must)")
     out.append("    pname(dnsmasq) && l4proto(udp) && dport(53) -> direct(must)")
     out.append(f"    sport({PORT}, 22) -> direct(must)")
     out.append("    l4proto(udp) && dport(123) -> direct")
@@ -6368,15 +6428,20 @@ notify.check_nodes（全部超时告警前复核）、health.run_check（节点�
 并发控制：所有调用方共用一个信号量（同时最多 PROBE_WORKERS 个单节点测速），同一节点同时只测一次（后到的等先到的结果）。
 以前每个调用方各开 32 个线程：前端「全部测速」同时测 GLOBAL 与手动选择两个组、再赶上重载后补测，路由器上会叠到上百个并发测速。
 """
+import base64
 import json
+import socket
 import threading
 import time
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from .base import BUILTIN_POLICIES, G_MANUAL, HC, mass_begin, mass_end
 from .corehttp import core, core_json
 
-PROBE_WORKERS = 8    # 逐个节点测速的全局并发上限（所有调用方合计）
+PROBE_WORKERS = 8    # 逐个节点测速的全局并发上限（所有调用方合计，与 HonkLoom 对齐：Clash API delay 并发 8）
+TCP_WORKERS = 12     # 核心不可用时 TCP 直连拨测的并发（与 HonkLoom 对齐）
+TCP_TIMEOUT = 2.5    # TCP 直连拨测超时（秒，与 HonkLoom 对齐）
+UDP_ONLY_SCHEMES = {"hysteria2", "hy2", "tuic", "juicity"}  # 纯 UDP 协议：TCP 拨不通不代表节点挂了
 PROBE_BUDGET = 90    # 默认最多用多少秒（期间按「全节点测速中」登记，看门狗暂停判定）；必须小于 base.MASS_MAX_AGE
 UI_BUDGET = 60       # 前端发起的整组测速 / 订阅 healthcheck 的补测上限（加上整组测速本身最多约 2 分钟）
 _SEM = threading.BoundedSemaphore(PROBE_WORKERS)
@@ -6547,6 +6612,72 @@ def fill_group(group, code, raw, budget=UI_BUDGET):
     out = {k: v for k, v in data.items() if k not in res}  # 组成员里的策略组等：保留核心原来的结果
     out.update({k: v for k, v in res.items() if v and v > 0})
     return 200, json.dumps(out, ensure_ascii=False).encode()
+
+
+def _node_endpoints(names):
+    """节点名 → (scheme, host, port)：从面板数据收集的节点 URI 里取（vmess 在 base64 JSON 里）。
+    取不到的节点不在结果里。只供 TCP 兜底拨测，不含凭据"""
+    want = set(names)
+    out = {}
+    try:
+        from .data import load
+        from .honk import _honk_collect_nodes
+        nodes = _honk_collect_nodes(load(), [])
+    except Exception:
+        return out
+    for n in nodes:
+        if n["name"] not in want and n["tag"] not in want:
+            continue
+        uri = n.get("uri") or ""
+        scheme = uri.split("://", 1)[0].lower() if "://" in uri else ""
+        host = port = None
+        if scheme == "vmess":
+            try:
+                raw = uri[8:].split("#", 1)[0]
+                raw += "=" * (-len(raw) % 4)
+                j = json.loads(base64.b64decode(raw).decode("utf-8", "ignore"))
+                host, port = j.get("add"), int(j.get("port") or 0)
+            except Exception:
+                host = port = None
+        elif scheme:
+            try:
+                u = urlsplit(uri)
+                host, port = u.hostname, u.port
+            except ValueError:
+                host = port = None
+        if host and port:
+            out[n["name"]] = (scheme, str(host), int(port))
+            out.setdefault(n["tag"], out[n["name"]])
+    return {k: v for k, v in out.items() if k in want}
+
+
+def tcp_probe_nodes(names, endpoints=None):
+    """核心不可用时的兜底测速（与 HonkLoom 对齐）：TCP 直连拨测节点服务器，并发 12、超时 2.5 秒。
+    返回 {节点: {"delay": 毫秒|0|None, "udp_only": bool, "mode": "tcp"}}；
+    hy2/tuic/juicity 是纯 UDP 协议，TCP 拨不通只标 udp_only，不判死。
+    这是直连 RTT、不是经代理延迟：不写延迟缓存、不参与低延迟优选，只作核心挂了时的参考"""
+    names = list(dict.fromkeys(n for n in names if isinstance(n, str) and n))
+    eps = endpoints if endpoints is not None else _node_endpoints(names)
+    out = {n: {"delay": None, "udp_only": False, "mode": "tcp"} for n in names}
+    todo = [n for n in names if n in eps]
+    if not todo:
+        return out
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(n):
+        scheme, host, port = eps[n]
+        t0 = time.monotonic()
+        try:
+            with socket.create_connection((host, port), timeout=TCP_TIMEOUT):
+                pass
+            return n, max(1, int((time.monotonic() - t0) * 1000)), False
+        except OSError:
+            return n, 0, scheme in UDP_ONLY_SCHEMES
+
+    with ThreadPoolExecutor(min(TCP_WORKERS, len(todo))) as ex:
+        for n, delay, udp_only in ex.map(one, todo):
+            out[n] = {"delay": delay, "udp_only": udp_only, "mode": "tcp"}
+    return out
 '''
 _SRC['shunt.yaml_lite'] = '''"""极简 YAML 读取（只为解析 Clash 订阅里的 proxies 列表；面板保持零依赖）"""
 import copy, json, re
@@ -6894,6 +7025,8 @@ from .notify import core_alive
 
 _DEBUG_LOCK = threading.Lock()  # sub-debug.txt 并发写保护
 SUBS_WAIT = 180  # 并发更新订阅整体最多等这么多秒
+SUB_TIMEOUT = 20  # 单次订阅下载超时（秒，与 HonkLoom 对齐）
+SUB_MAX = 5 << 20  # 订阅内容上限 5MB（与 HonkLoom 对齐）：超限明确报错保留旧节点，不静默截断解析出一半节点
 
 
 _LOADER = None
@@ -7083,8 +7216,11 @@ def _sub_get(url, ua):
             continue
         req = urllib.request.Request(url, headers={"User-Agent": ua})
         try:
-            with proxy_opener(use_proxy).open(req, timeout=30) as r:
-                return read_full(r, 20 << 20).decode("utf-8", "ignore")
+            with proxy_opener(use_proxy).open(req, timeout=SUB_TIMEOUT) as r:
+                raw = read_full(r, SUB_MAX + 1)
+                if len(raw) > SUB_MAX:
+                    raise IOError("订阅内容超过 5MB 上限，已保留上次的节点")
+                return raw.decode("utf-8", "ignore")
         except Exception as e:
             last = e
     raise IOError(str(last)[:120])
@@ -7151,8 +7287,10 @@ def fetch_sub(s, gh=""):
                 # 每次新建 Request：走代理失败后 urllib 已把代理地址写进 Request，复用会让「直连重试」仍然连到代理
                 req = urllib.request.Request(s["url"], headers={"User-Agent": ua})
                 try:
-                    with proxy_opener(use_proxy).open(req, timeout=30) as r:
-                        data = read_full(r, 20 << 20)
+                    with proxy_opener(use_proxy).open(req, timeout=SUB_TIMEOUT) as r:
+                        data = read_full(r, SUB_MAX + 1)
+                        if len(data) > SUB_MAX:
+                            raise IOError("订阅内容超过 5MB 上限")
                         info = r.headers.get("subscription-userinfo") or ""
                     break
                 except Exception as e:
@@ -15866,7 +16004,7 @@ from .notify import WD
 from .latency import BG_FILE, bg_type, note_pick
 from .unlock import unlock_test
 from .logstream import core_stream, ticket_use
-from .nodeprobe import UI_BUDGET, fill_group, probe_nodes
+from .nodeprobe import UI_BUDGET, fill_group, probe_nodes, tcp_probe_nodes
 from .access import acl_cfg, host_name, host_ok, ip_is_lan
 from .auth import request_ok as auth_request_ok
 from .static import MANIFEST, STATIC_TYPES, static_file
@@ -16188,7 +16326,14 @@ class H(NodesAPI, SubsAPI, RulesAPI, SysAPI, BaseHTTPRequestHandler):
                     return self.send(404, {"message": "订阅不存在"})
                 res = probe_nodes(nodes, UI_BUDGET)
                 if nodes and all(v is None for v in res.values()):
-                    return self.send(502, {"message": "核心无应答，测速没有结果"})
+                    # 核心不可用：TCP 直连拨测兜底（并发 12 / 2.5s），只报参考结果，
+                    # 不写延迟缓存、不冒充经代理延迟（与 HonkLoom 的 tcp 模式一致）
+                    tcp = tcp_probe_nodes(nodes)
+                    alive = sum(1 for v in tcp.values() if v["delay"])
+                    udp = sum(1 for v in tcp.values() if v["udp_only"])
+                    return self.send(502, {"message": f"核心无应答，测速没有结果；TCP 直连拨测参考："
+                                                      f"{alive}/{len(nodes)} 个节点服务器可达"
+                                                      + (f"，{udp} 个纯 UDP 节点（hy2/tuic/juicity）TCP 测不了" if udp else "")})
                 return self.send(204, b"")
             m_gd = re.match(r"^/group/([^/?]+)/delay$", sub) if m == "GET" else None
             if m_gd:

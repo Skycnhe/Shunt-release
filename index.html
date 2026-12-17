@@ -188,6 +188,7 @@ pre{background:var(--pre);padding:12px;border-radius:14px;max-height:65vh;overfl
 .lb:hover{background:var(--b2h)}.lb:disabled{opacity:.3;cursor:default}.lb.del{color:var(--bad)}
 .ladd{margin-top:6px}.ladd input{padding:6px 10px}
 .qs{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.qs-tabs{margin-top:10px;max-width:100%}.qs-tabs button{padding:4px 10px;font-size:12px}
 .qs .node{min-width:150px;flex:1 1 150px;max-width:240px}
 @media (max-width:720px){.lrow{padding:4px 4px 4px 6px;gap:4px}.lrow .grip{display:none}.lb{width:24px;height:24px}.qs .node{max-width:none}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
@@ -1254,7 +1255,8 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
     <div class="ovpair">
       <div class="o6 card" id="ovheat"><div class="row"><div class="sp"><h3 style="margin:0">地区延迟</h3><div class="mut small" style="margin-top:2px">各地区竞技组成员的最近一次延迟，越绿越快；点击一行查看该地区的节点</div></div><a class="btn g sm" onclick="go('节点')">节点</a></div>
         <div id="heat" class="heat"><div class="skel" style="height:96px;margin-top:12px"></div></div></div>
-      <div class="o7 card" id="qs-card"><div class="row"><h3 class="sp" style="margin:0">🚀 节点选择</h3><button class="btn g sm" id="qs-btn" onclick="qsTest(this)">测速</button></div>
+      <div class="o7 card" id="qs-card"><div class="row"><h3 class="sp" style="margin:0">🚀 节点选择</h3><button class="btn g sm" id="qs-fold" onclick="qsFold()" title="折叠后只显示当前出口">收起</button><button class="btn g sm" id="qs-btn" onclick="qsTest(this)">测速</button></div>
+        <div id="qs-tabs" class="seg qs-tabs" role="tablist" aria-label="出口分组"></div>
         <div id="qs-now" class="mut small w qs-now"></div>
         <div id="qs" class="qs"><div class="node skel"></div><div class="node skel"></div><div class="node skel"></div><div class="node skel"></div><div class="node skel"></div><div class="node skel"></div></div></div>
     </div>
@@ -1889,19 +1891,43 @@ async function testGroupKeep(g){const fx=PROXIES[g]?.fixed;
   if(fx)try{await core('/proxies/'+encodeURIComponent(g),'PUT',{name:fx})}catch(e){}}
 // 面板合并 /proxies 与订阅节点，并用缓存补上核心暂时没有的延迟（重载 / 重启后核心记录会清空）
 async function loadPX(){const j=await api('/api/px');return j.proxies||{}}
+// 概览出口卡：分组标签页（节点选择 + 各服务组，带成员数），点节点即切换该组出口；
+// 服务组选单个节点 = 固定为手动选择（与节点页同一逻辑），折叠后只留当前出口一行
+const QS_GROUPS=[SEL,'📹 YouTube','🤖 AI 服务','🔍 Google','📲 Telegram','🎬 Netflix','🐟 漏网之鱼'];
+let QS_G=localStorage.getItem('shunt_ov_group')||SEL,QS_FOLD=localStorage.getItem('shunt_ov_qsfold')==='1';
+function qsFold(){QS_FOLD=!QS_FOLD;localStorage.setItem('shunt_ov_qsfold',QS_FOLD?'1':'0');qsFoldApply()}
+function qsFoldApply(){const f=$('#qs-fold');if(f)f.textContent=QS_FOLD?'展开':'收起';
+  const t=$('#qs-tabs'),q=$('#qs');if(t)t.classList.toggle('hide',QS_FOLD);if(q)q.classList.toggle('hide',QS_FOLD)}
+function qsTab(g){QS_G=g;localStorage.setItem('shunt_ov_group',g);loadQS()}
 async function loadQS(){let px;try{px=await loadPX()}catch(e){$('#qs-card').classList.add('hide');return}
   try{const j=await api('/api/direct_delay');if(j.ms>0)DIRECT_D=j.ms}catch(e){}
   const g=px[SEL];$('#qs-card').classList.toggle('hide',!g);PROXIES=px;renderHeat(px);if(!g)return;
-  const ch=nowChain(SEL);$('#qs-now').textContent=ch.length?'当前：'+ch.join(' → ')+(PROXIES[ch[0]]?.type==='LoadBalance'?'　⚠ 主出口是负载均衡，建议改用竞技组':''):'';$('#qs-now').title=PROXIES[ch[0]]?.type==='LoadBalance'&&typeof LB_TIP==='string'?LB_TIP:'';loadOvTopo();{const last=ch[ch.length-1]||'',d=last&&!isGroup(last)?lastDelay(last):undefined;$('#ip-node').textContent=last||'-';$('#ip-node').title=ch.join(' → ');$('#ip-node-d').textContent=last&&isGroup(last)?(PROXIES[last]?.type==='LoadBalance'?'负载均衡，按连接分到多个节点':''):(d?d+' ms':'');
+  const ch=nowChain(SEL);loadOvTopo();{const last=ch[ch.length-1]||'',d=last&&!isGroup(last)?lastDelay(last):undefined;$('#ip-node').textContent=last||'-';$('#ip-node').title=ch.join(' → ');$('#ip-node-d').textContent=last&&isGroup(last)?(PROXIES[last]?.type==='LoadBalance'?'负载均衡，按连接分到多个节点':''):(d?d+' ms':'');
     const xd=$('#ip-node-d');if(xd)xd.className='exd'+(d?' pillv '+dcls(d):'');const ec=$('#ex-chain');
     if(ec)ec.textContent=(ch.length>1?ch.slice(0,-1).join(' → ')+' →':'')||(ch.length?'':'核心未运行或没有「🚀 节点选择」')}renderRoute();
-  const tested=grpTested(g.all);
-  $('#qs').innerHTML=g.all.map(n=>{if(HIDEDEAD&&isHideable(n,g.now,tested))return '';const d=lastDelay(n),p=px[n]||{},sub=p.now?'→ '+p.now:(p.type==='LoadBalance'?'负载均衡':'');
-    return `<div class="node ${n===g.now?'sel':''}" onclick="qsPick(${jsq(n)})" title="${esc(n)}"><div class="n">${esc(n)}</div><div class="d"><span class="mut" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(sub)}</span><span class="${dcls(d)}">${dtxt(d)}</span></div></div>`}).join('')}
+  const tabs=QS_GROUPS.filter(n=>px[n]&&px[n].all);
+  if(!tabs.includes(QS_G))QS_G=SEL;
+  $('#qs-tabs').innerHTML=tabs.map(n=>`<button class="${n===QS_G?'on':''}" role="tab" aria-selected="${n===QS_G}" onclick="qsTab(${jsq(n)})" title="${esc(n)}：${px[n].all.length} 个成员">${esc(n)} · ${px[n].all.length}</button>`).join('');
+  const grp=px[QS_G],gch=nowChain(QS_G);
+  $('#qs-now').textContent=gch.length?'当前：'+gch.join(' → ')+(PROXIES[gch[0]]?.type==='LoadBalance'?'　⚠ 主出口是负载均衡，建议改用竞技组':''):'';
+  $('#qs-now').title=PROXIES[gch[0]]?.type==='LoadBalance'&&typeof LB_TIP==='string'?LB_TIP:'';
+  qsFoldApply();
+  if(!grp.all.length){$('#qs').innerHTML=`<div class="empty"><div class="et">「${esc(QS_G)}」当前没有可用节点</div><div class="mut small">该组的成员范围暂时匹配不到节点，流量按直连走，不会扩大成全部节点。去订阅页更新订阅，或在策略组页调整范围</div><button class="btn g sm" onclick="go('订阅')">去更新订阅</button></div>`;return}
+  const tested=grpTested(grp.all);
+  $('#qs').innerHTML=grp.all.map(n=>{if(HIDEDEAD&&isHideable(n,grp.now,tested))return '';const d=lastDelay(n),p=px[n]||{},sub=p.now?'→ '+p.now:(p.type==='LoadBalance'?'负载均衡':(p.type||''));
+    return `<div class="node ${n===grp.now?'sel':''}" onclick="qsPick(${jsq(n)})" title="${esc(n)}"><div class="n">${esc(n)}</div><div class="d"><span class="mut" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(sub)}</span><span class="${dcls(d)}">${dtxt(d)}</span></div></div>`}).join('')}
 // 按名字切换（不按序号）：从节点页切回概览时 PROXIES 已被节点页换成新数据、这里的列表还没重画，序号会指到别的组
-async function qsPick(n){if(typeof n!=='string'||!n)return;if(typeof lbConfirm==='function'&&!lbConfirm(SEL,n))return;try{await core('/proxies/'+encodeURIComponent(SEL),'PUT',{name:n});toast(SEL+' → '+n);loadQS()}catch(e){toast(e.message)}}
+async function qsPick(n){if(typeof n!=='string'||!n)return;const g=QS_G;
+  if(typeof lbConfirm==='function'&&!lbConfirm(g,n))return;
+  try{if(g!==SEL&&typeof SVC!=='undefined'&&SVC[g]&&!isGroup(n)){
+      // 服务组选单个节点：固定该服务组为手动选择（与节点页 pickName 同一路径，热重载不断流）
+      toast('正在切换并重载核心…');
+      const j=await api('/api/proxy-policy','POST',{policy:'selector',scope:'',node:n,tag:SVC[g][0]});toast(j.message);
+      await loadState().catch(()=>{});
+    }else{await core('/proxies/'+encodeURIComponent(g),'PUT',{name:n});toast(g+' → '+n)}
+    loadQS()}catch(e){toast(e.message)}}
 async function qsTest(b){b.disabled=true;b.classList.add('busy');b.textContent='测速中…';
-  const gs=[SEL].concat((PROXIES[SEL]?.all||[]).filter(n=>PROXIES[n]?.all));
+  const gs=[QS_G].concat((PROXIES[QS_G]?.all||[]).filter(n=>PROXIES[n]?.all));
   await Promise.all(gs.map(testGroupKeep));
   b.disabled=false;b.classList.remove('busy');b.textContent='测速';loadQS()}
 // 迷你曲线：平滑折线 + 渐变填充，null 视为缺数据跳过
@@ -2087,7 +2113,7 @@ const grpTested=list=>list.some(n=>!isGroup(n)&&(lastDelay(n)||0)>0);
 const isHideable=(n,now,tested)=>n!==now&&!isGroup(n)&&(isDead(n)||(tested&&lastDelay(n)===undefined));
 function toggleDead(){HIDEDEAD=!HIDEDEAD;localStorage.setItem('mp_hidedead',HIDEDEAD?'1':'0');renderGroups();if(TAB==='概览')loadQS()}
 let GOPEN=(()=>{try{const o=JSON.parse(localStorage.getItem('mp_gopen')||'{}');return o&&typeof o==='object'&&!Array.isArray(o)?o:{}}catch{return {}}})();
-const HCURL='https://www.gstatic.com/generate_204';
+const HCURL='http://www.gstatic.com/generate_204';  // 节点测速地址：http 免 TLS 握手（timeout 5000）
 const GT={Selector:'手动选择',URLTest:'自动测速',Fallback:'故障转移',LoadBalance:'负载均衡'};
 const GTC={Selector:'k-sel',URLTest:'k-auto',Fallback:'k-fb',LoadBalance:'k-lb'};
 const LBS={'consistent-hashing':'一致性哈希','round-robin':'轮询','sticky-sessions':'粘性会话'};
