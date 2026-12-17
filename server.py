@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.4.15"
+PANEL_VERSION = "9.4.16"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -379,7 +379,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.4.15"
+PANEL_VERSION = "9.4.16"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -508,7 +508,7 @@ def log_err(where, e, tb=False):
     if tb and isinstance(e, BaseException):
         import traceback
         extra = "\\n" + "".join(traceback.format_exception(type(e), e, e.__traceback__))[-1500:]
-    print(f"[error] {where}: {msg}{extra}", flush=True)
+    print(time.strftime("%F %T"), f"[error] {where}: {msg}{extra}", flush=True)  # 带时间，方便按时间对照核心日志
 '''
 _SRC['shunt.data'] = '''"""数据"""
 import copy, hashlib, json, os, re, secrets, threading, time
@@ -2579,6 +2579,7 @@ def svc_restart(timeout=90, why="面板重启核心", cancel=None):
         if cancel is not None and cancel():
             return 1, "已取消：核心已被手动停止"
         wd_hold(timeout + 60, why)
+        print(time.strftime("%F %T"), f"[核心] 重启：{why}", flush=True)  # 每次重启核心都留一行带时间的原因（v9.4.16）
         try:
             return rc_run("restart", timeout=timeout)
         finally:
@@ -6227,10 +6228,13 @@ def _reload_core(prev, force=False):
         return True, "配置已保存；核心已手动停止，下次启动时生效"
     retest_soon()
     wd_hold(45, "honk 重载配置")
-    if not force and _hot_reload():
+    hup = "force" if force else _hup()
+    if hup == "applied":
         honk_deadman()
         return True, "honk 配置已热重载（连接不中断，60 秒断网自动回滚保护中）"
-    svc_restart(timeout=90)
+    svc_restart(timeout=90, why="应用新配置：" + {"force": "要求完整重启", "lowmem": "内存不够热重载",
+                                                  "rejected": "核心拒绝热重载", "nosig": "核心未运行",
+                                                  "timeout": "热重载未确认"}.get(hup, hup))
     for _ in range(30):
         time.sleep(1)
         if core_alive():
@@ -6238,7 +6242,7 @@ def _reload_core(prev, force=False):
     else:
         if prev is not None:
             _rollback(prev, applied=applied)
-            svc_restart(timeout=90)
+            svc_restart(timeout=90, why="新配置启动失败，撤销修改")
             return False, "honk 启动失败，已撤销本次修改（完整日志见核心日志）"
         return False, "honk 30 秒内未响应（完整日志见核心日志）"
     honk_deadman()
@@ -8719,7 +8723,7 @@ def honk_update_job(gh, force=False):
             CORE_UPD.update(ok=True, message=f"honk-core 已从 {cur or '未安装'} 更新到 {nv}（{MANUAL_NOTE}）")
             return
         _cu("重启核心", 85, "正在重启核心")
-        svc_restart(timeout=90)
+        svc_restart(timeout=90, why=f"更新 honk-core 到 {nv}")
         for _ in range(30):
             time.sleep(1)
             if core_alive():
@@ -8728,7 +8732,7 @@ def honk_update_job(gh, force=False):
             log = core_fail_log()
             if os.path.isfile(HONK_BIN + ".bak"):
                 copy_replace(HONK_BIN + ".bak", HONK_BIN)
-                svc_restart(timeout=90)
+                svc_restart(timeout=90, why="新版 honk-core 未响应，恢复原版本")
                 raise ValueError(f"新版 honk-core {nv} 30 秒内未响应，已恢复原版本。" + ("报错：" + log if log else ""))
             raise ValueError(f"新版 honk-core {nv} 30 秒内未响应（无旧版备份可恢复）。" + ("报错：" + log if log else ""))
         CORE_UPD.update(ok=True, message=f"honk-core 已从 {cur or '未安装'} 更新到 {nv}")
@@ -16236,7 +16240,7 @@ class H(NodesAPI, SubsAPI, RulesAPI, SysAPI, BaseHTTPRequestHandler):
                     os.replace(tmp, HONK_BIN + ".bak")
                     manual = WD["manual_stop"]
                     if not manual:
-                        svc_restart(timeout=90)
+                        svc_restart(timeout=90, why="回滚 honk-core")
                 finally:
                     CORE_UPD["busy"] = False
                 return self.reply(True, f"已回滚到 honk-core {honk_version()}" + (f"（{MANUAL_NOTE}）" if manual else ""))
@@ -16272,7 +16276,7 @@ import os, signal, ssl, sys, threading, time
 
 from .errlog import log_err
 from . import adblock, stats
-from .base import CERT, KEY, PANEL_DIR, PORT
+from .base import CERT, KEY, PANEL_DIR, PANEL_VERSION, PORT
 from .data import load, update
 from .core_common import write_core_file
 from .sysopt import opt_fix_ulimit, opt_migrate_confd, rfile
@@ -16388,6 +16392,7 @@ def main():
         ok, out = gen_cert()
         print(out)
         sys.exit(0 if ok else 1)
+    print(time.strftime("%F %T"), f"[面板] 启动 v{PANEL_VERSION}", flush=True)  # 面板每次启动留一行，对照日志查「面板为什么重启」（v9.4.16）
     d = load()
     try:  # v6.8.2 起没有登录会话，删掉旧版留下的会话文件
         os.remove(os.path.join(PANEL_DIR, "sessions.json"))
