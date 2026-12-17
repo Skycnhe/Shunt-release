@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.4.19"
+PANEL_VERSION = "9.4.20"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -345,13 +345,23 @@ AB_PRESETS = [
      "dsc": "三星 / LG / 索尼等电视界面广告与回传"},
     {"cat": "国外 · 网页", "name": "AdGuard DNS filter", "url": "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt", "big": "约 19 万条",
      "dsc": "国外网站、App 广告综合"},
-    {"cat": "国外 · 网页", "name": "EasyList", "url": "https://easylist.to/easylist/easylist.txt",
-     "dsc": "Adblock Plus 默认列表（只取整域名规则）"},
+    {"cat": "国外 · 网页", "name": "EasyList", "url": "https://easylist.to/easylist/easylist.txt", "big": "有效约 4.8 万条",
+     "dsc": "Adblock Plus 默认列表（只取整域名规则；超过内联上限，honk 版不生效）"},
+    {"cat": "国外 · 网页", "name": "AdAway（小列表）", "url": "https://adguardteam.github.io/HostlistsRegistry/assets/filter_2.txt",
+     "dsc": "国外广告域名小列表，有效约 6500 条，默认已订阅，可关"},
+    {"cat": "国外 · 悬浮 / 弹窗", "name": "AdGuard 悬浮弹窗", "url": "https://adguardteam.github.io/HostlistsRegistry/assets/filter_59.txt",
+     "dsc": "悬浮 / 弹窗广告域名，约 1000 条，默认已订阅，可关"},
     {"cat": "国外 · 网页", "name": "HaGeZi Multi", "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/multi.txt", "big": "约 19 万条",
      "dsc": "广告 + 追踪 + 恶意域名，覆盖更广"},
     {"cat": "国外 · 隐私", "name": "EasyPrivacy", "url": "https://easylist.to/easylist/easyprivacy.txt", "dsc": "国外统计与追踪"},
     {"cat": "国外 · 隐私", "name": "Frogeye 一方追踪", "url": "https://hostfiles.frogeye.fr/firstparty-trackers.txt",
      "dsc": "伪装成网站子域名的追踪器"}]
+# v9.4.20 默认订阅的国外小列表（实测有效条数均 ≤2 万内联上限）：AdAway 约 6540 条 + 悬浮弹窗约 1004 条。
+# OISD Small（约 6.9 万）、EasyList（约 4.8 万）、CJX Lite（整域名仅 1 条）都不适合，不加。
+# 首次升级由 data.normalize 一次性加入（ab_rev），之后用户删掉 / 关掉不再加回
+AB_SEED = [
+    {"name": "AdAway（小列表）", "url": "https://adguardteam.github.io/HostlistsRegistry/assets/filter_2.txt"},
+    {"name": "AdGuard 悬浮弹窗", "url": "https://adguardteam.github.io/HostlistsRegistry/assets/filter_59.txt"}]
 TUN_DEFAULT = {"stack": "auto", "device": "Meta", "auto_redirect": True, "strict_route": False,
                "mtu": 9000, "quic_block": True, "mss_clamp": False}
 GROUPS_DEFAULT = {"type": "url-test", "lb": True, "rr": True, "auto": True, "strategy": "consistent-hashing", "interval": 60,
@@ -383,7 +393,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.4.19"
+PANEL_VERSION = "9.4.20"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -519,7 +529,7 @@ import copy, hashlib, json, os, re, secrets, threading, time
 
 from .base import (
     AUTO_SUFFIX, AUTO_TAIL, AUTO_TAIL_OLD, DATA_FILE, DEFAULT, G_AUTO, G_OTHER, G_SEL, LB_PREFIX, LB_SUFFIX, LB_TAIL, LEGACY_AUTO, LOCK,
-    PANEL_DIR, PROXY_MODES, REGIONS, SCHEMA, TESTS
+    AB_SEED, PANEL_DIR, PROXY_MODES, REGIONS, SCHEMA, TESTS
 )
 from .ruleutil import dns_policy_of, rule_policy_index
 OLD_PW_KEYS = ("password", "pw_hash", "pw_default")
@@ -675,6 +685,16 @@ def normalize(d):
         if sc is not None and not sc.get("sub_update"):
             sc["sub_update"] = "04:00"
         d["sched_rev"] = 1
+        dirty = True
+    if int(d.get("ab_rev") or 0) < 1:  # v9.4.20 国外去广告 + 悬浮弹窗小列表默认订阅一次；之后删掉 / 关掉不再加回
+        ab = d.get("adblock") if isinstance(d.get("adblock"), dict) else None
+        if ab is not None and isinstance(ab.get("lists"), list):
+            have = {str(l.get("url") or "") for l in ab["lists"] if isinstance(l, dict)}
+            for seed in AB_SEED:
+                if seed["url"] not in have:
+                    ab["lists"].append({"id": hashlib.md5(seed["url"].encode()).hexdigest()[:8],
+                                         "name": seed["name"], "url": seed["url"], "enabled": True})
+        d["ab_rev"] = 1
         dirty = True
     if any(k in d for k in OLD_PW_KEYS):  # v6.8.2 起面板不再有密码：清掉旧版留下的密码字段
         for k in OLD_PW_KEYS:
@@ -10724,7 +10744,7 @@ def norm_domain(s):
 
 # 元素隐藏 / 脚本注入规则（example.com##.ad、#@#、#?#、#$#、#%#）：只作用于页面元素，不能当成整站拦截
 COSMETIC_RX = re.compile(r"#[@$?%]{0,3}#")
-AB_PARSER = 4  # 解析器版本：变了就让已下载的列表尽快按新规则重新转换（见 schedule.ab_last_update）
+AB_PARSER = 5  # 解析器版本：变了就让已下载的列表尽快按新规则重新转换（见 schedule.ab_last_update）
 
 
 AB_MODS = {"important", "badfilter"}  # 能用域名规则等价表达的修饰符；其余（$client= / $dnstype= / $denyallow= …）整条跳过
@@ -10778,6 +10798,8 @@ def parse_filter(text, plain_suffix=False, imp=None):
                 continue
             allow, pipes, dom, mods = m.groups()
             mset = {x.strip() for x in (mods or "").split(",")} - {""}
+            # $dnsrewrite=ad-block.* 是 AdGuard DNS 弹窗列表的拦截写法，等价整域名拦截；改写到具体 IP 的不接受
+            mset = {x for x in mset if not x.startswith("dnsrewrite=ad-block")}
             if mset - AB_MODS:
                 skipped += 1  # $client= / $dnstype= / $denyallow= 等修饰符无法用域名规则等价表达
                 continue
