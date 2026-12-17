@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.4.14"
+PANEL_VERSION = "9.4.15"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -379,7 +379,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.4.14"
+PANEL_VERSION = "9.4.15"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -9752,10 +9752,7 @@ class Stats:
         with self.lock:
             b = self.bucket(time.strftime("%Y-%m-%d"))
             first = self.tot is None
-            if not first:
-                b["up"] += ut - self.tot[0] if ut >= self.tot[0] else ut  # 核心重启后计数归零
-                b["down"] += dt - self.tot[1] if dt >= self.tot[1] else dt
-            self.tot = (ut, dt)
+            pcu = pcd = 0  # 本轮各连接增量之和
             for x in c.get("connections") or []:
                 up, dn = int(x.get("upload") or 0), int(x.get("download") or 0)
                 cur[x["id"]] = (up, dn)
@@ -9765,6 +9762,8 @@ class Stats:
                 du, dd = max(0, up - pu), max(0, dn - pd)
                 if not du and not dd:
                     continue
+                pcu += du
+                pcd += dd
                 src = (x.get("metadata") or {}).get("sourceIP") or "?"
                 node = (x.get("chains") or ["DIRECT"])[0]
                 for key, k in (("dev", src), ("node", node)):
@@ -9774,9 +9773,22 @@ class Stats:
                     e = m.setdefault(k, [0, 0])
                     e[0] += du
                     e[1] += dd
+            if not first:
+                # 当天累计：核心累计计数的增量与各连接增量取大。累计计数变小（核心重启 / 热重载，
+                # 或 honk 的 uploadTotal 只统计当前连接、连接关闭后变小）时只认连接增量，不再整段丢失或重复计入（v9.4.15）
+                tu, td = ut - self.tot[0], dt - self.tot[1]
+                b["up"] += max(tu, pcu) if tu >= 0 else pcu
+                b["down"] += max(td, pcd) if td >= 0 else pcd
+            self.tot = (ut, dt)
             self.conns = cur
         if time.time() - self.saved > 60:
             self.flush()
+
+    def today(self):
+        """顶栏「今日上传 / 下载」：当天累计，0 点换新的一天自动从 0 开始，核心重启不清零"""
+        with self.lock:
+            b = self.data["days"].get(time.strftime("%Y-%m-%d")) or {}
+            return int(b.get("up") or 0), int(b.get("down") or 0)
 
     def flush(self):
         with self.lock:
@@ -14580,6 +14592,8 @@ class NodesAPI:
             c = conns_snapshot(timeout=3) or {}
             out.update(upTotal=int(c.get("uploadTotal") or 0), downTotal=int(c.get("downloadTotal") or 0))
         out.pop("_nototal", None)
+        if stats.STATS:  # 顶栏显示当天累计（stats.json 持久化，核心重启 / 面板重启不清零，0 点换日）
+            out["upTotal"], out["downTotal"] = stats.STATS.today()
         if not out["inuse"]:
             out.update(memory_once())
         out["running"] = time.time() - LIVE["t"] < 5 or bool(out.get("inuse"))

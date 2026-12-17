@@ -1244,8 +1244,8 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
         <div class="o4 hstats sysbar" aria-label="系统信息">
       <div class="chip up dup" title="当前上传速率"><span class="k"><i>↑</i> 上传</span><b id="h-up">-</b></div>
       <div class="chip down dup" title="当前下载速率"><span class="k"><i>↓</i> 下载</span><b id="h-down">-</b></div>
-      <div class="chip up" title="核心启动以来累计上传"><span class="k">累计上传</span><b id="h-ut">-</b></div>
-      <div class="chip down" title="核心启动以来累计下载"><span class="k">累计下载</span><b id="h-dt">-</b></div>
+      <div class="chip up" title="今天 0 点起累计上传，核心重启不清零，第二天 0 点从 0 开始"><span class="k">今日上传</span><b id="h-ut">-</b></div>
+      <div class="chip down" title="今天 0 点起累计下载，核心重启不清零，第二天 0 点从 0 开始"><span class="k">今日下载</span><b id="h-dt">-</b></div>
       <div class="chip" title="honk-core 内存占用"><span class="k">内存</span><b id="h-mem">-</b></div>
       <div class="vchips"><div class="chip vchip" id="hv-panel" onclick="goUpd('upd-chk')" title="面板版本，点击去设置检查更新"><span class="k">面板</span><b>-</b></div>
       <div class="chip vchip" id="hv-core" onclick="goUpd('sw-chk')" title="honk-core 版本，点击去设置检查更新"><span class="k">内核</span><b>-</b></div></div>
@@ -3468,9 +3468,9 @@ const I18N_EN={
   '经代理':'Via proxy','按延迟':'By latency','按节点':'By node','分享':'Share','出口 IP':'Exit IP',
   // 概览
   '实时流量':'Live traffic','当前出口':'Current exit','代理出口':'Proxy exit','本地公网':'Local public IP','活动连接':'Active connections','系统信息':'System info',
-  '累计上传':'Total upload','累计下载':'Total download','地区延迟':'Region latency','域名过滤':'Domain filter','今日拦截':'Blocked today','今日拦截广告':'Ads blocked today',
+  '累计上传':'Total upload','累计下载':'Total download','今日上传':'Upload today','今日下载':'Download today','地区延迟':'Region latency','域名过滤':'Domain filter','今日拦截':'Blocked today','今日拦截广告':'Ads blocked today',
   '当前上传速率':'Upload rate','当前下载速率':'Download rate','出口节点延迟':'Exit node latency','DNS 查询结果':'DNS queries','最近 100 条查询':'Last 100 queries',
-  '隐藏 IP':'Hide IP','核心启动以来累计上传':'Uploaded since core start','核心启动以来累计下载':'Downloaded since core start',
+  '隐藏 IP':'Hide IP','今天 0 点起累计上传，核心重启不清零，第二天 0 点从 0 开始':'Uploaded since midnight; survives core restarts','今天 0 点起累计下载，核心重启不清零，第二天 0 点从 0 开始':'Downloaded since midnight; survives core restarts',
   '🕸️ 当前负载均衡':'🕸️ Load balancing now','近 5 分钟':'Last 5 min',
   // 节点 / 策略组
   '默认顺序':'Default order','只看正常':'Healthy only','只看失效':'Failed only','含已隐藏':'Include hidden','隐藏超时':'Hide timeouts','紧凑列表':'Compact list',
