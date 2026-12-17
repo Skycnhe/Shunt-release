@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.4.16"
+PANEL_VERSION = "9.4.17"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -379,7 +379,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.4.16"
+PANEL_VERSION = "9.4.17"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -3766,7 +3766,7 @@ HONK_GEO_DIR = os.environ.get("HONK_GEO_DIR", os.path.join(HONK_DIR, "geo"))
 HONK_REPO = "daeuniverse/honk"
 HONK_SCENARIOS = [
     {"key": "private", "label": "私有地址直连", "desc": "局域网 / 私有网段与 geosite:private 直连（DNS 53 除外）"},
-    {"key": "ads", "label": "广告域名拦截", "desc": "geosite:category-ads-all 拦截（DNS 与流量），只用 GeoSite 数据，不内联列表"},
+    {"key": "ads", "label": "广告域名拦截", "desc": "geosite:category-ads-all 拦截（DNS 与流量）；honk 会多占约 500 MB 内存，热重载峰值翻倍，默认关"},
     {"key": "quic", "label": "阻断 QUIC（默认开）", "desc": "非国内 UDP 443 拦截，迫使浏览器/YouTube 回落 TCP 走代理，通常更快更稳"},
     {"key": "ai", "label": "AI 服务分流", "desc": "OpenAI / Claude / Gemini 等走 ai_service 组（美 / 日 / 新节点）"},
     {"key": "media", "label": "流媒体分流", "desc": "YouTube / Netflix 各走独立服务组，Disney / Spotify / Bahamut 走其他流媒体组"},
@@ -3915,7 +3915,7 @@ def honk_cfg(d):
     """d["honk"] 合并默认值；check_interval / deadman 单位秒"""
     raw = d.get("honk") if isinstance(d, dict) else None
     raw = raw if isinstance(raw, dict) else {}
-    sc = {"private": True, "ads": True, "quic": True, "ai": True, "media": True, "steam": True, "china": True}
+    sc = {"private": True, "ads": False, "quic": True, "ai": True, "media": True, "steam": True, "china": True}
     if isinstance(raw.get("scenarios"), dict):
         for k in sc:
             if k in raw["scenarios"]:
