@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.4.20"
+PANEL_VERSION = "9.4.21"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -318,7 +318,8 @@ CN_DNS = re.compile(r"(?i)(?:^|[/@\\[])(?:223\\.5\\.5\\.5|223\\.6\\.6\\.6|2400:3
                     r"[\\w.-]*(?:alidns\\.com|doh\\.pub|dot\\.pub|dnspod\\.(?:cn|com)|360\\.cn|114dns\\.com|onedns\\.net|baidu\\.com|volces\\.com))(?:[:/#\\]]|$)")
 AB_DEFAULT = {"enabled": False, "lists": [], "black": [], "black_cn": [], "black_proxy": [], "white": [], "interval": 86400, "dns": False}
 # 内置视频白名单：大列表（HaGeZi Multi 等）会整域名拦掉视频 CDN（如 jable 的 mushroomtrack.com），视频打不开；这些后缀始终放行，优先级同用户白名单
-AB_VIDEO_ALLOW = ["mushroomtrack.com", "googlevideo.com", "ytimg.com", "nflxvideo.net", "bilivideo.com", "bilivideo.cn", "hdslb.com", "ttvnw.net", "douyinvod.com", "vimeocdn.com"]
+AB_VIDEO_ALLOW = ["mushroomtrack.com", "googlevideo.com", "ytimg.com", "nflxvideo.net", "bilivideo.com", "bilivideo.cn", "hdslb.com", "ttvnw.net", "douyinvod.com", "vimeocdn.com",
+                  "p3-tt.byteimg.com"]  # 字节通用图片 CDN：秋风曾误杀抖音图片（上游 v1.7.9 移除），守卫放行防其它列表再拦
 # v9.2.14：国内短视频 App 的视频 / PCDN / 资源下发 / 自身 SDK 域名。广告规则排在国内 App 直连名单（cn-apps）之前，
 # 常用列表（秋风、anti-AD、AdGuard DNS、HaGeZi、隐私追踪）实测会拦掉这些域名：视频号视频与缩略图、B站 PCDN、抖音资源下发等先失败再回落，
 # 刷视频卡一下。只放行这些具体域名（含子域），广告 SDK 域名（pangolin-*、adkwai 等）照拦
@@ -333,8 +334,11 @@ AB_VIDEO_ALLOW += ["wxsnsdy.tc.qq.com", "wxsnsdythumb.wxs.qq.com", "wxsnsdyvip.w
 # 内置预设：按「国内 / 国外 × 视频 / 网页 / 隐私」分组，前端按 cat 分行显示
 BM = "https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/"
 AB_PRESETS = [
-    {"cat": "国内 · 视频 / App", "name": "秋风广告规则", "url": "https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/AWAvenue-Ads-Rule.txt",
-     "dsc": "国内 App 开屏、视频贴片、广告 SDK"},
+    {"cat": "国内 · 视频 / App", "name": "秋风纯广告（小列表）",
+     "url": "https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/Filters/AWAvenue-Ads-Rule-Adguard-Only.Ads.txt",
+     "dsc": "国内 App 开屏、广告 SDK 纯广告版，有效约 650 条，默认已订阅，可关"},
+    {"cat": "国内 · 视频 / App", "name": "秋风广告规则（完整版）", "url": "https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/AWAvenue-Ads-Rule.txt",
+     "dsc": "完整防护：广告 + 隐私 + 不受欢迎（推送 / PCDN 等），比纯广告版更激进"},
     {"cat": "国内 · 视频 / App", "name": "小米电视广告", "url": BM + "AdvertisingMiTV/AdvertisingMiTV.list", "dsc": "小米电视 / 盒子开机与界面广告"},
     {"cat": "国内 · 网页", "name": "anti-AD", "url": "https://anti-ad.net/easylist.txt", "big": "约 10 万条", "dsc": "国内网页、App 广告综合"},
     {"cat": "国内 · 网页", "name": "EasyList China", "url": "https://easylist-downloads.adblockplus.org/easylistchina.txt",
@@ -356,12 +360,15 @@ AB_PRESETS = [
     {"cat": "国外 · 隐私", "name": "EasyPrivacy", "url": "https://easylist.to/easylist/easyprivacy.txt", "dsc": "国外统计与追踪"},
     {"cat": "国外 · 隐私", "name": "Frogeye 一方追踪", "url": "https://hostfiles.frogeye.fr/firstparty-trackers.txt",
      "dsc": "伪装成网站子域名的追踪器"}]
-# v9.4.20 默认订阅的国外小列表（实测有效条数均 ≤2 万内联上限）：AdAway 约 6540 条 + 悬浮弹窗约 1004 条。
+# 默认订阅的最优小列表组合（实测有效条数均 ≤2 万内联上限）：秋风纯广告约 650 条（国内）+ AdAway 约 6540 条（国外）
+# + 悬浮弹窗约 1004 条；生成 honk 配置时三源合并去重、父域吸收后约 5700 条量级，白名单（AB_VIDEO_ALLOW）优先。
 # OISD Small（约 6.9 万）、EasyList（约 4.8 万）、CJX Lite（整域名仅 1 条）都不适合，不加。
-# 首次升级由 data.normalize 一次性加入（ab_rev），之后用户删掉 / 关掉不再加回
+# 首次升级由 data.normalize 按 rev 一次性加入（ab_rev），之后用户删掉 / 关掉不再加回；新加的源只补给还没到该 rev 的设备
 AB_SEED = [
-    {"name": "AdAway（小列表）", "url": "https://adguardteam.github.io/HostlistsRegistry/assets/filter_2.txt"},
-    {"name": "AdGuard 悬浮弹窗", "url": "https://adguardteam.github.io/HostlistsRegistry/assets/filter_59.txt"}]
+    {"name": "AdAway（小列表）", "url": "https://adguardteam.github.io/HostlistsRegistry/assets/filter_2.txt", "rev": 1, "suffix": True},
+    {"name": "AdGuard 悬浮弹窗", "url": "https://adguardteam.github.io/HostlistsRegistry/assets/filter_59.txt", "rev": 1, "suffix": True},
+    {"name": "秋风纯广告（小列表）", "rev": 2, "suffix": True,
+     "url": "https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/Filters/AWAvenue-Ads-Rule-Adguard-Only.Ads.txt"}]
 TUN_DEFAULT = {"stack": "auto", "device": "Meta", "auto_redirect": True, "strict_route": False,
                "mtu": 9000, "quic_block": True, "mss_clamp": False}
 GROUPS_DEFAULT = {"type": "url-test", "lb": True, "rr": True, "auto": True, "strategy": "consistent-hashing", "interval": 60,
@@ -393,7 +400,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.4.20"
+PANEL_VERSION = "9.4.21"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -686,15 +693,25 @@ def normalize(d):
             sc["sub_update"] = "04:00"
         d["sched_rev"] = 1
         dirty = True
-    if int(d.get("ab_rev") or 0) < 1:  # v9.4.20 国外去广告 + 悬浮弹窗小列表默认订阅一次；之后删掉 / 关掉不再加回
+    ab_rev = int(d.get("ab_rev") or 0)
+    if ab_rev < 2:  # 默认小列表组合一次性加入：v9.4.20 国外 + 悬浮弹窗（rev1），v9.4.21 补秋风纯广告（rev2）；
+        # 只补 rev 比设备 ab_rev 新的源，已删掉的旧源不回加，用户自定义列表不动
         ab = d.get("adblock") if isinstance(d.get("adblock"), dict) else None
         if ab is not None and isinstance(ab.get("lists"), list):
             have = {str(l.get("url") or "") for l in ab["lists"] if isinstance(l, dict)}
             for seed in AB_SEED:
-                if seed["url"] not in have:
-                    ab["lists"].append({"id": hashlib.md5(seed["url"].encode()).hexdigest()[:8],
-                                         "name": seed["name"], "url": seed["url"], "enabled": True})
-        d["ab_rev"] = 1
+                if int(seed.get("rev") or 1) > ab_rev and seed["url"] not in have:
+                    entry = {"id": hashlib.md5(seed["url"].encode()).hexdigest()[:8],
+                             "name": seed["name"], "url": seed["url"], "enabled": True}
+                    if seed.get("suffix"):
+                        entry["suffix"] = True
+                    ab["lists"].append(entry)
+            # 已订阅的种子列表补 suffix 标记（AdAway hosts 精确条目按后缀拦截，与最优组合一致）；自定义列表不动
+            seed_urls = {seed["url"] for seed in AB_SEED if seed.get("suffix")}
+            for l in ab["lists"]:
+                if isinstance(l, dict) and str(l.get("url") or "") in seed_urls and not l.get("suffix"):
+                    l["suffix"] = True
+        d["ab_rev"] = 2
         dirty = True
     if any(k in d for k in OLD_PW_KEYS):  # v6.8.2 起面板不再有密码：清掉旧版留下的密码字段
         for k in OLD_PW_KEYS:
@@ -10744,7 +10761,7 @@ def norm_domain(s):
 
 # 元素隐藏 / 脚本注入规则（example.com##.ad、#@#、#?#、#$#、#%#）：只作用于页面元素，不能当成整站拦截
 COSMETIC_RX = re.compile(r"#[@$?%]{0,3}#")
-AB_PARSER = 5  # 解析器版本：变了就让已下载的列表尽快按新规则重新转换（见 schedule.ab_last_update）
+AB_PARSER = 6  # 解析器版本：变了就让已下载的列表尽快按新规则重新转换（见 schedule.ab_last_update）；v6 种子小列表 hosts 条目按后缀
 
 
 AB_MODS = {"important", "badfilter"}  # 能用域名规则等价表达的修饰符；其余（$client= / $dnstype= / $denyallow= …）整条跳过
@@ -10823,7 +10840,7 @@ def parse_filter(text, plain_suffix=False, imp=None):
             for h in parts[1:]:
                 dom = norm_domain(h)
                 if dom and dom not in HOSTS_SKIP:
-                    be.add(dom)
+                    (bs if plain_suffix else be).add(dom)  # plain_suffix（默认种子小列表）：hosts 条目也按后缀拦截，父域吸收后体积最小
                 elif h not in HOSTS_SKIP:
                     skipped += 1
         elif len(parts) == 1:
@@ -10923,7 +10940,7 @@ def ab_fetch(lst, late=None, sfx=".new"):
     """下载并转换一个列表，写入 <id>.txt / <id>.allow.txt，返回 meta。late 置位（整体超时）后不再写文件"""
     text = download(lst["url"])
     imp = {}
-    bs, be, as_, ae, skipped = parse_filter(text, imp=imp)
+    bs, be, as_, ae, skipped = parse_filter(text, plain_suffix=bool(lst.get("suffix")), imp=imp)
     lines, n = domain_lines(bs, be)
     alines, na = domain_lines(as_, ae)
     if not n and not na:
