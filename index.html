@@ -1310,6 +1310,15 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
   #ov.ovedit>.ovb{padding-top:32px!important}
   #ov .sysbar{margin-bottom:6px}
 }
+
+/* v9.4.29 修调整模式卡死/重叠：固定高度卡片内容不得被 flex 压缩溢出（延迟卡柱状图溢出根因） */
+#ov.ovc>.ovb.ovfix>*{flex-shrink:0}
+#ov.ovc>.ovb.ovfix #heat,#ov.ovc>.ovb.ovfix #qs,#ov.ovc>.ovb.ovfix #ovtp-body,
+#ov.ovc>.ovb.ovfix #ovdns-body,#ov.ovc>.ovb.ovfix #wd-events{flex-shrink:1}
+#ov.ovc>.ovb.stiles.ovfix{display:grid;overflow:auto;align-content:start}
+#ov.ovc>.ovb .stile{min-height:min-content}
+#ov.ovc>.ovb .stile .sb{overflow:hidden;max-height:40px}
+@media (max-width:720px){#ov.ovc>.ovb .stile .sb{height:26px;max-height:26px}}
 </style>
 </head>
 <body><div id="bgimg"></div><div id="bgdim"></div>
@@ -2180,11 +2189,17 @@ function ovlDecorate(b,id){if(!b||!OVL.edit)return;
   r.ondblclick=()=>{delete (OVL.cfg.h||{})[id];ovlApply();ovlSave();ovlRedraw()};b.append(r)})}
 function ovlDecorateAll(){OVL_IDS.forEach(id=>{const b=ovlBlock(id);if(!b)return;
   if(!OVL.edit){b.querySelectorAll(':scope>.ovh,:scope>.ovrz').forEach(x=>x.remove());return}ovlDecorate(b,id)})}
-let OVL_OBS=null;
+let OVL_OBS=null,OVL_OBS_T=0;
 function ovlWatch(){if(OVL_OBS||typeof MutationObserver==='undefined')return;
-  OVL_OBS=new MutationObserver(()=>{if(OVL.edit)ovlDecorateAll()});
+  /* 只在手柄真被重绘冲掉时补装：概览每秒都有数据重绘，旧版每次 mutation 都全量
+     扫描十张卡片、补装本身又触发 mutation，手机上调整模式直接卡死 */
+  OVL_OBS=new MutationObserver(ms=>{if(!OVL.edit||OVL_OBS_T)return;
+    const need=ms.some(m=>[...m.removedNodes].some(n=>n.nodeType===1&&(n.classList?.contains('ovh')||n.classList?.contains('ovrz'))));
+    if(!need)return;OVL_OBS_T=requestAnimationFrame(()=>{OVL_OBS_T=0;if(OVL.edit)ovlDecorateAll()})});
   const ov=$('#ov');if(ov)OVL_OBS.observe(ov,{childList:true,subtree:true})}
-function ovlEdit(on){if(on){if(!OVL.cfg)OVL.cfg={v:2,order:OVL_IDS.slice(),w:{},h:{}};ovlFlatten();ovlSave()}OVL.edit=!!on;if(!on)ovlAlign();ovlBar();ovlRedraw()}
+function ovlEdit(on){if(on){if(!OVL.cfg)OVL.cfg={v:2,order:OVL_IDS.slice(),w:{},h:{}};ovlFlatten();ovlSave()}OVL.edit=!!on;ovlBar();
+  /* 进调整模式每张卡多 32px 顶部内边距，自由定位的旧坐标会互相重叠：按当前高度重新对齐一次 */
+  if(OVL.cfg?.pos)requestAnimationFrame(()=>ovlAlign());ovlRedraw()}
 function ovlReset(){OVL.edit=false;OVL.cfg=null;try{localStorage.removeItem(OVL_KEY)}catch(e){}ovlRestore();ovlBar();ovlRedraw();toast('已恢复默认布局')}
 function ovlRedraw(){clearTimeout(OVL.t);OVL.t=setTimeout(()=>dispatchEvent(new Event('resize')),60)}
 function ovlOrder(){OVL.cfg.order=[...$('#ov').children].map(x=>x.dataset?.ovk).filter(Boolean);ovlSave()}
@@ -2204,8 +2219,10 @@ function ovlAlign(){const ov=$('#ov'),c=OVL.cfg;if(!ov||!c?.pos)return;
     return{id,p,sp,h:b.offsetHeight||120}}).sort((a,b)=>a.p.y-b.p.y||a.p.x-b.p.x);
   const placed=[];
   items.forEach(it=>{let y=0; /* 紧凑补空：放到不与已排卡片重叠的最小 y */
-    for(;;){const hit=placed.find(q=>it.p.x<q.p.x+q.sp/12*100&&q.p.x<it.p.x+it.sp/12*100&&y<q.p.y+q.h+gap&&q.p.y<y+it.h+gap);
-      if(!hit)break;y=Math.round((hit.p.y+hit.h+gap)/6)*6}
+    /* y 必须严格递增：旧版 Math.round 吸附可能把 y 舍回原值（如阈值 97 舍成 96），
+       hit 条件永远成立 → 死循环，点完成/◀▶/松手就整页卡死（9.4.28 真机） */
+    for(let guard=0;guard<500;guard++){const hit=placed.find(q=>it.p.x<q.p.x+q.sp/12*100&&q.p.x<it.p.x+it.sp/12*100&&y<q.p.y+q.h+gap&&q.p.y<y+it.h+gap);
+      if(!hit)break;y=Math.max(y+gap,Math.ceil((hit.p.y+hit.h+gap)/6)*6)}
     it.p.y=y;placed.push(it)});
   ovlApply();ovlSave()}
 function ovlDrag(ev,b){ev.preventDefault();try{ev.target.setPointerCapture(ev.pointerId)}catch(e){}
