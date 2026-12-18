@@ -1,5 +1,10 @@
 # 更新记录与详细说明
 
+## v9.4.32 实验（shunt-honk 分支）：修检查更新被 SHA256SUMS 卡死、热重载成功却判未确认重启
+data.json 格式不变。只修这两处。
+- 检查更新：公库 SHA256SUMS 只有 server.py / index.html 两行、缺 update-files.txt，面板要求清单含部署清单，每条镜像线都报「SHA256SUMS 内容不完整」作废，只能退 GitHub API，限流时检查更新直接失败。现发布清单列全分发文件（含 update-files.txt）；面板侧缺部署清单条目时用内置文件列表兜底，不再整线作废（server.py 条目缺失或哈希不符仍报错）
+- 热重载未确认根因：honk-core beta.7 成功日志是「SIGHUP reload request N applied outcome=Committed」，面板旧匹配串「SIGHUP reload applied」对不上，热重载明明成功也等到超时去全量重启核心（断流）。现按真日志格式匹配 applied / Noop / rejected；日志仍没等到结果时再用核心 Clash API 核对 /configs 的 generation，变大即新配置已生效、不重启，没变才保守重启；timeout / rejected 把核心日志新增片段记入面板日志留证
+
 ## v9.4.31 实验（shunt-honk 分支）：调整布局按钮移到顶栏
 data.json 格式不变。只移按钮位置。
 - 「调整布局」从概览底部移到顶栏（代理状态右侧、搜索图标左侧空位），不用滚到底找；调整中按钮变「完成」再点退出
