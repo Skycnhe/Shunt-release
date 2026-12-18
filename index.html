@@ -1177,7 +1177,7 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
 .ovl-bar{display:flex;align-items:center;gap:8px;margin:12px 0 0;grid-column:1/-1;order:99}
 .ovl-bar.on{position:sticky;bottom:12px;z-index:20;padding:8px 12px;border-radius:14px;background:var(--card);border:1px solid var(--card-b);box-shadow:var(--shadow)}
 #ov.ovc>.ovl-bar{order:99!important;margin:0}
-#ov.ovc{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:16px;align-items:stretch}
+#ov.ovc{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:16px;align-items:start;grid-auto-flow:dense}
 #ov.ovc>.ovdash,#ov.ovc>.ovpair{display:none}
 #ov.ovc>.ovb{grid-column:span var(--ovs,12);margin:0!important;min-width:0;order:0!important;position:relative;box-sizing:border-box}
 #ov.ovc>.ovb.card{container-type:inline-size}
@@ -1186,8 +1186,19 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
 #ov.ovedit>.ovb.ovdrag{opacity:.55}
 .ovh{position:absolute;left:8px;top:6px;z-index:5;font-size:12px;padding:3px 9px;border-radius:999px;background:var(--pri);color:#fff;cursor:grab;touch-action:none;user-select:none;white-space:nowrap}
 .ovh:active{cursor:grabbing}
-.ovrz{position:absolute;right:2px;bottom:2px;z-index:5;width:22px;height:22px;cursor:nwse-resize;touch-action:none;
-  background:linear-gradient(135deg,transparent 50%,var(--pri) 50%);border-radius:0 0 8px 0;opacity:.85}
+.ovrz{position:absolute;z-index:5;touch-action:none;opacity:.85}
+.ovrz.se{right:2px;bottom:2px;width:22px;height:22px;cursor:nwse-resize;background:linear-gradient(135deg,transparent 50%,var(--pri) 50%);border-radius:0 0 8px 0}
+.ovrz.sw{left:2px;bottom:2px;width:22px;height:22px;cursor:nesw-resize;background:linear-gradient(225deg,transparent 50%,var(--pri) 50%);border-radius:0 0 0 8px}
+.ovrz.ne{right:2px;top:2px;width:22px;height:22px;cursor:nesw-resize;background:linear-gradient(45deg,transparent 50%,var(--pri) 50%);border-radius:0 8px 0 0}
+.ovrz.nw{left:2px;top:2px;width:22px;height:22px;cursor:nwse-resize;background:linear-gradient(315deg,transparent 50%,var(--pri) 50%);border-radius:8px 0 0 0}
+.ovrz.e{right:0;top:24px;bottom:24px;width:10px;cursor:ew-resize}
+.ovrz.w{left:0;top:24px;bottom:24px;width:10px;cursor:ew-resize}
+.ovrz.s{left:24px;right:24px;bottom:0;height:10px;cursor:ns-resize}
+.ovrz.n{left:24px;right:24px;top:0;height:10px;cursor:ns-resize}
+#ov.ovc>.ovb canvas,#ov.ovc>.ovb img,#ov.ovc>.ovb svg{max-width:100%}
+#ov.ovc>.ovb .row{flex-wrap:wrap}
+@container (max-width:420px){.ovb h3{font-size:14px}.ovb .big,.ovb .v{font-size:18px!important}.ovb table{font-size:12px}}
+@container (min-width:900px){.ovb .big{font-size:32px}}
 @media (max-width:720px){#ov.ovc{grid-template-columns:minmax(0,1fr);gap:10px}#ov.ovc>.ovb{grid-column:1/-1}
   #ov.ovc>.ovb.ovfix{height:auto;overflow:visible}.ovrz{display:none}
   .ovl-bar.on{bottom:calc(72px + env(safe-area-inset-bottom));flex-wrap:wrap}.ovl-bar.on .mut{flex-basis:100%}.ovl-rzh{display:none}}
@@ -2028,14 +2039,14 @@ function ovlRestore(){if(!OVL.on)return;
   $('#ov').classList.remove('ovc');OVL.on=false}
 function ovlBar(){const ov=$('#ov');if(!ov)return;let bar=$('#ovl-bar');
   if(!bar){bar=document.createElement('div');bar.id='ovl-bar';bar.className='ovl-bar';ov.append(bar)}
-  bar.classList.toggle('on',OVL.edit);bar.innerHTML=OVL.edit?`<span class="mut small sp">拖卡片左上角标签换位置<span class="ovl-rzh">，拖右下角 ◢ 调整宽度和高度，双击 ◢ 恢复自动高度</span></span>
+  bar.classList.toggle('on',OVL.edit);bar.innerHTML=OVL.edit?`<span class="mut small sp">拖卡片左上角标签换位置<span class="ovl-rzh">，拖四边/四角调整宽度和高度，双击角恢复自动高度</span></span>
       <button class="btn g sm" onclick="ovlReset()">恢复默认</button><button class="btn sm" onclick="ovlEdit(false)">完成</button>`
     :`<span class="sp"></span><button class="btn g sm" onclick="ovlEdit(true)" title="拖动换位置、调整卡片大小">调整布局</button>`;
   ov.classList.toggle('ovedit',OVL.edit);
   OVL_IDS.forEach(id=>{const b=ovlBlock(id);if(!b)return;b.querySelectorAll(':scope>.ovh,:scope>.ovrz').forEach(x=>x.remove());if(!OVL.edit)return;
     const h=document.createElement('div');h.className='ovh';h.textContent='≡ '+OVL_NAME[id];h.title='拖动换位置';h.onpointerdown=ev=>ovlDrag(ev,b);
-    const r=document.createElement('div');r.className='ovrz';r.title='拖动调整大小，双击恢复自动高度';r.onpointerdown=ev=>ovlResize(ev,b);
-    r.ondblclick=()=>{delete (OVL.cfg.h||{})[id];ovlApply();ovlSave();ovlRedraw()};b.append(h,r)})}
+    b.append(h);['nw','n','ne','w','e','sw','s','se'].forEach(dir=>{const r=document.createElement('div');r.className='ovrz '+dir;r.title='拖动调整大小，双击恢复自动高度';r.onpointerdown=ev=>ovlResize(ev,b,dir);
+    r.ondblclick=()=>{delete (OVL.cfg.h||{})[id];ovlApply();ovlSave();ovlRedraw()};b.append(r)})})}
 function ovlEdit(on){if(on){if(!OVL.cfg)OVL.cfg={order:OVL_IDS.slice(),w:{},h:{}};ovlFlatten();ovlSave()}OVL.edit=!!on;ovlBar();ovlRedraw()}
 function ovlReset(){OVL.edit=false;OVL.cfg=null;try{localStorage.removeItem(OVL_KEY)}catch(e){}ovlRestore();ovlBar();ovlRedraw();toast('已恢复默认布局')}
 function ovlRedraw(){clearTimeout(OVL.t);OVL.t=setTimeout(()=>dispatchEvent(new Event('resize')),60)}
@@ -2049,11 +2060,13 @@ function ovlDrag(ev,b){ev.preventDefault();const ov=$('#ov');b.classList.add('ov
     up=()=>{removeEventListener('pointermove',mv);removeEventListener('pointerup',up);b.classList.remove('ovdrag');ovlOrder();ovlRedraw()};
   addEventListener('pointermove',mv);addEventListener('pointerup',up)}
 // 调大小：宽度按 12 列吸附（最少 3 列），高度按像素（最少 80px）
-function ovlResize(ev,b){ev.preventDefault();ev.stopPropagation();const ov=$('#ov'),id=b.dataset.ovk,r0=b.getBoundingClientRect(),
+function ovlResize(ev,b,dir='se'){ev.preventDefault();ev.stopPropagation();const ov=$('#ov'),id=b.dataset.ovk,r0=b.getBoundingClientRect(),
     gap=parseFloat(getComputedStyle(ov).columnGap)||16,col=(ov.clientWidth-gap*11)/12,x0=ev.clientX,y0=ev.clientY;
   OVL.cfg.w=OVL.cfg.w||{};OVL.cfg.h=OVL.cfg.h||{};b.classList.add('ovdrag');
-  const mv=e=>{const w=r0.width+e.clientX-x0,s=Math.max(3,Math.min(12,Math.round((w+gap)/(col+gap))));
-      OVL.cfg.w[id]=s;if(Math.abs(e.clientY-y0)>4)OVL.cfg.h[id]=Math.max(80,Math.round(r0.height+e.clientY-y0));ovlApply()},
+  const mv=e=>{const dx=e.clientX-x0,dy=e.clientY-y0;
+      if(dir.includes('e')||dir.includes('w')){const w=r0.width+(dir.includes('e')?dx:-dx),s=Math.max(3,Math.min(12,Math.round((w+gap)/(col+gap))));OVL.cfg.w[id]=s}
+      if((dir.includes('s')||dir.includes('n'))&&Math.abs(dy)>4)OVL.cfg.h[id]=Math.max(80,Math.round(r0.height+(dir.includes('s')?dy:-dy)));
+      ovlApply();ovlRedraw()},
     up=()=>{removeEventListener('pointermove',mv);removeEventListener('pointerup',up);b.classList.remove('ovdrag');ovlSave();ovlRedraw()};
   addEventListener('pointermove',mv);addEventListener('pointerup',up)}
 (function(){OVL.cfg=ovlLoad();if(OVL.cfg)ovlFlatten();ovlBar()})();
