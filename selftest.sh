@@ -60,9 +60,9 @@ d["adblock"] = {"enabled": True, "interval": 86400, "dns": True,
                            "url": "https://example.com/ads.txt"}],
                 "black": ["ads.example.com"], "black_cn": [], "black_proxy": [],
                 "white": ["good.example.com"]}
-check("广告拦截开", d, ["suffix: tracker.example.net", "full: banner.example.net",
-                        "suffix: ads.example.com", "suffix: good.example.com", "category-ads-all"])
-d2 = copy.deepcopy(d); d2["adblock"]["enabled"] = False
+check("广告拦截开", d, ["tracker.example.net", "full: banner.example.net",
+                        "ads.example.com", "good.example.com", "&& !domain("], ["category-ads-all"])
+d2 = copy.deepcopy(d); d2["honk"] = {"scenarios": {"ads": False}}  # honk 版广告拦截开关是场景「广告域名拦截」
 check("广告拦截关", d2, [], ["tracker.example.net", "ads.example.com"])
 
 d = base()

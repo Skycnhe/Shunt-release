@@ -142,7 +142,6 @@ pre{background:var(--pre);padding:12px;border-radius:14px;max-height:65vh;overfl
 .dots{display:flex;flex-wrap:wrap;gap:3px;margin-top:6px;max-height:17px;overflow:hidden}.gcard.open .dots{display:none}
 .dots i{width:7px;height:7px;border-radius:50%;background:var(--sw-off)}.dots i.ok{background:var(--ok)}.dots i.warn{background:#ff9f0a}.dots i.bad{background:var(--bad)}
 .tag.k-sel{color:var(--k-sel)}.tag.k-auto{color:var(--k-auto)}.tag.k-fb{color:var(--k-fb)}.tag.k-lb{color:var(--k-lb)}.tag.k-cus{color:var(--k-cus)}
-.tag.pin{color:var(--k-fb);cursor:pointer}
 .node .sub2{font-size:11px;color:var(--sub);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .node.lbm{cursor:default}
 .pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,250px),1fr));gap:10px;margin-top:12px}
@@ -1430,7 +1429,7 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
    <div class="cols">
     <div>
     <div class="card"><div class="opt" style="padding-top:0"><div class="sp"><div class="t" style="font-size:16px">地区分组</div>
-        <div class="dsc">按节点名称识别地区，只为确实有节点的地区生成「🇯🇵 日本竞技」分组（urltest 自动测速，始终用延迟最低的节点）。honk 组不能嵌套：「🚀 节点选择」在节点页顶部可选最低延迟 / 故障转移 / 轮询·哈希（负载均衡）/ 地区竞技，也可手动选节点；规则也可直接指向地区竞技组。地区哈希 / 轮询引用会自动指向同地区竞技组。</div></div>
+        <div class="dsc">按节点名称识别地区，只为确实有节点的地区生成「🇯🇵 日本竞技」分组（urltest 自动测速，始终用延迟最低的节点）。面板生成的组不嵌套：「🚀 节点选择」在节点页顶部可选最低延迟 / 故障转移 / 负载均衡（逐连接轮询）/ 地区竞技，也可手动选节点；规则也可直接指向地区竞技组。地区哈希 / 轮询引用会自动指向同地区竞技组。</div></div>
         <label class="sw"><input type="checkbox" id="gc-on"><span></span></label></div>
       <div id="gc-box">
       <div class="opt"><div class="sp"><div class="t">识别扩展地区</div><div class="dsc">韩国、英国、德国、法国、荷兰、加拿大、澳大利亚、俄罗斯、印度、土耳其、东南亚、南美等</div></div><label class="sw sm"><input type="checkbox" id="gc-extra"><span></span></label></div>
@@ -1443,18 +1442,17 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
     </div>
     <div>
     <div class="card"><div class="row"><h3 class="sp" style="margin:0">内置策略组</h3></div>
-      <div class="mut small" style="margin-top:4px">🚀 节点选择可选手动选节点 / 最低延迟 / 故障转移 / 负载均衡（honk loadbalance 不区分轮询与哈希）；地区竞技组、服务组同样可切策略，选「手动选择」时可固定节点。切换后重新生成配置并重载核心</div>
+      <div class="mut small" style="margin-top:4px">🚀 节点选择可选手动选节点 / 最低延迟 / 故障转移 / 负载均衡（honk loadbalance 只有逐连接轮询）；地区竞技组、服务组同样可切策略，选「手动选择」时可固定节点。切换后重新生成配置并重载核心</div>
       <div class="tw mt"><table><thead><tr><th>名称</th><th>策略</th><th>成员</th></tr></thead><tbody id="builtin-list"></tbody></table></div></div>
     <div class="card"><div class="row"><h3 class="sp" style="margin:0">自定义策略组</h3><button class="btn sm" onclick="newCG()">＋ 新建策略组</button></div>
-      <div class="mut small" style="margin-top:4px">可在自定义规则中引用（honk 组不能嵌套，成员里的分组会自动展开成节点）；开启“加入分流组候选”的组会出现在 YouTube / AI / Netflix 等分流组的候选里（不再加入「🚀 节点选择」）</div>
+      <div class="mut small" style="margin-top:4px">可在自定义规则中引用（面板生成配置时把成员里的分组展开成节点）；开启“加入分流组候选”的组会出现在 YouTube / AI / Netflix 等分流组的候选里（不再加入「🚀 节点选择」）</div>
       <div class="tw mt"><table><thead><tr><th>名称</th><th>类型</th><th>成员</th><th>引用</th><th></th></tr></thead><tbody id="cg-list"></tbody></table></div></div>
     <div class="card hide" id="cg-form"><h3 id="cg-title">新建策略组</h3>
       <div class="row"><input id="cg-name" placeholder="名称，如 🎮 游戏加速" class="sp" maxlength="40"><input id="cg-icon" placeholder="图标 URL（可选）" class="sp"></div>
       <div class="lbl">类型</div>
       <div class="seg" id="cg-type"><button data-v="select">手动选择</button><button data-v="url-test">自动测速</button><button data-v="fallback">故障转移</button><button data-v="load-balance">负载均衡</button></div>
-      <div class="row mt" id="cg-adv"><select id="cg-st" class="hide" title="一致性哈希：同一域名固定走一个节点；轮询：每条新连接换下一个节点"><option value="consistent-hashing">一致性哈希</option><option value="round-robin">轮询</option></select>
-        <input id="cg-tol" type="number" min="0" placeholder="容差 ms（默认同全局）" style="width:160px">
-        <label class="row mut small hide" id="cg-prio-l" style="gap:4px" title="主用不通才切到备用，主用恢复再切回。honk fallback 组原生按成员顺序探活切换"><input type="checkbox" id="cg-prio" onchange="CGF.priority=this.checked"> 主备优先（按成员顺序探活切换）</label></div>
+      <div class="row mt" id="cg-adv"><input id="cg-tol" type="number" min="0" placeholder="容差 ms（默认同全局）" title="新节点要比当前节点快过容差才切换（防抖）；只影响新连接，已有连接不断" style="width:160px">
+        <label class="row mut small hide" id="cg-prio-l" style="gap:4px" title="按成员顺序：主用不通才切到备用。honk 的故障转移在主用恢复后不会自动切回（下次重新生成配置 / 重载时回到第一个）"><input type="checkbox" id="cg-prio" onchange="CGF.priority=this.checked"> 主备优先（按成员顺序探活切换）</label></div>
       <div class="lbl">成员（按顺序，故障转移按此顺序优先）</div>
       <div id="cg-chosen" class="mchips"><span class="mut small">还没有成员</span></div>
       <input id="cg-search" placeholder="搜索节点 / 分组，点击加入" style="width:100%;margin-top:8px" oninput="renderCGPick()">
@@ -1596,9 +1594,7 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
       <div id="so-list"></div>
       <div class="row mt"><button class="btn g" onclick="soPick(true)">选推荐项</button><button class="btn g" onclick="soRevert()">全部恢复</button><span class="sp"></span><button class="btn" id="so-btn" onclick="soApply()">应用</button></div>
       <div id="so-r" class="small mt"></div>
-      <div class="opt" style="border-top:1px solid var(--line);margin-top:12px;padding-top:12px"><div class="sp"><div class="t">下载测速</div><div class="dsc">从 Cloudflare 下载最多 50MB / 10 秒，优化前后各测一次对比效果</div></div>
-        <button class="btn g sm" onclick="speedTest('direct',this)">直连</button><button class="btn g sm" onclick="speedTest('proxy',this)">经代理</button></div>
-      <div id="sp-r" class="small mt"></div></div>
+      <div class="mut small mt">优化前后的带宽对比请用「测速」页（国内直连 / 国外经代理）</div></div>
     <div data-sg="net" class="card"><h3>设备备注</h3>
       <div class="mut small" style="margin-bottom:6px">每行一个：<code>IP 或 MAC = 名称</code>。未备注的设备会依次尝试 DHCP 租约、/etc/hosts、反向解析获取名称</div>
       <textarea id="dev-names" rows="4" placeholder="192.168.1.23 = 客厅电视&#10;AA:BB:CC:DD:EE:FF = 书房 NAS"></textarea>
@@ -2018,9 +2014,7 @@ function goUpd(id){go('设置');setTimeout(()=>{const b=$('#'+id),g=b&&b.closest
 // 概览：🚀 节点选择 快速切换
 const SEL='🚀 节点选择',G_MANUAL='\u{1F590}\uFE0F 手动选择';
 // /proxies 只返回 config 里的节点和策略组；订阅（proxy-providers）节点及其延迟在 /providers/proxies 里，需合并
-async function testGroupKeep(g){const fx=PROXIES[g]?.fixed;
-  try{await core(`/group/${encodeURIComponent(g)}/delay?url=${encodeURIComponent(HCURL)}&timeout=5000`)}catch(e){}
-  if(fx)try{await core('/proxies/'+encodeURIComponent(g),'PUT',{name:fx})}catch(e){}}
+async function testGroupDelay(g){try{await core(`/group/${encodeURIComponent(g)}/delay?url=${encodeURIComponent(HCURL)}&timeout=5000`)}catch(e){}}
 // 面板合并 /proxies 与订阅节点，并用缓存补上核心暂时没有的延迟（重载 / 重启后核心记录会清空）
 async function loadPX(){const j=await api('/api/px');return j.proxies||{}}
 // 概览出口卡：分组标签页（节点选择 + 各服务组，带成员数），点节点即切换该组出口；
@@ -2060,7 +2054,7 @@ async function qsPick(n){if(typeof n!=='string'||!n)return;const g=QS_G;
     loadQS()}catch(e){toast(e.message)}}
 async function qsTest(b){b.disabled=true;b.classList.add('busy');b.textContent='测速中…';
   const gs=[QS_G].concat((PROXIES[QS_G]?.all||[]).filter(n=>PROXIES[n]?.all));
-  await Promise.all(gs.map(testGroupKeep));
+  for(let k=0;k<gs.length;k+=2)await Promise.all(gs.slice(k,k+2).map(testGroupDelay));  // 每次最多 2 组（后端整组测速名额也是 2 个）：以前十几个组同时发，超出 honk 的 10 个测速名额，多出来的直接回 503 记成超时
   b.disabled=false;b.classList.remove('busy');b.textContent='测速';loadQS()}
 // 迷你曲线：平滑折线 + 渐变填充，null 视为缺数据跳过
 function spark(vals,col,empty){let pts=vals.map((v,i)=>[i,v]).filter(p=>p[1]!=null);
@@ -2311,7 +2305,6 @@ let GOPEN=(()=>{try{const o=JSON.parse(localStorage.getItem('mp_gopen')||'{}');r
 const HCURL='http://www.gstatic.com/generate_204';  // 节点测速地址：http 免 TLS 握手（timeout 5000）
 const GT={Selector:'手动选择',URLTest:'自动测速',Fallback:'故障转移',LoadBalance:'负载均衡'};
 const GTC={Selector:'k-sel',URLTest:'k-auto',Fallback:'k-fb',LoadBalance:'k-lb'};
-const LBS={'consistent-hashing':'一致性哈希','round-robin':'轮询','sticky-sessions':'粘性会话'};
 const isGroup=n=>!!(PROXIES[n]&&PROXIES[n].all);
 async function loadProxies(){setNView(NVIEW,false);document.querySelectorAll('#nsort button').forEach(b=>{b.classList.toggle('on',b.dataset.v===NSORT);b.onclick=()=>{NSORT=b.dataset.v;localStorage.setItem('mp_nsort',NSORT);renderGroups()}});
   document.querySelectorAll('#hf button').forEach(b=>{b.classList.toggle('on',b.dataset.v===HF);b.onclick=()=>{HF=b.dataset.v;localStorage.setItem('mp_hf',HF);renderGroups()}});
@@ -2322,6 +2315,10 @@ async function loadProxies(){setNView(NVIEW,false);document.querySelectorAll('#n
 function hLevel(n){const r=HEALTHR[n];if(!r)return 'ok';if(r.hidden)return 'hidden';
   const fd=r.fail_days||0,wc=HEALTHC.warn_days||3,hc=HEALTHC.hide_days||7;
   if(fd>=hc)return 'hidden';if(fd>=wc)return 'bad';if(fd>0)return 'warn';return 'ok'}
+// 节点风险（后端 node_meta.risk）：明文 ws（无 TLS）/ 跳过证书校验，只提示不改节点
+const RISK_L={ws_plain:'明文WS',insecure:'不验证书'};
+function riskTag(n){const r=(STATE.node_meta||{})[n];if(!r||!r.risk||!r.risk.length)return '';
+  return ` <span class="bad small nrisk" title="${esc(r.risk_text||'')}">⚠${esc(r.risk.map(x=>RISK_L[x]||x).join('·'))}</span>`}
 function hIcon(n){const l=hLevel(n);return l==='warn'?'🟡 ':l==='bad'?'🔴 ':l==='hidden'?'🚫 ':''}
 // 健康筛选：当前选中的节点始终显示，避免界面混乱
 function hfVisible(n,now){const l=hLevel(n);if(n===now)return true;
@@ -2372,31 +2369,30 @@ function renderGroups(){
     const all=HIDEDEAD?vis.filter(n=>!isHideable(n,p.now,tested)):vis,hid=vis.length-all.length;
     const allH=all.filter(n=>hfVisible(n,p.now)),hidH=all.length-allH.length;
     const ch=nowChain(g),dl=lastDelay(g),lb=p.type==='LoadBalance';
-    const sub=lb?`<span title="${m.strategy==='consistent-hashing'||!m.strategy?'按主域名（eTLD+1）固定节点：同一网站的子域名走同一节点，但 google.com / gstatic.com、x.com / twimg.com 这类不同主域名可能分到不同节点；登录敏感的服务（Google、X、AI）建议选竞技组':''}">策略：<b>${esc(LBS[m.strategy]||m.strategy||'-')}</b></span>`:ch.length?'→ <b>'+ch.map(esc).join(' → ')+'</b>':'';
+    const sub=lb?`<span title="honk 负载均衡只有逐连接轮询：同一网站的连接也会换节点、出口 IP 会变；登录敏感的服务（Google、X、AI）建议选竞技组">策略：<b>逐连接轮询</b></span>`:ch.length?'→ <b>'+ch.map(esc).join(' → ')+'</b>':'';
     const nodesN=allH.filter(n=>!isGroup(n)).length,groupsN=allH.length-nodesN;
     const cnt=[nodesN?nodesN+' 个节点':'',groupsN?groupsN+' 个分组':'',hid?`<span class="bad">已隐藏 ${hid} 个超时 / 无延迟</span>`:'',hidH?`<span class="bad">健康隐藏 ${hidH} 个</span>`:''].filter(Boolean).join(' · ');
-    const pin=p.fixed?`<span class="tag pin" title="点击取消固定，恢复自动选择" onclick="event.stopPropagation();unfix(${i})">📌 已固定 ✕</span>`:'';
     const ico=p.icon?`<img class="gico" src="${esc(p.icon)}" alt="" onerror="this.remove()">`:'';
     const dots=allH.slice(0,80).map(n=>`<i class="${dcls(lastDelay(n))==='mut'?'':dcls(lastDelay(n))}"></i>`).join('');
     return `<div class="card gcard ${gOpen(g)?'open':''}" id="gc${i}"><div class="ghead" onclick="toggleG(${i})">
       <span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg></span>${ico}
-      <div class="gt"><div class="gname">${esc(g)} ${gTag(g)} ${pin}</div><div class="gsub">${sub}${sub&&cnt?' · ':''}${cnt}</div><div class="dots">${dots}</div></div>
+      <div class="gt"><div class="gname">${esc(g)} ${gTag(g)}</div><div class="gsub">${sub}${sub&&cnt?' · ':''}${cnt}</div><div class="dots">${dots}</div></div>
       ${dl!==undefined?`<span class="gdl ${dcls(dl)}"${lb?' title="成员中最快的可用节点"':''}>${lb&&dl>0?'最快 ':''}${dtxt(dl)}</span>`:''}
       <button class="btn g sm" onclick="event.stopPropagation();testGroup(${i},this)">测速</button></div>
       <div class="gbody">${stratSection(g)}${nodeSections(allH,g).map(([h,ns])=>(h?`<div class="rsec-h">${esc(h)}<span>${ns.length}</span></div>`:'')+`<div class="grid ngrid">${ns.map(n=>{const j=all0.indexOf(n),d=lastDelay(n),sg=isGroup(n);
         const s2=sg?`<div class="sub2">${esc(GT[PROXIES[n].type]||'')}${PROXIES[n].now?' → '+esc(PROXIES[n].now):''}</div>`:'';
         const unh=hLevel(n)==='hidden'?`<button class="btn g sm" onclick="event.stopPropagation();unhideNode(${jsq(n)})">取消隐藏</button>`:'';
         return `<div class="node ${n===p.now&&!lb?'sel':''} ${lb?'lbm':''}" onclick="pick(${i},${j})" title="${esc(n)}">
-        <div class="n">${hIcon(n)}${sg?'📁 ':''}${esc(n)}</div>${s2}<div class="d"><span class="mut nt">${esc(sg?'分组':((STATE.node_meta||{})[n]?.label||PROXIES[n]?.type||''))}</span>${!sg&&(STATE.node_meta||{})[n]?.hint?` <span class="mut small" title="封装层多、握手往返多，同延迟下打开网页更慢；不自动删节点">${esc(STATE.node_meta[n].hint)}</span>`:''} <span class="${dcls(d)} nd">${dtxt(d)}</span></div>${dbar(d)}${unh}</div>`}).join('')}</div>`).join('')}</div></div>`}).join('')||(filt?'<div class="card empty"><div class="et">没有匹配的节点</div><div class="mut small">换个关键词，或清除地区筛选</div><button class="btn g sm" onclick="NF={q:\'\',r:\'\'};$(\'#nf-q\').value=\'\';renderGroups()">清除筛选</button></div>':emptyNodes());
+        <div class="n">${hIcon(n)}${sg?'📁 ':''}${esc(n)}${sg?'':riskTag(n)}</div>${s2}<div class="d"><span class="mut nt">${esc(sg?'分组':((STATE.node_meta||{})[n]?.label||PROXIES[n]?.type||''))}</span>${!sg&&(STATE.node_meta||{})[n]?.hint?` <span class="mut small" title="封装层多、握手往返多，同延迟下打开网页更慢；不自动删节点">${esc(STATE.node_meta[n].hint)}</span>`:''} <span class="${dcls(d)} nd">${dtxt(d)}</span></div>${dbar(d)}${unh}</div>`}).join('')}</div>`).join('')}</div></div>`}).join('')||(filt?'<div class="card empty"><div class="et">没有匹配的节点</div><div class="mut small">换个关键词，或清除地区筛选</div><button class="btn g sm" onclick="NF={q:\'\',r:\'\'};$(\'#nf-q\').value=\'\';renderGroups()">清除筛选</button></div>':emptyNodes());
   // 按钮文字表示当前状态（以前开启后改成「显示超时」，看着像没生效）：开启时高亮并显示隐藏了多少个，再点一次恢复显示
   const hb=$('#hidedead');hb.classList.toggle('on',HIDEDEAD);hb.textContent=HIDEDEAD?`已隐藏 ${DS.size} 个超时`:`隐藏超时${DS.size?`（${DS.size}）`:''}`;
   hb.title=HIDEDEAD?'已隐藏测速超时的节点，再点一次恢复显示（当前选中的节点照常显示）':'隐藏测速超时、以及组里测过速却没有延迟（显示 --）的节点；当前选中的节点照常显示';
   renderPolicies()}
-// 🚀 节点选择策略入口（honk 组不能嵌套，策略直接写进 proxy 组 policy）：
-// 最低延迟=urltest、故障转移=fallback、负载均衡=loadbalance（honk 不区分轮询/哈希，如实标注）
+// 🚀 节点选择策略入口（面板不用组嵌套，策略直接写进 proxy 组 policy）：
+// 最低延迟=urltest、故障转移=fallback、负载均衡=loadbalance（honk 只有逐连接轮询）
 const STRATS=[['urltest','','⚡ 最低延迟','自动测速，始终用延迟最低的节点'],
   ['fallback','','🛟 故障转移','按顺序探活，主用不通切下一个'],
-  ['loadbalance','','⚖️ 轮询 / 哈希（负载均衡）','honk loadbalance 不区分轮询与哈希，连接分摊到多个节点']];
+  ['loadbalance','','⚖️ 负载均衡（轮询）','honk loadbalance 只有逐连接轮询，连接分摊到多个节点']];
 function stratActive(pol,scope){return (STATE.proxy_policy||'selector')===pol&&(STATE.proxy_scope||'')===(scope||'')}
 // 服务组独立成组：名称 → honk tag 与作用范围（与后端 HONK_SERVICE_GROUPS 一致）
 const SVC={'📹 YouTube':['youtube','geosite:youtube 与 ytimg/googlevideo 视频 CDN'],
@@ -2440,8 +2436,8 @@ async function pickSelStrategy(v,tag){if(v.startsWith('strat:')){const [pol,scop
   const n=v.slice(5);try{toast('正在切换并重载核心…');
   const j=await api('/api/proxy-policy','POST',{policy:'selector',scope:'',node:n,tag:tag||'proxy'});toast(j.message);
   await loadState().catch(()=>{});loadProxies()}catch(e){toast(e.message);loadProxies()}}
-const LB_MAIN=['🚀 节点选择','📹 YouTube','🔍 Google','📲 Telegram','🤖 AI 服务','🎬 Netflix','🐟 漏网之鱼','🛡️ Google 专用'];
-const LB_TIP='负载均衡（轮询 / 哈希）把连接分到组内多个节点：单线程下载只走其中一个，出口 IP 也会变。日常主出口建议用竞技组';
+const LB_MAIN=['🚀 节点选择','📹 YouTube','🔍 Google','📲 Telegram','🤖 AI 服务','🎬 Netflix','🐟 漏网之鱼'];
+const LB_TIP='负载均衡（honk 只有逐连接轮询）把连接分到组内多个节点：单线程下载只走其中一个，出口 IP 也会变。日常主出口建议用竞技组';
 function lbConfirm(g,n){return !(PROXIES[n]?.type==='LoadBalance'&&LB_MAIN.includes(g))||confirm(`把「${g}」指向「${n}」？\n\n${LB_TIP}。`)}
 async function pickName(i,n){const g=GL[i],p=PROXIES[g];if(!p)return;
   if(g===SEL&&!isGroup(n))return pickSelStrategy('node:'+n);  // 选单个节点：恢复 selector 固定该节点
@@ -2451,15 +2447,14 @@ async function pickName(i,n){const g=GL[i],p=PROXIES[g];if(!p)return;
   // honk 的自动测速 / 故障转移组不支持临时固定（Clash API 回 selection is unsupported）：引导到策略组页改成手动选择
   if(p.type!=='Selector'){toast(`honk 不支持临时固定「${g}」的节点：到「策略组」页把它改成「手动选择」并选节点`);return}
   try{await core('/proxies/'+encodeURIComponent(g),'PUT',{name:n});
-    toast(p.type==='Selector'?`${g} → ${n}`:`${g} 已固定为 ${n}（点 📌 取消固定恢复自动）`);loadProxies()}catch(e){toast(e.message)}}
+    toast(`${g} → ${n}`);loadProxies()}catch(e){toast(e.message)}}
 function pick(i,j){pickName(i,GALL[i][j])}
-async function unfix(i){try{await core('/proxies/'+encodeURIComponent(GL[i]),'DELETE');toast('已取消固定，恢复自动选择');loadProxies()}catch(e){toast(e.message)}}
 async function testGroup(i,btn){btn.disabled=true;btn.classList.add('busy');btn.textContent='测速中…';
-  await testGroupKeep(GL[i]);
+  await testGroupDelay(GL[i]);
   btn.disabled=false;btn.classList.remove('busy');btn.textContent='测速';loadProxies()}
 async function testAll(btn){btn.disabled=true;btn.classList.add('busy');btn.textContent='测速中…';
-  const gs=['GLOBAL'].concat(PROXIES[G_MANUAL]?[G_MANUAL]:[]);
-  await Promise.all(gs.map(g=>core(`/group/${encodeURIComponent(g)}/delay?url=${encodeURIComponent(HCURL)}&timeout=5000`).catch(()=>{})));
+  // 「🖐️ 手动选择」含全部节点（GLOBAL 在 honk 里不是组，整组测速回 404）
+  if(PROXIES[G_MANUAL])await testGroupDelay(G_MANUAL);
   btn.disabled=false;btn.classList.remove('busy');btn.textContent='全部测速';loadProxies()}
 
 // 订阅节点管理：勾选一个或多个订阅节点「从订阅删除」（按订阅 + 节点原名记入该订阅的已删除名单）
@@ -2510,8 +2505,8 @@ let GI=null,CGF=null,GCF={},_pv=0,SN={subs:[]};
 const TYN={'select':'手动选择','url-test':'自动测速','fallback':'故障转移','load-balance':'负载均衡'};
 const TYC={'select':'k-sel','url-test':'k-auto','fallback':'k-fb','load-balance':'k-lb'};
 async function loadGroupsPage(){try{[GI]=await Promise.all([api('/api/groups'),loadState().catch(()=>{}),loadSN()])}catch(e){return toast(e.message)}
-  GCF=Object.assign({},GI.cfg,{on:GI.region_groups});renderGC();renderRegions();renderBuiltin();renderCGList();if(CGF)renderCGSChosen();ggLoad()}
-const HPOL={selector:'手动选择',urltest:'最低延迟（自动测速）',fallback:'故障转移',loadbalance:'轮询 / 哈希（负载均衡）'};
+  GCF=Object.assign({},GI.cfg,{on:GI.region_groups});renderGC();renderRegions();renderBuiltin();renderCGList();if(CGF)renderCGSChosen()}
+const HPOL={selector:'手动选择',urltest:'最低延迟（自动测速）',fallback:'故障转移',loadbalance:'负载均衡（只有轮询，出口 IP 会变）'};
 function renderBuiltin(){const el=$('#builtin-list');if(!el)return;
   el.innerHTML=(GI.builtin||[]).map(g=>`<tr><td style="white-space:normal"><b style="font-weight:600">${esc(g.name)}</b>${g.desc?`<div class="mut small">${esc(g.desc)}</div>`:''}${g.scope?`<div class="mut small">范围：${esc(g.scope)}</div>`:''}${g.node&&g.policy==='selector'?`<div class="mut small">固定节点：${esc(g.node)}</div>`:''}</td>
     <td>${g.tag?`<select style="max-width:170px" onchange="saveBuiltinPol('${g.tag}',this.value)">${Object.entries(HPOL).map(([v,l])=>`<option value="${v}" ${v===g.policy?'selected':''}>${l}</option>`).join('')}</select>`
@@ -2526,9 +2521,6 @@ async function saveBuiltinPol(tag,pol){try{toast('正在切换策略并重载核
 async function saveBuiltinNode(tag,node){try{toast('正在固定节点并重载核心…');
   const j=await api('/api/proxy-policy','POST',node?{tag,policy:'selector',node}:{tag,policy:'selector',clear:true});toast(j.message);await loadGroupsPage()}
   catch(e){toast(e.message);loadGroupsPage()}}
-// 🛡️ Google 专用组开关：后端早有 /api/gguard，以前页面上没有入口，关不掉
-async function ggLoad(){const cb=$('#gc-gg');if(!cb)return;let j;try{j=await api('/api/gguard')}catch(e){return}cb.checked=!!j.on;
-  cb.onchange=async e=>{const on=e.target.checked;cb.disabled=true;toast('正在校验并应用…');try{const r=await api('/api/gguard','POST',{action:on?'on':'off'});toast(r.message)}catch(x){toast(x.message);cb.checked=!on}cb.disabled=false}}
 // 订阅节点清单（节点显示名 + 原名 + 引用它的自定义组）：策略组编辑器勾选、节点页「从订阅删除」共用
 async function loadSN(){try{SN=await api('/api/subs/nodes')}catch(e){SN={subs:[]}}if(!SN||!Array.isArray(SN.subs))SN={subs:[]};return SN}
 const snKey=(sub,name)=>sub+'\n'+name;
@@ -2551,23 +2543,23 @@ async function refreshRegions(btn){btn.disabled=true;try{const j=await api('/api
 function polIdx(r){const p=r.split(',');let i=p.length-1;while(i>0&&['no-resolve','src'].includes(p[i].trim().toLowerCase()))i--;return [p,i]}
 function cgRefs(n){let c=0;(STATE.rules||[]).forEach(r=>{if(r.startsWith('#'))return;const [p,i]=polIdx(r);if(i>0&&p[i].trim()===n)c++});
 (GI.custom||[]).forEach(g=>{if(g.proxies.includes(n))c++});
-  const dn=STATE.dns||{};[...(dn.direct||[]),...(dn.proxy||[]),...(dn.pserver||[]),...(dn.policies||[]).flatMap(p=>p.servers)].forEach(x=>{if(x.includes('#')&&x.split('#')[1].split('&')[0]===n)c++});return c}
+  const dn=STATE.dns||{};[...(dn.direct||[]),...(dn.proxy||[])].forEach(x=>{if(x.includes('#')&&x.split('#')[1].split('&')[0]===n)c++});return c}
 function renderCGList(){const ix=snIndex();$('#cg-list').innerHTML=(GI.custom||[]).map((g,i)=>{const sn=g.sub_nodes||[],bad=sn.filter(x=>snStale(x,ix)).length;
     const mem=[g.proxies.slice(0,3).map(esc).join('、')+(g.proxies.length>3?` 等 ${g.proxies.length} 项`:''),sn.length?`订阅节点 ${sn.length} 个`+(bad?` <span class="bad">（${bad} 个已失效）</span>`:''):''].filter(Boolean).join('<br>');
     const ex=GI.meta[g.name];return `<tr><td class="w" style="min-width:120px"><b style="font-weight:600">${g.icon?`<img class="gico" style="width:18px;height:18px;vertical-align:-4px;margin-right:4px" src="${esc(g.icon)}" onerror="this.remove()">`:''}${esc(g.name)}</b>${g.expose?'':'<div class="mut small">不加入分流组候选</div>'}</td>
-    <td><span class="tag ${TYC[g.type]}">${TYN[g.type]}</span>${g.type==='load-balance'?`<div class="mut small">${LBS[g.strategy]||''}</div>`:''}${g.type==='fallback'&&g.priority?'<div class="mut small">主备优先：按成员顺序探活切换</div>':''}</td>
+    <td><span class="tag ${TYC[g.type]}">${TYN[g.type]}</span>${g.type==='load-balance'?'<div class="mut small">逐连接轮询</div>':''}${g.type==='fallback'&&g.priority?'<div class="mut small">主备优先：按成员顺序，主用挂了才切；主用恢复不自动切回</div>':''}</td>
     <td class="w small" style="max-width:260px">${mem||''}${g.filter?`${mem?'<br>':''}<span class="mut">正则：</span><code>${esc(g.filter)}</code>${g.subs?'':' <span class="mut">（仅手动节点）</span>'}`:''}${ex?'':'<div class="warn small">未生效</div>'}</td>
     <td>${cgRefs(g.name)}</td><td style="text-align:right;white-space:nowrap"><button class="btn g sm" onclick="editCG(${i})">编辑</button> <button class="btn r sm" onclick="delCG(${i})">删除</button></td></tr>`}).join('')
     ||'<tr><td colspan="5" class="mut">还没有自定义策略组。例如：把美国和日本节点合成一个「🎯 美日均衡」负载均衡组，或建一个「🎮 游戏」组给规则引用</td></tr>'}
-function newCG(){CGF={orig:'',name:'',icon:'',type:'select',proxies:[],sub_nodes:[],filter:'',subs:true,expose:true,strategy:'consistent-hashing',interval:'',tolerance:'',priority:true};openCG('新建策略组')}
-function editCG(i){const g=GI.custom[i];CGF=JSON.parse(JSON.stringify(Object.assign({strategy:'consistent-hashing',interval:'',tolerance:''},g,{orig:g.name})));
+function newCG(){CGF={orig:'',name:'',icon:'',type:'select',proxies:[],sub_nodes:[],filter:'',subs:true,expose:true,interval:'',tolerance:'',priority:true};openCG('新建策略组')}
+function editCG(i){const g=GI.custom[i];CGF=JSON.parse(JSON.stringify(Object.assign({interval:'',tolerance:''},g,{orig:g.name})));
   if(!Array.isArray(CGF.sub_nodes))CGF.sub_nodes=[];if(!CGF.interval)CGF.interval='';if(CGF.tolerance==null)CGF.tolerance='';openCG('编辑策略组：'+g.name)}
 function openCG(t){$('#cg-title').textContent=t;$('#cg-form').classList.remove('hide');$('#cg-name').value=CGF.name;$('#cg-icon').value=CGF.icon||'';
   $('#cg-filter').value=CGF.filter||'';$('#cg-subs').checked=CGF.subs!==false;$('#cg-expose').checked=CGF.expose!==false;$('#cg-search').value='';$('#cg-ssearch').value='';
-  $('#cg-st').value=CGF.strategy==='round-robin'?'round-robin':'consistent-hashing';$('#cg-tol').value=CGF.tolerance==null?'':CGF.tolerance;
+  $('#cg-tol').value=CGF.tolerance==null?'':CGF.tolerance;
   cgType();renderCGChosen();renderCGSChosen();previewCG();$('#cg-form').scrollIntoView({behavior:'smooth',block:'start'})}
 function cgType(){segv('#cg-type',CGF.type,v=>{CGF.type=v;cgType()});const t=CGF.type;$('#cg-adv').classList.toggle('hide',t==='select');
-  $('#cg-tol').classList.toggle('hide',t!=='url-test');$('#cg-st').classList.toggle('hide',t!=='load-balance');
+  $('#cg-tol').classList.toggle('hide',t!=='url-test');
   $('#cg-prio-l').classList.toggle('hide',t!=='fallback');$('#cg-prio').checked=CGF.priority!==false&&(CGF.priority||!CGF.orig)}
 function closeCG(){$('#cg-form').classList.add('hide');CGF=null}
 function cgCands(){return GI.groups.filter(g=>g!==CGF.orig).concat(['DIRECT','REJECT']).concat(GI.manual)}
@@ -2598,7 +2590,7 @@ function previewCG(){clearTimeout(_pv);_pv=setTimeout(async()=>{const f=$('#cg-f
     $('#cg-prev').innerHTML=`匹配 <b>${r.total}</b> / ${r.of} 个节点`+(r.matched.length?'：'+r.matched.slice(0,12).map(esc).join('、')+(r.total>12?' …':''):'')}
   catch(e){$('#cg-prev').innerHTML=`<span class="bad">${esc(e.message)}</span>`}},300)}
 async function saveCG(){const b=Object.assign({},CGF,{name:$('#cg-name').value.trim(),icon:$('#cg-icon').value.trim(),filter:$('#cg-filter').value.trim(),
-    subs:$('#cg-subs').checked,expose:$('#cg-expose').checked,strategy:$('#cg-st').value,interval:0,tolerance:$('#cg-tol').value===''?null:+$('#cg-tol').value,priority:CGF.type==='fallback'&&$('#cg-prio').checked});
+    subs:$('#cg-subs').checked,expose:$('#cg-expose').checked,interval:0,tolerance:$('#cg-tol').value===''?null:+$('#cg-tol').value,priority:CGF.type==='fallback'&&$('#cg-prio').checked});
   if(!b.name)return toast('请填写名称');const btn=$('#cg-save');btn.disabled=true;
   try{toast('正在校验并应用…');const j=await api('/api/groups','POST',b);toast(j.message);closeCG();await loadGroupsPage()}catch(e){toast(e.message)}btn.disabled=false}
 async function delCG(i){const n=GI.custom[i].name;const refs=cgRefs(n);
@@ -2718,12 +2710,12 @@ async function routeVerify(){const t=$('#rt-target').value.trim();if(!t)return t
 // 保存走 /api/honk/preset（只提交场景相关字段），后端按顺序生成 routing 并重载核心
 const SC_UI={
   private:['局域网与私有地址直连','自动放行内网设备与面板端口，防止环路失联','内网 IP（10/8、172.16/12、192.168/16、100.64/10 等）始终直连，不受排序影响；这里控制 geosite:private 域名直连。','direct'],
-  ads:['广告域名拦截','屏蔽常见追踪器与广告请求，保持页面清爽','geosite:category-ads-all 拦截（DNS 与流量），只用 GeoSite 数据，不内联列表、几乎不占内存。','block'],
+  ads:['广告域名拦截','屏蔽常见追踪器与广告请求，保持页面清爽','订阅的广告小列表（默认秋风纯广告 + AdAway + 悬浮弹窗）内联拦截（DNS 与流量），白名单作为例外不改变出口；单列表超过 2 万条自动跳过。这里追加的域名直接拦截。','block'],
   quic:['屏蔽海外 UDP 443（QUIC）','迫使浏览器回退 TCP，提升视频加载稳定性','非国内 IP 的 UDP 443 拦截。端口规则，不能追加域名；不受分流预设开关影响。',''],
   ai:['AI 服务专用分流','OpenAI、Claude、Gemini 等大模型走指定策略组','geosite:openai / anthropic / google-gemini / category-ai-!cn，chatgpt.com、claude.ai、claude.com、gemini.google.com、cursor.com 等。','target'],
   media:['国际流媒体解锁','Netflix、YouTube、Disney+、Spotify 走指定流媒体策略组','geosite:youtube / netflix / disney / spotify / bahamut。出口选「默认」时 YouTube、Netflix 各走自己的组，其余走 🎬 其他流媒体。','target'],
   steam:['Steam 游戏下载直连','Steam 国区 CDN 直连，不消耗节点流量','geosite:steam@cn 与 steamcontent.com 直连。','direct'],
-  china:['中国大陆直连','国内网站、主流应用与大陆 IP 自动走本地宽带直连','geoip:cn、geosite:cn / apple-cn / category-games@cn / category-ai-cn / onedrive 直连。🔍 Google、📲 Telegram 规则固定排在它前面（谷歌国内 IP 也在 geoip:cn 里）。','direct']};
+  china:['中国大陆直连','国内网站、主流应用与大陆 IP 自动走本地宽带直连','geoip:cn、geosite:cn / apple-cn / category-games@cn / category-ai-cn 与国内 App 名单直连（OneDrive 归 Microsoft 服务集走代理）。🔍 Google、📲 Telegram 规则固定排在它前面（谷歌国内 IP 也在 geoip:cn 里）。','direct']};
 let SC={cfg:null,groups:[],svc:{},open:'',busy:false,pending:null};
 // 先用本机缓存的上一次结果立刻画出来，再从轻量接口 /api/honk/scenes 拿最新的（不重新生成配置、不跑核心二进制）
 function scApply(j){SC.cfg=j.honk_cfg||{};SC.groups=j.groups||[];SC.svc={};(j.service_sets||[]).forEach(x=>SC.svc['svc:'+x[0]]=x)}
@@ -2934,6 +2926,7 @@ async function startLive(){stopLive();if(TAB!=='日志'||LOG_SRC!=='live')return
   ES.onopen=()=>{$('#log-st').innerHTML='<span class="ok">● 实时</span>'};
   ES.onerror=()=>{$('#log-st').innerHTML='<span class="warn">● 重连中</span>';if(ES){ES.close();ES=null}clearTimeout(startLive._t);startLive._t=setTimeout(startLive,3000)};
   ES.onmessage=e=>{let j;try{j=JSON.parse(e.data)}catch{j={type:'info',payload:e.data}}
+    if(j.evicted){if(ES){ES.close();ES=null}clearTimeout(startLive._t);$('#log-st').innerHTML='<span class="warn">● 已断开</span>'}  // 服务端日志流太多被关掉：不自动重连，免得几个标签页互相挤掉
     const L=LOGS[LOGS.length-1];if(j.retry&&L&&L.p===j.payload){L.n=(L.n||1)+1;L.t2=new Date().toLocaleTimeString('zh-CN',{hour12:false});if(!$('#log-pause').checked)renderLive();return}  // 内核重启期间每 3 秒重连一次：同一条提示只显示一行
     LOGS.push({t:new Date().toLocaleTimeString('zh-CN',{hour12:false}),l:j.type||'info',p:j.payload||''});if(LOGS.length>2000)LOGS.splice(0,LOGS.length-2000);
     if(!$('#log-pause').checked)renderLive()}}
@@ -2977,7 +2970,7 @@ async function renderSettings(){renderSG();renderLook();await loadState().catch(
   if(!CORE_POLL)api('/api/coreupdate/status').then(j=>{if(j.busy)corePoll()}).catch(()=>{});if(document.activeElement!==$('#gh-proxy'))$('#gh-proxy').value=STATE.gh_proxy||'';if($('#gh-mode'))$('#gh-mode').value=STATE.gh_mode||'auto';if(document.activeElement!==$('#gh-token'))$('#gh-token').value=STATE.gh_token||'';
   segv('#log-limit',STATE.log_limit,v=>saveSettings({log_limit:+v},'日志上限已设为 '+v+' MB').then(renderSettings).catch(()=>{}));
   await loadDevs();$('#dev-names').value=Object.entries(STATE.devices||{}).map(([k,v])=>k+' = '+v).join('\n')}
-// DNS：列表编辑器 / hosts / nameserver-policy / 泄露检测
+// DNS：直连 / 代理上游列表编辑器 / 一键防泄露 / 泄露检测 / DNS 查询
 let DNSF=null,DNS_DIRTY=false;
 const DNS_LISTS=[
   {k:'direct',t:'直连 DNS',d:'国内域名（geosite:cn / private）使用；honk 每组只用一个上游：优先列表里第一个 https DoH，没有则用第一个可用服务器，其余不生效',ph:'https://doh.pub/dns-query'},
@@ -3121,10 +3114,6 @@ async function soApply(ids){if(!ids)ids=[...document.querySelectorAll('[data-so]
   try{const j=await api('/api/sysopt','POST',{ids});SO=j;renderSysopt();$('#so-r').innerHTML=`<span class="${j.ok?'ok':'warn'}">● ${esc(j.message)}</span>`}
   catch(e){$('#so-r').innerHTML=`<span class="bad">${esc(e.message)}</span>`}b.disabled=false}
 async function soRevert(){if(!confirm('关闭全部优化，并把参数恢复为优化前的原值？'))return;soPick(false);soApply([])}
-async function speedTest(via,b){b.disabled=true;const r=$('#sp-r'),lab=via==='proxy'?'经代理':'直连';r.innerHTML=`<span class="mut">${lab}测速中…（约 10 秒）</span>`;
-  try{const j=await api('/api/speedtest?via='+via);r.dataset[via]=j.ok?`${lab} <b>${j.mbps} Mbps</b>（首包 ${j.ttfb} ms，下载 ${j.mb} MB）`:`${lab} <span class="bad">失败：${esc(j.error)}</span>`}
-  catch(e){r.dataset[via]=`${lab} <span class="bad">${esc(e.message)}</span>`}
-  r.innerHTML=[r.dataset.direct,r.dataset.proxy].filter(Boolean).join('<br>');b.disabled=false}
 
 // honk-core 在线更新：检查 / 下载更新 / 回滚（设置 → 核心 → honk 核心卡片）
 let CORE_POLL=null;
@@ -3160,8 +3149,8 @@ async function loadHonkCore(){try{const j=await api('/api/coreswitch');
 function honkNote(j){const cfg=j.honk_cfg||{preset:true};
   let h='<div class="warn">honk 核心（eBPF 透明代理，唯一核心）：</div><ul style="margin:4px 0 8px 18px;padding:0">'
   +'<li>要求宿主机内核 6.12+、BTF、bpffs；PVE LXC 需特权容器（tun + bpffs 挂载），先点「网络诊断」确认</li>'
-  +'<li>组不能嵌套：「🚀 节点选择」顶部可选最低延迟 / 故障转移 / 轮询·哈希 / 地区竞技，也可手动选节点</li>'
-  +'<li>不支持：链式代理、WARP、7890 mixed 代理口、FakeIP、规则集（RULE-SET）、带宽择优、入口旁路；ssr / snell / wireguard / http 代理节点会被跳过</li>'
+  +'<li>面板生成的策略组不嵌套（内核支持嵌套，面板直接列节点）：「🚀 节点选择」顶部可选最低延迟 / 故障转移 / 负载均衡（只有轮询）/ 地区竞技，也可手动选节点</li>'
+  +'<li>面板未实现链式代理；honk 不支持 WARP、7890 mixed 代理口、FakeIP、规则集（RULE-SET）；ssr / snell / wireguard / http 代理节点会被跳过</li>'
   +'<li>应用新配置后 60 秒内核心不通会自动恢复上一份可用配置（断网自动回滚）</li></ul>';
   if((j.warn||[]).length)h+='<div class="warn">当前配置的兼容提示：</div><ul style="margin:4px 0 8px 18px;padding:0">'+j.warn.map(w=>`<li>${esc(w)}</li>`).join('')+'</ul>';
   h+='<div class="row mt"><span class="sp small">HonkLoom 分流策略预设（服务组独立选策略/固定节点 + 场景规则）</span>'
@@ -3340,7 +3329,7 @@ async function delBackup(name){
 // 拓扑：只显示实时在用的负载均衡组（自定义负载均衡）+ 当前链路卡片；本页可见时每 2 秒取 /api/lbtopo
 // 链路卡片从规则（含 MATCH / final 兜底）真正引用到的策略组出发沿当前选中展开，没被规则用到的组（闲置的地区竞技、手动选择等）不出卡片
 let TP=null,TPO=null,TPC=new Set(),TPS={},TPT=0,TPB=false;
-const TP_ST={'round-robin':'轮询','consistent-hashing':'一致性哈希','sticky-sessions':'粘性会话'};
+const TP_ST={'round-robin':'逐连接轮询'};  // honk loadbalance 只有轮询
 const tpSpd=b=>fmt(b)+'/s';
 async function loadTopo(){if(TPB)return;TPB=true;try{TP=await api('/api/lbtopo')}catch(e){TPB=false;if(!TP)$('#tp-list').innerHTML=`<div class="card mut small" style="padding:16px 18px">${esc(e.message)}</div>`;return}TPB=false;
   if(!TPO)TPO=new Set();
@@ -3691,7 +3680,7 @@ const I18N_EN={
   // 节点 / 策略组
   '默认顺序':'Default order','只看正常':'Healthy only','只看失效':'Failed only','含已隐藏':'Include hidden','隐藏超时':'Hide timeouts','紧凑列表':'Compact list',
   '卡片':'Cards','列表':'List','策略选择':'Policy','清空选择':'Clear selection','地区分组':'Region groups','管理策略组':'Manage groups','从订阅删除':'Remove from subscription',
-  '手动选择':'Select','自动测速':'URL test','故障转移':'Fallback','负载均衡':'Load balance','一致性哈希':'Consistent hashing','轮询':'Round robin','测速地址':'Test URL',
+  '手动选择':'Select','自动测速':'URL test','故障转移':'Fallback','负载均衡':'Load balance','轮询':'Round robin','测速地址':'Test URL',
   '新建策略组':'New group','自定义策略组':'Custom groups','还没有成员':'No members yet','生成的分组':'Generated groups','已识别的地区':'Detected regions',
   '按订阅重新识别':'Re-detect from subscriptions','加入分流组候选':'Offer to routing groups','容差 ms':'Tolerance (ms)','测速间隔 / 容差':'Interval / tolerance',
   '节点显示方式':'Node display','懒惰测速（lazy）':'Lazy testing','没有勾选订阅节点':'No subscription nodes picked',

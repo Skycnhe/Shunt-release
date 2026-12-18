@@ -13,7 +13,7 @@ Shunt 装在 **旁路由**（Alpine Linux 或 Debian / Ubuntu，软路由、PVE 
 ## 功能
 
 - **订阅与节点**：Clash YAML / Base64 订阅、手动节点链接（ss / vmess / vless / trojan / hysteria2 / tuic / anytls / socks）；订阅分享（二维码）；节点延迟测速、地区分组（竞技 urltest 自动选最低延迟）
-- **策略组**：手动选择、自动测速、故障转移（主备优先按顺序探活）、负载均衡（一致性哈希 / 轮询）自定义组；YouTube / AI / Netflix 等分流组候选
+- **策略组**：手动选择、自动测速、故障转移（主备优先按顺序探活）、负载均衡（honk 只有逐连接轮询）自定义组；YouTube / AI / Netflix 等分流组候选
 - **分流规则**：内置分流（国内直连、国外代理、流媒体 / AI / 游戏等）+ 自定义规则（DOMAIN / DOMAIN-SUFFIX / DOMAIN-KEYWORD / GEOSITE / GEOIP / IP-CIDR / SRC-IP-CIDR / DST-PORT / PROCESS-NAME）；HonkLoom 分流预设（AI / 流媒体 / 广告 / 国内直连等场景开关）
 - **DNS 分流**：`geosite:cn / private` → 直连 DNS，其余 → 代理 DNS（经节点发出）；每组只用一个上游（直连组优先第一个 https DoH），支持 IP / udp / tcp / https 上游；DNS 泄露检测
 - **广告拦截**：订阅 AdGuard / ABP / hosts 列表，域名内联进 `config.dae`，DNS 层 + 路由层同时拦截，白名单优先
@@ -111,13 +111,13 @@ GitHub 下载方式三档：`GH_MODE=auto`（默认，加速镜像 ghfast.top �
 
 honk eBPF 的能力边界，以下功能本版没有（旧数据里残留的配置会被跳过并在面板提示）：
 
-- 链式代理 / 落地出口、WARP 节点
+- 链式代理 / 落地出口（honk 内核支持，面板暂未实现）、WARP 节点
 - 7890 mixed 代理口（HTTP / SOCKS 入站）、FakeIP
 - 规则集订阅（RULE-SET / rule-providers）
 - 带宽择优、入口旁路、绕过设备、代理方式切换（TProxy / TUN）
 - DNS 的 Hosts 静态解析、nameserver-policy 自定义策略、每组多个上游并发（每组只用一个）
 - ssr / snell / wireguard / http 代理节点（会被跳过）
-- 策略组嵌套（组里不能套组，成员分组会自动展开成节点；地区哈希 / 轮询组不生成，引用自动指向同地区竞技组）
+- 策略组嵌套（honk 内核支持 group() 嵌套，面板暂未使用：成员分组会自动展开成节点；地区哈希 / 轮询组不生成，引用自动指向同地区竞技组）
 
 ## 目录与服务
 
