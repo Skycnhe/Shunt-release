@@ -2142,13 +2142,24 @@ function ovlBar(){const ov=$('#ov');if(!ov)return;let bar=$('#ovl-bar');
   bar.classList.toggle('on',OVL.edit);bar.innerHTML=OVL.edit?`<span class="mut small sp">拖卡片左上角标签自由拖动到任意位置<span class="ovl-rzh">，拖四边/四角调整宽度和高度，双击角恢复自动高度</span></span>
       <button class="btn g sm" onclick="ovlReset()">恢复默认</button><button class="btn sm" onclick="ovlEdit(false)">完成</button>`
     :`<span class="sp"></span><button class="btn g sm" onclick="ovlEdit(true)" title="拖动换位置、调整卡片大小">调整布局</button>`;
-  ov.classList.toggle('ovedit',OVL.edit);
-  OVL_IDS.forEach(id=>{const b=ovlBlock(id);if(!b)return;b.querySelectorAll(':scope>.ovh,:scope>.ovrz').forEach(x=>x.remove());if(!OVL.edit)return;
-    const h=document.createElement('div');h.className='ovh';h.title='拖动换位置';h.onpointerdown=ev=>{if(ev.target.closest('button'))return;ovlDrag(ev,b)};
-    h.innerHTML='≡ '+OVL_NAME[id]+' <button type="button" class="ovw" title="变窄">◀</button><button type="button" class="ovw" title="变宽">▶</button>';
-    h.querySelectorAll('.ovw').forEach((btn,i)=>{btn.onpointerdown=ev=>ev.stopPropagation();btn.onclick=ev=>{ev.stopPropagation();OVL.cfg.w=OVL.cfg.w||{};const cur=OVL.cfg.w[id]||OVL_W[id];OVL.cfg.w[id]=Math.max(ovlMinSp(),Math.min(12,cur+(i?1:-1)));ovlApply();ovlSave();ovlRedraw()}});
-    b.append(h);['nw','n','ne','w','e','sw','s','se'].forEach(dir=>{const r=document.createElement('div');r.className='ovrz '+dir;r.title='拖动调整大小，双击恢复自动高度';r.onpointerdown=ev=>ovlResize(ev,b,dir);
-    r.ondblclick=()=>{delete (OVL.cfg.h||{})[id];ovlApply();ovlSave();ovlRedraw()};b.append(r)})})}
+  ov.classList.toggle('ovedit',OVL.edit);ovlDecorateAll()}
+// 给每张卡片装拖动标签+八向手柄。网站延迟卡 o5 本身就是渲染容器，testSites 定时
+// innerHTML 重绘会把标签/手柄一起冲掉（9.4.26 延迟卡不能调整的根因）；其余卡片同理
+// 防御：装饰可重复调用（已齐全则不动），MutationObserver 发现手柄被冲掉立刻补装
+function ovlDecorate(b,id){if(!b||!OVL.edit)return;
+  if(b.querySelectorAll(':scope>.ovh').length===1&&b.querySelectorAll(':scope>.ovrz').length===8)return;
+  b.querySelectorAll(':scope>.ovh,:scope>.ovrz').forEach(x=>x.remove());
+  const h=document.createElement('div');h.className='ovh';h.title='拖动换位置';h.onpointerdown=ev=>{if(ev.target.closest('button'))return;ovlDrag(ev,b)};
+  h.innerHTML='≡ '+OVL_NAME[id]+' <button type="button" class="ovw" title="变窄">◀</button><button type="button" class="ovw" title="变宽">▶</button>';
+  h.querySelectorAll('.ovw').forEach((btn,i)=>{btn.onpointerdown=ev=>ev.stopPropagation();btn.onclick=ev=>{ev.stopPropagation();OVL.cfg.w=OVL.cfg.w||{};const cur=OVL.cfg.w[id]||OVL_W[id];OVL.cfg.w[id]=Math.max(ovlMinSp(),Math.min(12,cur+(i?1:-1)));ovlApply();ovlSave();ovlRedraw()}});
+  b.append(h);['nw','n','ne','w','e','sw','s','se'].forEach(dir=>{const r=document.createElement('div');r.className='ovrz '+dir;r.title='拖动调整大小，双击恢复自动高度';r.onpointerdown=ev=>ovlResize(ev,b,dir);
+  r.ondblclick=()=>{delete (OVL.cfg.h||{})[id];ovlApply();ovlSave();ovlRedraw()};b.append(r)})}
+function ovlDecorateAll(){OVL_IDS.forEach(id=>{const b=ovlBlock(id);if(!b)return;
+  if(!OVL.edit){b.querySelectorAll(':scope>.ovh,:scope>.ovrz').forEach(x=>x.remove());return}ovlDecorate(b,id)})}
+let OVL_OBS=null;
+function ovlWatch(){if(OVL_OBS||typeof MutationObserver==='undefined')return;
+  OVL_OBS=new MutationObserver(()=>{if(OVL.edit)ovlDecorateAll()});
+  const ov=$('#ov');if(ov)OVL_OBS.observe(ov,{childList:true,subtree:true})}
 function ovlEdit(on){if(on){if(!OVL.cfg)OVL.cfg={v:2,order:OVL_IDS.slice(),w:{},h:{}};ovlFlatten();ovlSave()}OVL.edit=!!on;ovlBar();ovlRedraw()}
 function ovlReset(){OVL.edit=false;OVL.cfg=null;try{localStorage.removeItem(OVL_KEY)}catch(e){}ovlRestore();ovlBar();ovlRedraw();toast('已恢复默认布局')}
 function ovlRedraw(){clearTimeout(OVL.t);OVL.t=setTimeout(()=>dispatchEvent(new Event('resize')),60)}
@@ -2177,7 +2188,7 @@ function ovlResize(ev,b,dir='se'){ev.preventDefault();ev.stopPropagation();try{e
       ovlApply();ovlRedraw()},
     up=()=>{removeEventListener('pointermove',mv);removeEventListener('pointerup',up);removeEventListener('pointercancel',up);b.classList.remove('ovdrag');ovlSave();ovlRedraw()};
   addEventListener('pointermove',mv);addEventListener('pointerup',up);addEventListener('pointercancel',up)}
-(function(){OVL.cfg=ovlLoad();if(OVL.cfg)ovlFlatten();ovlBar()})();
+(function(){OVL.cfg=ovlLoad();if(OVL.cfg)ovlFlatten();ovlBar();ovlWatch()})();
 addEventListener('resize',()=>{if(OVL.on)ovlApply()});
 // 每秒：/api/live（速率、累计、内存）；概览 / 连接页额外拉取连接列表
 // 页面不可见时全部暂停；连续失败按 2、4、8…最多 30 秒退避；连接页每 2 秒拉完整连接列表（暂停时不拉），概览每 3 秒只拉连接数 / 设备数
@@ -2209,7 +2220,7 @@ async function testSites(force){if(SITES_BUSY){if(force)SITES_AGAIN=true;return}
       const l=(s.name||'?').trim().charAt(0).toUpperCase();
       return `<div class="card stile" title="${esc(s.name)}：${dtxt(s.ms)}" onclick="testSites(1)"><div class="fv" data-l="${esc(l)}"><img src="/api/favicon?u=${encodeURIComponent(s.url||'')}" alt="" onerror="favFail(this)"></div>
         <div class="sb">${bars}</div><div class="si"><div class="sn">${esc(s.name)}</div><div class="sv ${dcls(s.ms)}">${ok?s.ms+'<small>ms</small>':'超时'}</div></div></div>`}).join('')}
-  catch(e){el.innerHTML=`<div class="card bad" style="margin:0;padding:16px">${esc(e.message)}</div>`}finally{SITES_BUSY=false;if(SITES_AGAIN){SITES_AGAIN=false;testSites(1)}}}
+  catch(e){el.innerHTML=`<div class="card bad" style="margin:0;padding:16px">${esc(e.message)}</div>`}finally{SITES_BUSY=false;if(typeof ovlDecorateAll==='function')ovlDecorateAll();if(SITES_AGAIN){SITES_AGAIN=false;testSites(1)}}}
 async function testUnlock(){const b=$('#unlock-btn');b.disabled=true;b.textContent='检测中…';$('#unlock').innerHTML='<span class="mut" style="grid-column:1/-1">检测中，约需 10 秒…</span>';
   try{const r=await api('/api/unlock');$('#unlock').innerHTML=r.map(s=>{const c=s.ok===true?'ok':s.ok==='partial'?'warn':'bad';
     return `<div class="node"><div class="n">${esc(s.name)}</div><div class="d ${c}" style="font-size:14px;font-weight:600;justify-content:flex-start">${esc(s.text)}${s.region?` <span class="tag">${esc(s.region)}</span>`:''}</div></div>`}).join('')}
