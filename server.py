@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.4.22"
+PANEL_VERSION = "9.4.11"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -248,15 +248,12 @@ AB_DIR = os.path.join(CONF_DIR, "adblock")
 AB_STATS_FILE = os.path.join(PANEL_DIR, "adblock_stats.json")
 LEASE_FILES = ["/var/lib/misc/dnsmasq.leases", "/tmp/dhcp.leases", "/var/lib/dnsmasq/dnsmasq.leases"]
 
-# 订阅信息节点过滤（与 HonkLoom 对齐）：只作新订阅的默认值，已保存的订阅 exclude 不覆盖
-DEFAULT_EXCLUDE = "官网|剩余|流量|套餐|免费|订阅|到期|过期|重置|直连|续费|应急|公告|通知|网址|客服|Expire|Traffic"
+DEFAULT_EXCLUDE = "剩余|到期|官网|流量|过期|Expire|Traffic"
 PROXY_MODES = ("tproxy", "tun", "off")
 DEFAULT_FAKE_FILTER = ["*.lan", "+.local", "+.msftconnecttest.com", "+.msftncsi.com", "time.*.com", "ntp.*.com", "+.ntp.org",
                        "+.stun.*.*", "+.market.xiaomi.com", "localhost.ptlogin2.qq.com"]
-# 默认上游与 HonkLoom 对齐：国内阿里 223.5.5.5 DoH 直连、国外 Google 8.8.8.8 DoH 经节点选择组；
-# 只作新装默认值，用户已配置的 DNS 不覆盖（honk 每组只用第一个上游，列多个也不生效）
-DNS_DEFAULT = {"direct": ["https://223.5.5.5/dns-query"],
-               "proxy": ["https://8.8.8.8/dns-query#🚀 节点选择"],
+DNS_DEFAULT = {"direct": ["https://doh.pub/dns-query", "https://dns.alidns.com/dns-query"],
+               "proxy": ["https://1.1.1.1/dns-query#🚀 节点选择", "https://dns.google/dns-query#🚀 节点选择"],
                "default": ["223.5.5.5", "119.29.29.29"], "pserver": [], "mode": "fake-ip", "fake_filter": DEFAULT_FAKE_FILTER,
                "cache": "arc", "policy": True, "respect_rules": True, "block_bypass": False, "hosts": [], "policies": []}
 # 局域网主机名（NAS / 打印机 / 路由器等）：只有主路由（DHCP 服务器）的 DNS 认识。以前它们按 geosite:private 交给公共 DoH
@@ -318,8 +315,7 @@ CN_DNS = re.compile(r"(?i)(?:^|[/@\\[])(?:223\\.5\\.5\\.5|223\\.6\\.6\\.6|2400:3
                     r"[\\w.-]*(?:alidns\\.com|doh\\.pub|dot\\.pub|dnspod\\.(?:cn|com)|360\\.cn|114dns\\.com|onedns\\.net|baidu\\.com|volces\\.com))(?:[:/#\\]]|$)")
 AB_DEFAULT = {"enabled": False, "lists": [], "black": [], "black_cn": [], "black_proxy": [], "white": [], "interval": 86400, "dns": False}
 # 内置视频白名单：大列表（HaGeZi Multi 等）会整域名拦掉视频 CDN（如 jable 的 mushroomtrack.com），视频打不开；这些后缀始终放行，优先级同用户白名单
-AB_VIDEO_ALLOW = ["mushroomtrack.com", "googlevideo.com", "ytimg.com", "nflxvideo.net", "bilivideo.com", "bilivideo.cn", "hdslb.com", "ttvnw.net", "douyinvod.com", "vimeocdn.com",
-                  "p3-tt.byteimg.com"]  # 字节通用图片 CDN：秋风曾误杀抖音图片（上游 v1.7.9 移除），守卫放行防其它列表再拦
+AB_VIDEO_ALLOW = ["mushroomtrack.com", "googlevideo.com", "ytimg.com", "nflxvideo.net", "bilivideo.com", "bilivideo.cn", "hdslb.com", "ttvnw.net", "douyinvod.com", "vimeocdn.com"]
 # v9.2.14：国内短视频 App 的视频 / PCDN / 资源下发 / 自身 SDK 域名。广告规则排在国内 App 直连名单（cn-apps）之前，
 # 常用列表（秋风、anti-AD、AdGuard DNS、HaGeZi、隐私追踪）实测会拦掉这些域名：视频号视频与缩略图、B站 PCDN、抖音资源下发等先失败再回落，
 # 刷视频卡一下。只放行这些具体域名（含子域），广告 SDK 域名（pangolin-*、adkwai 等）照拦
@@ -334,11 +330,8 @@ AB_VIDEO_ALLOW += ["wxsnsdy.tc.qq.com", "wxsnsdythumb.wxs.qq.com", "wxsnsdyvip.w
 # 内置预设：按「国内 / 国外 × 视频 / 网页 / 隐私」分组，前端按 cat 分行显示
 BM = "https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/"
 AB_PRESETS = [
-    {"cat": "国内 · 视频 / App", "name": "秋风纯广告（小列表）",
-     "url": "https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/Filters/AWAvenue-Ads-Rule-Adguard-Only.Ads.txt",
-     "dsc": "国内 App 开屏、广告 SDK 纯广告版，有效约 650 条，默认已订阅，可关"},
-    {"cat": "国内 · 视频 / App", "name": "秋风广告规则（完整版）", "url": "https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/AWAvenue-Ads-Rule.txt",
-     "dsc": "完整防护：广告 + 隐私 + 不受欢迎（推送 / PCDN 等），比纯广告版更激进"},
+    {"cat": "国内 · 视频 / App", "name": "秋风广告规则", "url": "https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/AWAvenue-Ads-Rule.txt",
+     "dsc": "国内 App 开屏、视频贴片、广告 SDK"},
     {"cat": "国内 · 视频 / App", "name": "小米电视广告", "url": BM + "AdvertisingMiTV/AdvertisingMiTV.list", "dsc": "小米电视 / 盒子开机与界面广告"},
     {"cat": "国内 · 网页", "name": "anti-AD", "url": "https://anti-ad.net/easylist.txt", "big": "约 10 万条", "dsc": "国内网页、App 广告综合"},
     {"cat": "国内 · 网页", "name": "EasyList China", "url": "https://easylist-downloads.adblockplus.org/easylistchina.txt",
@@ -349,30 +342,17 @@ AB_PRESETS = [
      "dsc": "三星 / LG / 索尼等电视界面广告与回传"},
     {"cat": "国外 · 网页", "name": "AdGuard DNS filter", "url": "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt", "big": "约 19 万条",
      "dsc": "国外网站、App 广告综合"},
-    {"cat": "国外 · 网页", "name": "EasyList", "url": "https://easylist.to/easylist/easylist.txt", "big": "有效约 4.8 万条",
-     "dsc": "Adblock Plus 默认列表（只取整域名规则；超过内联上限，honk 版不生效）"},
-    {"cat": "国外 · 网页", "name": "AdAway（小列表）", "url": "https://adguardteam.github.io/HostlistsRegistry/assets/filter_2.txt",
-     "dsc": "国外广告域名小列表，有效约 6500 条，默认已订阅，可关"},
-    {"cat": "国外 · 悬浮 / 弹窗", "name": "AdGuard 悬浮弹窗", "url": "https://adguardteam.github.io/HostlistsRegistry/assets/filter_59.txt",
-     "dsc": "悬浮 / 弹窗广告域名，约 1000 条，默认已订阅，可关"},
+    {"cat": "国外 · 网页", "name": "EasyList", "url": "https://easylist.to/easylist/easylist.txt",
+     "dsc": "Adblock Plus 默认列表（只取整域名规则）"},
     {"cat": "国外 · 网页", "name": "HaGeZi Multi", "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/multi.txt", "big": "约 19 万条",
      "dsc": "广告 + 追踪 + 恶意域名，覆盖更广"},
     {"cat": "国外 · 隐私", "name": "EasyPrivacy", "url": "https://easylist.to/easylist/easyprivacy.txt", "dsc": "国外统计与追踪"},
     {"cat": "国外 · 隐私", "name": "Frogeye 一方追踪", "url": "https://hostfiles.frogeye.fr/firstparty-trackers.txt",
      "dsc": "伪装成网站子域名的追踪器"}]
-# 默认订阅的最优小列表组合（实测有效条数均 ≤2 万内联上限）：秋风纯广告约 650 条（国内）+ AdAway 约 6540 条（国外）
-# + 悬浮弹窗约 1004 条；生成 honk 配置时三源合并去重、父域吸收后约 5700 条量级，白名单（AB_VIDEO_ALLOW）优先。
-# OISD Small（约 6.9 万）、EasyList（约 4.8 万）、CJX Lite（整域名仅 1 条）都不适合，不加。
-# 首次升级由 data.normalize 按 rev 一次性加入（ab_rev），之后用户删掉 / 关掉不再加回；新加的源只补给还没到该 rev 的设备
-AB_SEED = [
-    {"name": "AdAway（小列表）", "url": "https://adguardteam.github.io/HostlistsRegistry/assets/filter_2.txt", "rev": 1, "suffix": True},
-    {"name": "AdGuard 悬浮弹窗", "url": "https://adguardteam.github.io/HostlistsRegistry/assets/filter_59.txt", "rev": 1, "suffix": True},
-    {"name": "秋风纯广告（小列表）", "rev": 2, "suffix": True,
-     "url": "https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/Filters/AWAvenue-Ads-Rule-Adguard-Only.Ads.txt"}]
 TUN_DEFAULT = {"stack": "auto", "device": "Meta", "auto_redirect": True, "strict_route": False,
                "mtu": 9000, "quic_block": True, "mss_clamp": False}
 GROUPS_DEFAULT = {"type": "url-test", "lb": True, "rr": True, "auto": True, "strategy": "consistent-hashing", "interval": 60,
-                  "tolerance": 50, "url": "http://www.gstatic.com/generate_204", "extra": True, "other": True, "lazy": True,
+                  "tolerance": 50, "url": "https://www.gstatic.com/generate_204", "extra": True, "other": True, "lazy": True,
                   "lgbm": False}
 SCHED_DEFAULT = {"sub_update": "04:00", "core_restart": "", "geo_update": "", "latency": 0}
 DEFAULT = {"secret": "", "mode": "rule", "tproxy": True, "subs": [], "rules": [],
@@ -386,7 +366,6 @@ TESTS = [
     {"name": "YouTube", "url": "https://www.youtube.com/generate_204"},
     {"name": "Telegram", "url": "https://api.telegram.org"},
     {"name": "GitHub", "url": "https://github.com"},
-    {"name": "Claude", "url": "https://api.anthropic.com"},
     {"name": "百度", "url": "https://www.baidu.com"},
     {"name": "淘宝", "url": "https://www.taobao.com"},
 ]
@@ -400,7 +379,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.4.22"
+PANEL_VERSION = "9.4.11"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -433,7 +412,7 @@ GROUP_TYPES = ("select", "url-test", "fallback", "load-balance")
 LB_STRATEGIES = ("consistent-hashing", "round-robin")  # 自定义负载均衡组：一致性哈希（同一域名固定节点）/ 轮询（每条新连接换下一个节点）
 SIDE_GROUPS = [G_YT, G_GG, G_TG, G_AI, G_NF, G_FINAL]
 BUILTIN_POLICIES = {"DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"}
-HC = "http://www.gstatic.com/generate_204"  # 节点测速地址（与 HonkLoom 对齐：http 免 TLS 握手，timeout 5000）
+HC = "https://www.gstatic.com/generate_204"
 # 直连测速用国内地址（DIRECT 是国内直连，测谷歌没有意义）；第一个不可用时试下一个
 # 直连测速地址：与概览「百度」卡片同一个地址、同一种测法，两处数字才可比
 DIRECT_HC = "https://www.baidu.com"
@@ -529,14 +508,14 @@ def log_err(where, e, tb=False):
     if tb and isinstance(e, BaseException):
         import traceback
         extra = "\\n" + "".join(traceback.format_exception(type(e), e, e.__traceback__))[-1500:]
-    print(time.strftime("%F %T"), f"[error] {where}: {msg}{extra}", flush=True)  # 带时间，方便按时间对照核心日志
+    print(f"[error] {where}: {msg}{extra}", flush=True)
 '''
 _SRC['shunt.data'] = '''"""数据"""
 import copy, hashlib, json, os, re, secrets, threading, time
 
 from .base import (
     AUTO_SUFFIX, AUTO_TAIL, AUTO_TAIL_OLD, DATA_FILE, DEFAULT, G_AUTO, G_OTHER, G_SEL, LB_PREFIX, LB_SUFFIX, LB_TAIL, LEGACY_AUTO, LOCK,
-    AB_SEED, PANEL_DIR, PROXY_MODES, REGIONS, SCHEMA, TESTS
+    PANEL_DIR, PROXY_MODES, REGIONS, SCHEMA, TESTS
 )
 from .ruleutil import dns_policy_of, rule_policy_index
 OLD_PW_KEYS = ("password", "pw_hash", "pw_default")
@@ -692,26 +671,6 @@ def normalize(d):
         if sc is not None and not sc.get("sub_update"):
             sc["sub_update"] = "04:00"
         d["sched_rev"] = 1
-        dirty = True
-    ab_rev = int(d.get("ab_rev") or 0)
-    if ab_rev < 2:  # 默认小列表组合一次性加入：v9.4.20 国外 + 悬浮弹窗（rev1），v9.4.21 补秋风纯广告（rev2）；
-        # 只补 rev 比设备 ab_rev 新的源，已删掉的旧源不回加，用户自定义列表不动
-        ab = d.get("adblock") if isinstance(d.get("adblock"), dict) else None
-        if ab is not None and isinstance(ab.get("lists"), list):
-            have = {str(l.get("url") or "") for l in ab["lists"] if isinstance(l, dict)}
-            for seed in AB_SEED:
-                if int(seed.get("rev") or 1) > ab_rev and seed["url"] not in have:
-                    entry = {"id": hashlib.md5(seed["url"].encode()).hexdigest()[:8],
-                             "name": seed["name"], "url": seed["url"], "enabled": True}
-                    if seed.get("suffix"):
-                        entry["suffix"] = True
-                    ab["lists"].append(entry)
-            # 已订阅的种子列表补 suffix 标记（AdAway hosts 精确条目按后缀拦截，与最优组合一致）；自定义列表不动
-            seed_urls = {seed["url"] for seed in AB_SEED if seed.get("suffix")}
-            for l in ab["lists"]:
-                if isinstance(l, dict) and str(l.get("url") or "") in seed_urls and not l.get("suffix"):
-                    l["suffix"] = True
-        d["ab_rev"] = 2
         dirty = True
     if any(k in d for k in OLD_PW_KEYS):  # v6.8.2 起面板不再有密码：清掉旧版留下的密码字段
         for k in OLD_PW_KEYS:
@@ -1201,17 +1160,6 @@ def parse_hysteria(line):
     return p
 
 
-def parse_juicity(line):
-    qs, host, port, name, user, pw = link_parts(line)
-    p = {"name": name, "type": "juicity", "server": host, "port": int(port), "uuid": user, "password": pw or "",
-         "udp": True}
-    common_tls(p, qs, "sni")
-    p.pop("client-fingerprint", None)
-    if q1(qs, "congestion_control", "congestion-control"):
-        p["congestion-controller"] = q1(qs, "congestion_control", "congestion-control")
-    return p
-
-
 def parse_socks(line):
     qs, host, port, name, user, pw = link_parts(line, first_port=True)
     if pw is None and user and ":" not in user:  # socks://base64(user:pass)@host:port
@@ -1231,7 +1179,6 @@ def parse_socks(line):
 
 LINK_PARSERS = {"vmess": parse_vmess, "ss": parse_ss, "vless": parse_vless, "trojan": parse_trojan, "hysteria2": parse_hysteria2,
                 "hy2": parse_hysteria2, "tuic": parse_tuic, "anytls": parse_anytls, "hysteria": parse_hysteria, "hy": parse_hysteria,
-                "juicity": parse_juicity,
                 "socks": parse_socks, "socks5": parse_socks, "socks5h": parse_socks}
 
 
@@ -2632,7 +2579,6 @@ def svc_restart(timeout=90, why="面板重启核心", cancel=None):
         if cancel is not None and cancel():
             return 1, "已取消：核心已被手动停止"
         wd_hold(timeout + 60, why)
-        print(time.strftime("%F %T"), f"[核心] 重启：{why}", flush=True)  # 每次重启核心都留一行带时间的原因（v9.4.16）
         try:
             return rc_run("restart", timeout=timeout)
         finally:
@@ -3782,7 +3728,7 @@ def core_json(path, timeout=10):
         return None
 '''
 _SRC['shunt.honk'] = '''"""honk-core 后端：把面板数据（手动节点 / 订阅缓存 / 自定义组 / 自定义规则 / 广告拦截）
-生成 honk 的 config.dae，并负责内核下载、GEO 数据、环境检查（并入网络诊断）、重载前配置快照与断网自动回滚。
+生成 honk 的 config.dae，并负责内核下载、GEO 数据、系统体检、配置快照与断网自动回滚。
 
 只做能直接映射到 honk 的功能：没有链式代理、聚合、7890 入站、FakeIP。
 实测（honk-core v0.1.0-beta.7 --mock-ebpf）：
@@ -3819,7 +3765,7 @@ HONK_GEO_DIR = os.environ.get("HONK_GEO_DIR", os.path.join(HONK_DIR, "geo"))
 HONK_REPO = "daeuniverse/honk"
 HONK_SCENARIOS = [
     {"key": "private", "label": "私有地址直连", "desc": "局域网 / 私有网段与 geosite:private 直连（DNS 53 除外）"},
-    {"key": "ads", "label": "广告域名拦截", "desc": "订阅小列表拦截（DNS 与流量）；单列表超过 2 万条自动跳过，不再用 geosite:category-ads-all 大集（honk 多占约 500 MB 内存）"},
+    {"key": "ads", "label": "广告拦截", "desc": "geosite:category-ads-all 拦截（DNS 与流量）"},
     {"key": "quic", "label": "阻断 QUIC（默认开）", "desc": "非国内 UDP 443 拦截，迫使浏览器/YouTube 回落 TCP 走代理，通常更快更稳"},
     {"key": "ai", "label": "AI 服务分流", "desc": "OpenAI / Claude / Gemini 等走 ai_service 组（美 / 日 / 新节点）"},
     {"key": "media", "label": "流媒体分流", "desc": "YouTube / Netflix 各走独立服务组，Disney / Spotify / Bahamut 走其他流媒体组"},
@@ -3930,8 +3876,8 @@ _HONK_GROUP_TAGS = {"proxy", "auto", "manual", "ai_service", "streaming", "direc
 HONK_POLICIES = ("selector", "urltest", "fallback", "loadbalance")
 # 实测 beta.7 节点协议只有 socks5/socks4/socks4a/ss/trojan/anytls/vmess/vless/hysteria2/hysteria/hy2/tuic/juicity，
 # http/https 代理节点会让整份配置 fatal，只能跳过
-_HONK_LINK_SCHEMES = {"ss", "vmess", "vless", "trojan", "hysteria2", "hy2", "hysteria", "hy", "tuic", "anytls",
-                      "juicity", "socks", "socks5", "socks5h"}  # ssr / snell 不在白名单，跳过
+_HONK_LINK_SCHEMES = {"ss", "vmess", "vless", "trojan", "hysteria2", "hy2", "tuic", "anytls",
+                      "socks", "socks5", "socks5h"}
 
 
 def honk_region_code(name):
@@ -3968,7 +3914,7 @@ def honk_cfg(d):
     """d["honk"] 合并默认值；check_interval / deadman 单位秒"""
     raw = d.get("honk") if isinstance(d, dict) else None
     raw = raw if isinstance(raw, dict) else {}
-    sc = {"private": True, "ads": True, "quic": True, "ai": True, "media": True, "steam": True, "china": True}
+    sc = {"private": True, "ads": False, "quic": True, "ai": True, "media": True, "steam": True, "china": True}
     if isinstance(raw.get("scenarios"), dict):
         for k in sc:
             if k in raw["scenarios"]:
@@ -3987,15 +3933,13 @@ def honk_cfg(d):
     gn = raw.get("group_nodes") if isinstance(raw.get("group_nodes"), dict) else {}
     # 迁移：旧版设置页没有测速间隔输入框，每次保存预设都自动写入旧默认 300；
     # 无 tolerance 键且间隔为 300 的视为旧默认，迁到新默认 60。用户在新设置页保存过
-    # （带 tolerance 键）后，300 是明确选择，保留不覆盖。容差默认 50ms（与 HonkLoom 对齐；已保存的值不覆盖）。
-    # check_interval 保留面板默认 60s，不照抄 HonkLoom 的 300s：故障转移 / urltest 的空窗就是测速间隔，
-    # 300s 意味着节点挂了最长 5 分钟才切走（用户实测断流问题），60s 是已验证的取舍；用户可自行改大。
+    # （带 tolerance 键）后，300 是明确选择，保留不覆盖。容差新键默认 20ms。
     ci = _int("check_interval", 60, 30, 3600)
     if ci == 300 and "tolerance" not in raw:
         ci = 60
     out = {"preset": bool(raw.get("preset", True)), "scenarios": sc,
            "check_interval": ci,
-           "tolerance": _int("tolerance", 50, 0, 1000),
+           "tolerance": _int("tolerance", 20, 0, 1000),
            "fast_top": _int("fast_top", FAST_TOP_DEFAULT, 0, 100),
            "dns_cache": bool(raw.get("dns_cache", True)),
            "dns_cache_ttl": _int("dns_cache_ttl", 600, 0, 86400),
@@ -4203,30 +4147,6 @@ def _honk_uri_from_proxy(p, name):
     if t == "anytls":
         q = _honk_tls_params(p, "sni")
         return f"anytls://{quote(str(p.get('password') or ''), safe='')}@{hp}{_honk_qs(q)}{frag}"
-    if t == "juicity":
-        q = {}
-        sni = p.get("sni") or p.get("servername")
-        if sni:
-            q["sni"] = str(sni)
-        if p.get("skip-cert-verify"):
-            q["allow_insecure"] = "1"
-        if p.get("congestion-controller") or p.get("congestion_control"):
-            q["congestion_control"] = str(p.get("congestion-controller") or p.get("congestion_control"))
-        user = quote(str(p.get("uuid") or ""), safe="")
-        pw = quote(str(p.get("password") or ""), safe="")
-        return f"juicity://{user}:{pw}@{hp}{_honk_qs(q)}{frag}"
-    if t in ("hysteria", "hy"):
-        q = _honk_tls_params(p, "sni")
-        q.pop("fp", None)
-        if p.get("auth-str") or p.get("auth"):
-            q["auth"] = str(p.get("auth-str") or p.get("auth"))
-        if p.get("obfs"):
-            q["obfsParam"] = str(p["obfs"])
-        if p.get("up"):
-            q["upmbps"] = str(p["up"]).split()[0]
-        if p.get("down"):
-            q["downmbps"] = str(p["down"]).split()[0]
-        return f"hysteria://{hp}{_honk_qs(q)}{frag}"
     if t == "http":
         raise ValueError("http 代理协议 honk 不支持")
     if t == "socks5":
@@ -4321,15 +4241,10 @@ def _honk_uri_key(uri):
             raw += "=" * (-len(raw) % 4)
             j = json.loads(base64.b64decode(raw).decode("utf-8", "ignore"))
             j.pop("ps", None)
-            if isinstance(j.get("add"), str):
-                j["add"] = j["add"].lower()
             return "vmess://" + json.dumps(j, sort_keys=True, ensure_ascii=False)
         except Exception:
             pass
     base = u.split("#", 1)[0]
-    m = re.match(r"^([A-Za-z][\\w+.\\-]*)://([^@/?#]*@)?(\\[[^\\]]*\\]|[^:/?#]*)(.*)$", base, re.S)
-    if m:  # 指纹去备注、scheme / host 小写（凭据大小写敏感，不动 userinfo）
-        base = m.group(1).lower() + "://" + (m.group(2) or "") + m.group(3).lower() + m.group(4)
     if "?" in base:
         head, qs = base.split("?", 1)
         base = head + "?" + "&".join(sorted(qs.split("&")))
@@ -4561,9 +4476,6 @@ def _honk_ab_read(fn):
     return suf, ex
 
 
-AB_INLINE_MAX = 20000  # 单个订阅列表内联上限（条）：秋风/Frogeye 这类小列表够用，anti-AD/HaGeZi 大集跳过
-
-
 def _honk_ab_sets(d):
     """广告拦截域名集（honk 内联 domain/qname 规则用）：
     allow_imp（白名单+@@important，能压过 $important）/ important（$important 拦截）/
@@ -4582,14 +4494,11 @@ def _honk_ab_sets(d):
            "allow": allow,
            "custom": custom("black"), "custom_cn": custom("black_cn"), "custom_proxy": custom("black_proxy"),
            "lists_all": (set(), set()), "lists_cn": (set(), set()), "lists_proxy": (set(), set()),
-           "lists_missing": [], "lists_skipped": []}
+           "lists_missing": []}
     for l in ab.get("lists") or []:
         if not isinstance(l, dict) or not l.get("enabled", True) or not re.fullmatch(r"[0-9a-f]{8}", str(l.get("id") or "")):
             continue
         suf, ex = _honk_ab_read(l["id"] + ".txt")
-        if len(suf) + len(ex) > AB_INLINE_MAX:  # 大列表内联进 config.dae 后 honk 常驻/热重载峰值翻倍，只用小列表（v9.4.19）
-            out["lists_skipped"].append((str(l.get("name") or l["id"]), len(suf) + len(ex)))
-            continue
         if not suf and not ex:
             out["lists_missing"].append(str(l.get("name") or l["id"]))
             continue
@@ -4597,21 +4506,6 @@ def _honk_ab_sets(d):
         out[key][0].update(suf)
         out[key][1].update(ex)
     return out
-
-
-_SUFFIX_RX = re.compile(r"(?<![\\w.:-])suffix: ([A-Za-z0-9][A-Za-z0-9.-]*)")
-
-
-def _honk_suffix_boundary(text):
-    """honk 的 suffix: 按原始文本比后缀：suffix: ad.com 也命中 bad.com（官方文档写明，routing/trace 实测
-    suffix: ads.example.com 命中 cnads.example.com）。生成的配置里每个 suffix: X 改成 full: X, suffix: .X，
-    只匹配域名本身和它的子域名（v9.4.11）。注释行不动"""
-    out = []
-    for line in text.split("\\n"):
-        if "suffix: " in line and not line.lstrip().startswith("#"):
-            line = _SUFFIX_RX.sub(lambda m: f"full: {m.group(1)}, suffix: .{m.group(1)}", line)
-        out.append(line)
-    return "\\n".join(out)
 
 
 def _honk_ab_args(domains):
@@ -4771,7 +4665,7 @@ def build_honk(d):
                 break
         else:
             other_tags.append(n["tag"])
-    auto_tol = int(hc.get("tolerance", 50))  # urltest 容差（ms）：新节点快过容差才切换，默认 50（HonkLoom 同）
+    auto_tol = int(hc.get("tolerance", 20))  # urltest 容差（ms）：新节点快过容差才切换，默认 20
     ai_tags = [t for c in ("us", "jp", "sg") for t in region_tags[c]] or list(all_tags)
     media_tags = [t for c in ("hk", "tw", "jp", "sg", "us") for t in region_tags[c]] or list(all_tags)
     emit_regions = []
@@ -4856,14 +4750,8 @@ def build_honk(d):
     for entry in customs:
         tags, marker = _resolve_custom(entry["cg"]["name"], ())
         entry["tags"], entry["marker"] = tags, marker
-        if tags or marker or nodes:
-            # 显式范围（成员 / 筛选正则 / 勾选节点）空匹配也照常生成组：filter 写 __honk_empty__、
-            # final direct，规则指向它就直连，不膨胀成全部节点、也不回退 proxy（与 HonkLoom 对齐）。
-            # 没有任何节点时不生成（整份配置只有 proxy 空组，规则回退 proxy 直连）
+        if tags or marker:
             emitted_customs.append(entry)
-            if not tags and not marker:
-                warn.append(f"自定义组「{entry['cg']['name']}」当前没有匹配的节点，已生成空组（流量直连），"
-                            "不会扩大成全部节点；订阅恢复后自动有成员")
             if marker and tags:
                 warn.append(f"自定义组「{entry['cg']['name']}」含 {'DIRECT' if marker == 'direct' else 'REJECT'} 成员："
                             f"honk 组里不能放 direct/block，已改为 final: {marker}（节点全不可用时才走它）")
@@ -4905,7 +4793,8 @@ def build_honk(d):
             return "other" if "other" in emit_regions else "proxy"
         return None
 
-    ads_on = bool(preset and sc["ads"])  # 场景「广告域名拦截」：只内联订阅小列表，category-ads-all 大集已移除（v9.4.19）
+    ab = d.get("adblock") if isinstance(d.get("adblock"), dict) else {}
+    ads_on = bool(ab.get("enabled")) or (preset and sc["ads"])
     mode = {"rule": "Rule", "global": "Global", "direct": "Direct"}.get(str(d.get("mode") or "rule").lower(), "Rule")
     secret = str(d.get("secret") or "")
     if secret and ("'" in secret or "\\n" in secret):
@@ -4923,7 +4812,7 @@ def build_honk(d):
             "    dial_mode: domain",
             "    auto_config_kernel_parameter: true",
             f"    data_dir: {_honk_q(HONK_DIR)}",
-            f"    tcp_check_url: {_honk_q(gc.get('url') or 'http://www.gstatic.com/generate_204')}",
+            f"    tcp_check_url: {_honk_q(gc.get('url') or 'https://www.gstatic.com/generate_204')}",
             "    tcp_check_http_method: HEAD",
             f"    check_interval: {hc['check_interval']}s",
             "    bootstrap_resolver: '1.1.1.1:53', '223.5.5.5:53'",  # 双 bootstrap：国外优先、国内备用，单点被拦时节点/DoH 主机名还能解析
@@ -4987,14 +4876,12 @@ def build_honk(d):
     # 选地区竞技时 scope=地区组名，proxy 只含该地区节点并按 urltest 选最低延迟
     gp = hc["group_policies"]
     scope_tags = region_name_tags.get(hc["proxy_scope"]) if hc["proxy_scope"] else None
-    # 明确选了地区范围就只用该地区节点：该地区暂时没节点时生成空组（final direct），
-    # 不膨胀成全部节点（与 HonkLoom 显式范围空匹配一致）；没选范围才用全部
-    proxy_tags = scope_tags if scope_tags is not None else all_tags
+    proxy_tags = scope_tags if scope_tags else all_tags
     proxy_pol = hc["proxy_policy"] if nodes else "selector"
     out.append("group {")
     _group("proxy", proxy_pol, proxy_tags, tolerance=auto_tol,
            default=name_to_tag.get(hc["proxy_node"], ""),
-           comment=G_SEL + f"（policy: {proxy_pol}" + (f"，范围 {hc['proxy_scope']}" if scope_tags is not None else "") + "）")
+           comment=G_SEL + f"（policy: {proxy_pol}" + (f"，范围 {hc['proxy_scope']}" if scope_tags else "") + "）")
     if nodes:
         _group("auto", gp.get("auto", "urltest"), all_tags, tolerance=auto_tol, comment=G_AUTO,
                default=name_to_tag.get(hc["group_nodes"].get("auto", ""), ""))
@@ -5113,7 +5000,7 @@ def build_honk(d):
     # 会落 fallback 国外 DNS，解析出国外 IP 再直连变慢/打不开
     out.append("            qname(geosite: apple-cn, geosite: category-games@cn, "
                "geosite: category-ai-cn, geosite: steam@cn) -> default")
-    ab_sets = _honk_ab_sets(d) if ads_on else None  # 小列表内联（单列表上限 AB_INLINE_MAX，超限跳过并提示）
+    ab_sets = _honk_ab_sets(d) if ab.get("enabled") else None
     if ab_sets:
         # allow.txt 合成混入整份 AB_VIDEO_ALLOW：视频 CDN 出口在下面 DNS/路由
         # 单独按组生成，从 allow 里剔掉，免得 googlevideo 再被 cn 条件直连
@@ -5146,10 +5033,9 @@ def build_honk(d):
                 out.append("            qname(" + ", ".join(args[i:i + 2000]) + ") -> reject")
         if ab_sets["lists_missing"]:
             warn.append("广告拦截列表还没下载到本地，未生效：" + "、".join(ab_sets["lists_missing"][:5])
-                        + "（后台自动更新下载后生效）")
-        if ab_sets["lists_skipped"]:
-            warn.append("广告大列表已跳过（超过 %d 条，内联会让 honk 内存翻倍）：" % AB_INLINE_MAX
-                        + "、".join("%s（%d 条）" % x for x in ab_sets["lists_skipped"][:5]))
+                        + "（在广告拦截页点更新列表后自动重载）")
+    if ads_on:
+        out.append("            qname(geosite: category-ads-all) -> reject")
     out += ["            qname(geosite: cn) -> default",
             "            fallback: remote",
             "        }",
@@ -5172,11 +5058,6 @@ def build_honk(d):
     out.append("routing {")
     out.append("    dip(224.0.0.0/3, 'ff00::/8') -> direct")
     out.append("    pname(honk-core) -> direct(must)")
-    # 守卫（与 HonkLoom 对齐）：本机其他代理 / DNS / 内网穿透进程、BT 下载、DSCP 标记流量一律直连，
-    # 避免代理套代理、BT 流量进节点、已标记分流的流量被二次分流
-    out.append("    pname(honkloom, AdGuardHome, mosdns, mihomo, sing-box, clash, frpc, xray, v2ray) -> direct(must)")
-    out.append("    pname(qbittorrent, transmission-da, aria2c) -> direct(must)")
-    out.append("    dscp(4) -> direct(must)")
     out.append("    pname(dnsmasq) && l4proto(udp) && dport(53) -> direct(must)")
     out.append(f"    sport({PORT}, 22) -> direct(must)")
     out.append("    l4proto(udp) && dport(123) -> direct")
@@ -5277,6 +5158,7 @@ def build_honk(d):
         out.append("    domain(" + ", ".join(f"suffix: {x}" for x in _doh) + ") -> block")
         _ips = ", ".join(f"'{x}'" if ":" in x else x for x in DOH_IPS)
         out.append(f"    dip({_ips}) && dport(53, 443, 853) -> block")
+    ads_emitted = False
     if ab_sets:
         # 白名单是广告拦截例外，不是直连：以前 allow -> direct 把内置视频白名单里的
         # ytimg.com/googlevideo.com 等国外视频 CDN 打成直连，国内直连被墙超时，
@@ -5318,19 +5200,19 @@ def build_honk(d):
         # 已在上面按出口分好，从 allow/allow_imp 里剔掉避免重复规则
         for _k in ("allow", "allow_imp"):
             ab_sets[_k] = (ab_sets[_k][0] - video_allow[0], ab_sets[_k][1])
-        # 优先级：白名单（压 $important）> $important 拦截 > 普通白名单 > 自定义黑名单 > 订阅小列表
+        # 优先级：白名单（压 $important）> $important 拦截 > 普通白名单 > 自定义黑名单 > 订阅列表 > category-ads-all
         _allow_rules(ab_sets["allow_imp"])
         _domain_rules(ab_sets["important"], "block")
         _allow_rules(ab_sets["allow"])
         _domain_rules(ab_sets["custom"], "block")
-        # 限定国内范围：不能写 && domain(geosite: cn)——honk 把同一规则里多个正向 domain() 合并成「或」
-        # （官方文档写明；routing/trace 实测等于「列表 ∪ 全部国内域名」→ 拦掉所有国内网站）。
-        # 用否定条件「不在海外域名列表」表示国内，否定条件不合并（v9.4.11）
-        _domain_rules(ab_sets["custom_cn"], "block", " && !domain(geosite: geolocation-!cn)")
+        _domain_rules(ab_sets["custom_cn"], "block", " && domain(geosite: cn)")
         _domain_rules(ab_sets["custom_proxy"], "block", " && !domain(geosite: cn)")
         _domain_rules(ab_sets["lists_all"], "block")
-        _domain_rules(ab_sets["lists_cn"], "block", " && !domain(geosite: geolocation-!cn)")
+        _domain_rules(ab_sets["lists_cn"], "block", " && domain(geosite: cn)")
         _domain_rules(ab_sets["lists_proxy"], "block", " && !domain(geosite: cn)")
+    if ads_on:
+        out.append("    domain(geosite: category-ads-all) -> block")
+        ads_emitted = True
 
     # 局域网直连已在广告规则前生成（见上），内网 UDP 443 不会被 QUIC 规则误拦
     # 场景规则按面板里拖动的优先级生成（先命中先生效）。阻断 QUIC 不依赖分流预设开关；
@@ -5385,7 +5267,8 @@ def build_honk(d):
             out.append("    domain(geosite: private) -> direct")
             _extra(key, "direct")
         elif key == "ads":
-            # 订阅小列表已在场景规则前生成（白名单优先级在它之前）；这里只生成场景追加域名
+            if not ads_emitted:
+                out.append("    domain(geosite: category-ads-all) -> block")
             _extra(key, "block")
         elif key == "ai":
             t = _target("ai", "ai_service" if nodes else "proxy")
@@ -5427,7 +5310,7 @@ def build_honk(d):
         _svc()
     out.append(f"    fallback: {match_target or ('final' if nodes else 'direct')}")
     out.append("}")
-    return _honk_suffix_boundary("\\n".join(out) + "\\n"), warn
+    return "\\n".join(out) + "\\n", warn
 
 
 def honk_group_options(text):
@@ -5988,6 +5871,7 @@ from .groups import provider_nodes
 from .honk import FAST_LAST, HONK_CONF, build_honk, fast_save, check_honk_config, honk_deadman, honk_geo_sync, honk_snapshot, write_honk_config
 from .sysopt import core_procs, svc_restart
 from .notify import WD, core_alive, core_proc_alive
+from .core_common import CORE_PID
 
 
 _CONN_SNAP = {}
@@ -6194,53 +6078,16 @@ def _same_file(a, b):
         return False
 
 
-HUP_MEM_MARGIN = 96 << 10  # kB：热重载期间新旧两份运行时同时驻留，除了再装一份核心还要留的余量
-
-
-def _kb(path, key):
-    try:
-        with open(path, encoding="utf-8", errors="ignore") as f:
-            for ln in f:
-                if ln.startswith(key + ":"):
-                    return int(ln.split()[1])
-    except (OSError, ValueError, IndexError):
-        pass
-    return None
-
-
-def hup_mem_ok(pid=None):
-    """热重载前的内存检查 → (够不够, 可用 kB, 核心常驻 kB)。
-    honk-core 热重载先把新配置完整建好再切换，期间新旧两份同时在内存里，实测峰值约为常驻的 2 倍
-    （1 GB 容器里常驻 430 MB、峰值 985 MB，撑爆内存）。可用内存装不下再一份核心时不该热重载：
-    保存设置改走重启（先停旧进程，峰值只有一份），低延迟优选跳过这一轮。读不到数据时不拦（v9.4.12）"""
-    if pid is None:
-        pids = core_procs()
-        pid = pids[0] if len(pids) == 1 else None
-    rss = _kb(f"/proc/{pid}/status", "VmRSS") if pid else None
-    avail = _kb("/proc/meminfo", "MemAvailable")
-    if rss is None or avail is None:
-        return True, avail, rss
-    return avail >= rss + HUP_MEM_MARGIN, avail, rss
-
-
-HUP_OK = ("SIGHUP reload applied", "SIGHUP reload committed")  # committed with degraded datapath 也已切到新配置
-HUP_NO = ("SIGHUP reload rejected", "reload rejected", "SIGHUP refused", "reload aborted",
-          "SIGHUP reload worker reconciliation failed", "SIGHUP reload coordinator is unavailable")
-
-
-def _hup(timeout=5, slow=30):
-    """给运行中的 honk-core 发 SIGHUP 热重载新 config.dae，连接不中断 → 结果：
-    applied（已切到新配置）/ rejected（核心拒绝，旧配置继续跑）/ lowmem（内存不够，没发信号）/
-    nosig（核心不在或多进程，没发信号）/ timeout（发了信号但没等到结果）。
-    以核心日志新增的结果行为准；看到「SIGHUP reload request」说明核心在处理，最长等 slow 秒
-    （内存紧、规则多时重载要十几秒，以前只等 5 秒就当失败去重启，正在重载的和新起的叠加更吃内存）"""
+def _hot_reload(timeout=5):
+    """给运行中的 honk-core 发 SIGHUP 热重载新 config.dae，连接不中断。
+    honk-core beta.7 实测：容差 / 节点 / 组 / 规则等常规改动热重载毫秒级应用
+    （drain 拒连窗口 <1ms），进程不变、长连接不断；改到 wan_interface /
+    check_interval / clash_api 等字段时核心明确拒绝（日志 reload rejected，
+    旧配置继续跑），此时返回 False 由调用方回退全量重启。
+    以核心日志新增的 applied / rejected 行为准，不凭信号发出去就宣称成功。"""
     pids = core_procs()
     if len(pids) != 1 or not core_alive():
-        return "nosig"
-    ok, avail, rss = hup_mem_ok(pids[0])
-    if not ok:
-        log_err("honk 热重载", f"可用内存 {avail >> 10} MB 不够再装一份核心（常驻 {rss >> 10} MB），不热重载")
-        return "lowmem"
+        return False
     try:
         pos = os.path.getsize(CORE_LOG)
     except OSError:
@@ -6248,28 +6095,21 @@ def _hup(timeout=5, slow=30):
     try:
         os.kill(pids[0], signal.SIGHUP)
     except OSError:
-        return "nosig"
-    start = time.time()
-    while True:
+        return False
+    end = time.time() + timeout
+    while time.time() < end:
         try:
             with open(CORE_LOG, encoding="utf-8", errors="ignore") as f:
                 f.seek(pos)
                 new = f.read()
         except OSError:
             new = ""
-        if any(k in new for k in HUP_NO):
-            return "rejected"
-        if any(k in new for k in HUP_OK):
-            return "applied" if core_alive() else "timeout"
-        limit = slow if "SIGHUP reload request" in new else timeout
-        if time.time() - start >= limit or not core_proc_alive():
-            return "timeout"
+        if "SIGHUP reload" in new and " applied" in new:
+            return core_alive()
+        if "reload rejected" in new or "SIGHUP reload" in new and " rejected" in new:
+            return False
         time.sleep(0.1)
-
-
-def _hot_reload(timeout=5):
-    """_hup 的布尔版：只有确认 applied 才算成功，其余由调用方回退全量重启"""
-    return _hup(timeout) == "applied"
+    return False
 
 
 def _reload_core(prev, force=False):
@@ -6330,13 +6170,10 @@ def _reload_core(prev, force=False):
         return True, "配置已保存；核心已手动停止，下次启动时生效"
     retest_soon()
     wd_hold(45, "honk 重载配置")
-    hup = "force" if force else _hup()
-    if hup == "applied":
+    if not force and _hot_reload():
         honk_deadman()
         return True, "honk 配置已热重载（连接不中断，60 秒断网自动回滚保护中）"
-    svc_restart(timeout=90, why="应用新配置：" + {"force": "要求完整重启", "lowmem": "内存不够热重载",
-                                                  "rejected": "核心拒绝热重载", "nosig": "核心未运行",
-                                                  "timeout": "热重载未确认"}.get(hup, hup))
+    svc_restart(timeout=90)
     for _ in range(30):
         time.sleep(1)
         if core_alive():
@@ -6344,7 +6181,7 @@ def _reload_core(prev, force=False):
     else:
         if prev is not None:
             _rollback(prev, applied=applied)
-            svc_restart(timeout=90, why="新配置启动失败，撤销修改")
+            svc_restart(timeout=90)
             return False, "honk 启动失败，已撤销本次修改（完整日志见核心日志）"
         return False, "honk 30 秒内未响应（完整日志见核心日志）"
     honk_deadman()
@@ -6353,9 +6190,7 @@ def _reload_core(prev, force=False):
 
 def hot_apply(why="低延迟优选"):
     """按当前数据重新生成配置；和正在用的不同时校验后替换，并用 SIGHUP 让 honk-core 热重载（不重启进程、不断已有连接）。
-    返回 (是否替换, 说明)。核心没在运行 / 手动停止时只比较不替换。
-    这条路只换策略组成员，永不重启核心（v9.4.12）：内存不够就这一轮不换；核心拒绝或没确认就把旧配置放回去，
-    选中结果不落盘，下一轮再试，磁盘和核心始终一致"""
+    返回 (是否替换, 说明)。核心没在运行 / 手动停止时只比较不替换"""
     if WD["manual_stop"] or not core_proc_alive():
         return False, "核心未运行"
     with RELOAD_LOCK:
@@ -6365,16 +6200,11 @@ def hot_apply(why="低延迟优选"):
             picks = dict(FAST_LAST)
             try:
                 with open(HONK_CONF, encoding="utf-8") as f:
-                    old = f.read()
+                    if f.read() == text:
+                        fast_save(picks)
+                        return False, "配置无变化"
             except OSError:
                 return False, "读不到当前配置"
-            if old == text:
-                fast_save(picks)
-                return False, "配置无变化"
-            ok, avail, rss = hup_mem_ok()
-            if not ok:
-                log_err(why, f"可用内存 {avail >> 10} MB 不够热重载（核心常驻 {rss >> 10} MB），这一轮不换节点")
-                return False, "内存不足，本轮跳过"
             tmp = f"{HONK_CONF}.new{next(_TMP_SEQ)}"
             write_honk_config(d, tmp)
         try:
@@ -6382,6 +6212,8 @@ def hot_apply(why="低延迟优选"):
             if not ok:
                 log_err(why, "新配置校验失败：" + str(err)[:300])
                 return False, "配置校验失败"
+            with open(CORE_PID) as f:
+                pid = int(f.read().strip())
             with LOCK:
                 try:
                     honk_snapshot("重载前")
@@ -6389,22 +6221,16 @@ def hot_apply(why="低延迟优选"):
                     log_err("honk 配置快照", e)
                 os.replace(tmp, HONK_CONF)
                 tmp = None
-            wd_hold(30, "honk 热重载（" + why + "）")
-            res = _hup(timeout=8)
-            if res != "applied":
-                # 以前未确认就重启核心：内存紧时重载慢，正在重载的加上新起的进程更吃内存，还会断流。
-                # 现在把旧配置放回去（核心没换就仍是旧的；万一已换，下一轮生成同样的新配置会再热重载一次）
-                with LOCK:
-                    with open(HONK_CONF + ".restore", "w", encoding="utf-8") as f:
-                        f.write(old)
-                    os.replace(HONK_CONF + ".restore", HONK_CONF)
-                log_err(why, f"honk 未确认热重载（{res}），已放回原配置，下一轮再试")
-                return False, {"lowmem": "内存不足，本轮跳过", "rejected": "核心拒绝热重载，本轮跳过"}.get(res, "热重载未确认，本轮跳过")
-            with LOCK:
                 fast_save(picks)
+            wd_hold(30, "honk 热重载（" + why + "）")
+            os.kill(pid, signal.SIGHUP)
         finally:
             if tmp and os.path.exists(tmp):
                 os.remove(tmp)
+    for _ in range(15):
+        time.sleep(1)
+        if core_alive():
+            break
     honk_deadman()
     print(time.strftime("%F %T"), f"[{why}] 策略组成员已更新，honk 已热重载", flush=True)
     return True, "已热重载"
@@ -6470,20 +6296,15 @@ notify.check_nodes（全部超时告警前复核）、health.run_check（节点�
 并发控制：所有调用方共用一个信号量（同时最多 PROBE_WORKERS 个单节点测速），同一节点同时只测一次（后到的等先到的结果）。
 以前每个调用方各开 32 个线程：前端「全部测速」同时测 GLOBAL 与手动选择两个组、再赶上重载后补测，路由器上会叠到上百个并发测速。
 """
-import base64
 import json
-import socket
 import threading
 import time
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 from .base import BUILTIN_POLICIES, G_MANUAL, HC, mass_begin, mass_end
 from .corehttp import core, core_json
 
-PROBE_WORKERS = 8    # 逐个节点测速的全局并发上限（所有调用方合计，与 HonkLoom 对齐：Clash API delay 并发 8）
-TCP_WORKERS = 12     # 核心不可用时 TCP 直连拨测的并发（与 HonkLoom 对齐）
-TCP_TIMEOUT = 2.5    # TCP 直连拨测超时（秒，与 HonkLoom 对齐）
-UDP_ONLY_SCHEMES = {"hysteria2", "hy2", "tuic", "juicity"}  # 纯 UDP 协议：TCP 拨不通不代表节点挂了
+PROBE_WORKERS = 8    # 逐个节点测速的全局并发上限（所有调用方合计）
 PROBE_BUDGET = 90    # 默认最多用多少秒（期间按「全节点测速中」登记，看门狗暂停判定）；必须小于 base.MASS_MAX_AGE
 UI_BUDGET = 60       # 前端发起的整组测速 / 订阅 healthcheck 的补测上限（加上整组测速本身最多约 2 分钟）
 _SEM = threading.BoundedSemaphore(PROBE_WORKERS)
@@ -6654,72 +6475,6 @@ def fill_group(group, code, raw, budget=UI_BUDGET):
     out = {k: v for k, v in data.items() if k not in res}  # 组成员里的策略组等：保留核心原来的结果
     out.update({k: v for k, v in res.items() if v and v > 0})
     return 200, json.dumps(out, ensure_ascii=False).encode()
-
-
-def _node_endpoints(names):
-    """节点名 → (scheme, host, port)：从面板数据收集的节点 URI 里取（vmess 在 base64 JSON 里）。
-    取不到的节点不在结果里。只供 TCP 兜底拨测，不含凭据"""
-    want = set(names)
-    out = {}
-    try:
-        from .data import load
-        from .honk import _honk_collect_nodes
-        nodes = _honk_collect_nodes(load(), [])
-    except Exception:
-        return out
-    for n in nodes:
-        if n["name"] not in want and n["tag"] not in want:
-            continue
-        uri = n.get("uri") or ""
-        scheme = uri.split("://", 1)[0].lower() if "://" in uri else ""
-        host = port = None
-        if scheme == "vmess":
-            try:
-                raw = uri[8:].split("#", 1)[0]
-                raw += "=" * (-len(raw) % 4)
-                j = json.loads(base64.b64decode(raw).decode("utf-8", "ignore"))
-                host, port = j.get("add"), int(j.get("port") or 0)
-            except Exception:
-                host = port = None
-        elif scheme:
-            try:
-                u = urlsplit(uri)
-                host, port = u.hostname, u.port
-            except ValueError:
-                host = port = None
-        if host and port:
-            out[n["name"]] = (scheme, str(host), int(port))
-            out.setdefault(n["tag"], out[n["name"]])
-    return {k: v for k, v in out.items() if k in want}
-
-
-def tcp_probe_nodes(names, endpoints=None):
-    """核心不可用时的兜底测速（与 HonkLoom 对齐）：TCP 直连拨测节点服务器，并发 12、超时 2.5 秒。
-    返回 {节点: {"delay": 毫秒|0|None, "udp_only": bool, "mode": "tcp"}}；
-    hy2/tuic/juicity 是纯 UDP 协议，TCP 拨不通只标 udp_only，不判死。
-    这是直连 RTT、不是经代理延迟：不写延迟缓存、不参与低延迟优选，只作核心挂了时的参考"""
-    names = list(dict.fromkeys(n for n in names if isinstance(n, str) and n))
-    eps = endpoints if endpoints is not None else _node_endpoints(names)
-    out = {n: {"delay": None, "udp_only": False, "mode": "tcp"} for n in names}
-    todo = [n for n in names if n in eps]
-    if not todo:
-        return out
-    from concurrent.futures import ThreadPoolExecutor
-
-    def one(n):
-        scheme, host, port = eps[n]
-        t0 = time.monotonic()
-        try:
-            with socket.create_connection((host, port), timeout=TCP_TIMEOUT):
-                pass
-            return n, max(1, int((time.monotonic() - t0) * 1000)), False
-        except OSError:
-            return n, 0, scheme in UDP_ONLY_SCHEMES
-
-    with ThreadPoolExecutor(min(TCP_WORKERS, len(todo))) as ex:
-        for n, delay, udp_only in ex.map(one, todo):
-            out[n] = {"delay": delay, "udp_only": udp_only, "mode": "tcp"}
-    return out
 '''
 _SRC['shunt.yaml_lite'] = '''"""极简 YAML 读取（只为解析 Clash 订阅里的 proxies 列表；面板保持零依赖）"""
 import copy, json, re
@@ -7067,8 +6822,6 @@ from .notify import core_alive
 
 _DEBUG_LOCK = threading.Lock()  # sub-debug.txt 并发写保护
 SUBS_WAIT = 180  # 并发更新订阅整体最多等这么多秒
-SUB_TIMEOUT = 20  # 单次订阅下载超时（秒，与 HonkLoom 对齐）
-SUB_MAX = 5 << 20  # 订阅内容上限 5MB（与 HonkLoom 对齐）：超限明确报错保留旧节点，不静默截断解析出一半节点
 
 
 _LOADER = None
@@ -7258,11 +7011,8 @@ def _sub_get(url, ua):
             continue
         req = urllib.request.Request(url, headers={"User-Agent": ua})
         try:
-            with proxy_opener(use_proxy).open(req, timeout=SUB_TIMEOUT) as r:
-                raw = read_full(r, SUB_MAX + 1)
-                if len(raw) > SUB_MAX:
-                    raise IOError("订阅内容超过 5MB 上限，已保留上次的节点")
-                return raw.decode("utf-8", "ignore")
+            with proxy_opener(use_proxy).open(req, timeout=30) as r:
+                return read_full(r, 20 << 20).decode("utf-8", "ignore")
         except Exception as e:
             last = e
     raise IOError(str(last)[:120])
@@ -7329,10 +7079,8 @@ def fetch_sub(s, gh=""):
                 # 每次新建 Request：走代理失败后 urllib 已把代理地址写进 Request，复用会让「直连重试」仍然连到代理
                 req = urllib.request.Request(s["url"], headers={"User-Agent": ua})
                 try:
-                    with proxy_opener(use_proxy).open(req, timeout=SUB_TIMEOUT) as r:
-                        data = read_full(r, SUB_MAX + 1)
-                        if len(data) > SUB_MAX:
-                            raise IOError("订阅内容超过 5MB 上限")
+                    with proxy_opener(use_proxy).open(req, timeout=30) as r:
+                        data = read_full(r, 20 << 20)
                         info = r.headers.get("subscription-userinfo") or ""
                     break
                 except Exception as e:
@@ -8903,7 +8651,7 @@ def honk_update_job(gh, force=False):
             CORE_UPD.update(ok=True, message=f"honk-core 已从 {cur or '未安装'} 更新到 {nv}（{MANUAL_NOTE}）")
             return
         _cu("重启核心", 85, "正在重启核心")
-        svc_restart(timeout=90, why=f"更新 honk-core 到 {nv}")
+        svc_restart(timeout=90)
         for _ in range(30):
             time.sleep(1)
             if core_alive():
@@ -8912,7 +8660,7 @@ def honk_update_job(gh, force=False):
             log = core_fail_log()
             if os.path.isfile(HONK_BIN + ".bak"):
                 copy_replace(HONK_BIN + ".bak", HONK_BIN)
-                svc_restart(timeout=90, why="新版 honk-core 未响应，恢复原版本")
+                svc_restart(timeout=90)
                 raise ValueError(f"新版 honk-core {nv} 30 秒内未响应，已恢复原版本。" + ("报错：" + log if log else ""))
             raise ValueError(f"新版 honk-core {nv} 30 秒内未响应（无旧版备份可恢复）。" + ("报错：" + log if log else ""))
         CORE_UPD.update(ok=True, message=f"honk-core 已从 {cur or '未安装'} 更新到 {nv}")
@@ -9936,7 +9684,10 @@ class Stats:
         with self.lock:
             b = self.bucket(time.strftime("%Y-%m-%d"))
             first = self.tot is None
-            pcu = pcd = 0  # 本轮各连接增量之和
+            if not first:
+                b["up"] += ut - self.tot[0] if ut >= self.tot[0] else ut  # 核心重启后计数归零
+                b["down"] += dt - self.tot[1] if dt >= self.tot[1] else dt
+            self.tot = (ut, dt)
             for x in c.get("connections") or []:
                 up, dn = int(x.get("upload") or 0), int(x.get("download") or 0)
                 cur[x["id"]] = (up, dn)
@@ -9946,8 +9697,6 @@ class Stats:
                 du, dd = max(0, up - pu), max(0, dn - pd)
                 if not du and not dd:
                     continue
-                pcu += du
-                pcd += dd
                 src = (x.get("metadata") or {}).get("sourceIP") or "?"
                 node = (x.get("chains") or ["DIRECT"])[0]
                 for key, k in (("dev", src), ("node", node)):
@@ -9957,22 +9706,9 @@ class Stats:
                     e = m.setdefault(k, [0, 0])
                     e[0] += du
                     e[1] += dd
-            if not first:
-                # 当天累计：核心累计计数的增量与各连接增量取大。累计计数变小（核心重启 / 热重载，
-                # 或 honk 的 uploadTotal 只统计当前连接、连接关闭后变小）时只认连接增量，不再整段丢失或重复计入（v9.4.15）
-                tu, td = ut - self.tot[0], dt - self.tot[1]
-                b["up"] += max(tu, pcu) if tu >= 0 else pcu
-                b["down"] += max(td, pcd) if td >= 0 else pcd
-            self.tot = (ut, dt)
             self.conns = cur
         if time.time() - self.saved > 60:
             self.flush()
-
-    def today(self):
-        """顶栏「今日上传 / 下载」：当天累计，0 点换新的一天自动从 0 开始，核心重启不清零"""
-        with self.lock:
-            b = self.data["days"].get(time.strftime("%Y-%m-%d")) or {}
-            return int(b.get("up") or 0), int(b.get("down") or 0)
 
     def flush(self):
         with self.lock:
@@ -10630,7 +10366,7 @@ def _exit_ip():
 
 
 def route_verify(target):
-    """真实路由验证：命中规则 / 策略链（复用 rule_test）+ 真实请求 + DNS 解析 + 出口 IP。
+    """真实路由验证：命中规则 / 策略链（复用 rule_test）+ 真实请求 + DNS 解析 + 出口 IP。honk 下 proxy/direct 两次请求都走 eBPF 分流，结果一致。
     核心没跑、目标不通时返回可读的错误，不抛 500"""
     host = clean_target(target)
     if not host:
@@ -10640,7 +10376,8 @@ def route_verify(target):
     chain = res.get("chain") or []
     res["exit_node"] = chain[-1] if chain else ""
     res["exit_ip"] = _exit_ip()
-    res["proxy"] = _fetch(f"https://{host}/", True)  # honk 下直连 / 代理两次请求都走 eBPF 分流、结果一致，只发一次（v9.4.13）
+    res["proxy"] = _fetch(f"https://{host}/", True)
+    res["direct"] = _fetch(f"https://{host}/", False)
     return res
 
 '''
@@ -10761,7 +10498,7 @@ def norm_domain(s):
 
 # 元素隐藏 / 脚本注入规则（example.com##.ad、#@#、#?#、#$#、#%#）：只作用于页面元素，不能当成整站拦截
 COSMETIC_RX = re.compile(r"#[@$?%]{0,3}#")
-AB_PARSER = 6  # 解析器版本：变了就让已下载的列表尽快按新规则重新转换（见 schedule.ab_last_update）；v6 种子小列表 hosts 条目按后缀
+AB_PARSER = 4  # 解析器版本：变了就让已下载的列表尽快按新规则重新转换（见 schedule.ab_last_update）
 
 
 AB_MODS = {"important", "badfilter"}  # 能用域名规则等价表达的修饰符；其余（$client= / $dnstype= / $denyallow= …）整条跳过
@@ -10815,8 +10552,6 @@ def parse_filter(text, plain_suffix=False, imp=None):
                 continue
             allow, pipes, dom, mods = m.groups()
             mset = {x.strip() for x in (mods or "").split(",")} - {""}
-            # $dnsrewrite=ad-block.* 是 AdGuard DNS 弹窗列表的拦截写法，等价整域名拦截；改写到具体 IP 的不接受
-            mset = {x for x in mset if not x.startswith("dnsrewrite=ad-block")}
             if mset - AB_MODS:
                 skipped += 1  # $client= / $dnstype= / $denyallow= 等修饰符无法用域名规则等价表达
                 continue
@@ -10840,7 +10575,7 @@ def parse_filter(text, plain_suffix=False, imp=None):
             for h in parts[1:]:
                 dom = norm_domain(h)
                 if dom and dom not in HOSTS_SKIP:
-                    (bs if plain_suffix else be).add(dom)  # plain_suffix（默认种子小列表）：hosts 条目也按后缀拦截，父域吸收后体积最小
+                    be.add(dom)
                 elif h not in HOSTS_SKIP:
                     skipped += 1
         elif len(parts) == 1:
@@ -10940,7 +10675,7 @@ def ab_fetch(lst, late=None, sfx=".new"):
     """下载并转换一个列表，写入 <id>.txt / <id>.allow.txt，返回 meta。late 置位（整体超时）后不再写文件"""
     text = download(lst["url"])
     imp = {}
-    bs, be, as_, ae, skipped = parse_filter(text, plain_suffix=bool(lst.get("suffix")), imp=imp)
+    bs, be, as_, ae, skipped = parse_filter(text, imp=imp)
     lines, n = domain_lines(bs, be)
     alines, na = domain_lines(as_, ae)
     if not n and not na:
@@ -12281,16 +12016,6 @@ def sched_loop():
                 bw_tick(d)
             except Exception as e:
                 log_err("带宽择优：定时触发", e)
-            # 广告小列表自动更新（v9.4.19 恢复）：场景「广告域名拦截」开着且有启用列表时，
-            # 按 adblock.interval（默认每天）下载，更新后热重载生效；大列表下载了也不内联
-            _hk = d.get("honk") if isinstance(d.get("honk"), dict) else {}
-            _sc = _hk.get("scenarios") if isinstance(_hk.get("scenarios"), dict) else {}
-            _ab = d.get("adblock") if isinstance(d.get("adblock"), dict) else {}
-            if _hk.get("preset", True) and _sc.get("ads", True) and any(
-                    isinstance(l, dict) and l.get("enabled", True) for l in _ab.get("lists") or []):
-                _iv = max(int(_ab.get("interval") or 86400), 3600)
-                if time.time() - max(ab_last_update(), SCHED["done"].get("adblock", 0)) >= _iv:
-                    due.append("adblock")
             mins = int(sc.get("latency") or 0)
             if mins and time.time() - SCHED["done"].get("latency", 0) >= mins * 60:
                 due.append("latency")
@@ -12308,9 +12033,21 @@ def sched_loop():
                 _bg_tick()
             except Exception as e:
                 print("background image error", e, flush=True)
+            ab = d["adblock"]
+            if ab.get("enabled") and ab.get("lists") and int(ab.get("interval") or 0):
+                if time.time() - max(AB_STATE["last"], ab_last_update()) >= int(ab["interval"]):
+                    due.append("adblock")
+                elif AB_STATE.get("retry") and time.time() >= AB_STATE["retry"]:
+                    due.append("adblock")  # 上次有列表下载失败：10 分钟后补一次，最多 AB_RETRY_MAX 次
             for k in due:
-                if k in ("latency", "adblock"):
+                if k == "latency":
                     SCHED["done"][k] = time.time()
+                if k == "adblock":
+                    AB_STATE["last"] = int(time.time())  # 失败也等下一个周期，避免频繁重试
+                    AB_STATE["retry"] = 0
+                    if not core_alive():  # 刚开机 / 核心重启中：先等核心起来，否则国外列表只能直连（常被污染）
+                        AB_STATE["retry"] = time.time() + 60
+                        continue
                 srcs = dict(pend) if k == "sub_update" else {}
                 if k == "sub_update":
                     _SUB_REQ.failed = None
@@ -12810,7 +12547,8 @@ def leak_check(live=True):
     cn_up = _honk_dns_upstream(d, "direct", "https://223.5.5.5/dns-query")
     os_up = _honk_dns_upstream(d, "proxy", "https://8.8.8.8/dns-query")
     item("DNS 分流方式", True,
-         "honk eBPF 拦截 53 端口查询：geosite:private → 本机，geosite:cn → 直连 DNS，其余 → 代理 DNS")
+         "honk eBPF 拦截 53 端口查询：geosite:private → 本机，geosite:cn → 直连 DNS，其余 → 代理 DNS；"
+         "广告拦截开启时 category-ads-all 与黑名单域名直接拒绝")
     bad_ns = [os_up] if is_cn_dns(os_up) else []
     if not dc["proxy"]:
         item("默认上游（未知 / 国外域名）", "warn",
@@ -14788,8 +14526,6 @@ class NodesAPI:
             c = conns_snapshot(timeout=3) or {}
             out.update(upTotal=int(c.get("uploadTotal") or 0), downTotal=int(c.get("downloadTotal") or 0))
         out.pop("_nototal", None)
-        if stats.STATS:  # 顶栏显示当天累计（stats.json 持久化，核心重启 / 面板重启不清零，0 点换日）
-            out["upTotal"], out["downTotal"] = stats.STATS.today()
         if not out["inuse"]:
             out.update(memory_once())
         out["running"] = time.time() - LIVE["t"] < 5 or bool(out.get("inuse"))
@@ -15235,15 +14971,17 @@ class RulesAPI:
 
     @api_route("/api/adblock", "PUT")
     def api_adblock_put(self, m, p, b, q):
-        # 广告拦截 v9.4.14 起已恢复，接口同步恢复（v9.4.13 移除时代的 410 残留，v9.4.22 修）
         return self.save_adblock(b)
 
     @api_route("/api/adblock/update", "POST")
     def api_adblock_update_post(self, m, p, b, q):
         if AB_STATE["updating"]:
-            return self.send(200, {"message": "正在更新中"})
-        threading.Thread(target=adblock_update, daemon=True).start()
-        return self.send(200, {"message": "正在更新广告规则…"})
+            return self.send(409, {"message": "正在更新中，请稍候"})
+        ids = b.get("ids")
+        if ids is not None and not (isinstance(ids, list) and all(isinstance(x, str) for x in ids)):
+            return self.send(400, {"message": "ids 必须是字符串数组"})
+        threading.Thread(target=adblock_update, args=(ids,), daemon=True).start()
+        return self.send(200, {"message": "已开始下载，完成后自动生效"})
 
     @api_route("/api/adblock/check", "POST")
     def api_adblock_check_post(self, m, p, b, q):
@@ -15381,7 +15119,7 @@ class SysAPI:
         except Exception as e:
             log_err("/api/state：DNS 设置", e)
             out["dns"] = copy.deepcopy(DNS_DEFAULT)
-        out["adblock_on"] = False  # 广告拦截已移除（v9.4.13）
+        out["adblock_on"] = bool((d.get("adblock") or {}).get("enabled")) if isinstance(d.get("adblock"), dict) else False
         try:
             from .honk import honk_cfg, honk_node_meta
             _hc = honk_cfg(d)
@@ -15555,6 +15293,11 @@ class SysAPI:
         return self.send(400, {"message": "honk 专用版只有 honk-core 一个核心，不支持切换核心、预下载或清理其他核心；"
                                           "更新 honk-core 请用「内核更新」"})
 
+    @api_route("/api/honk/health", "GET")
+    def api_honk_health_get(self, m, p, b, q):
+        from .honk import honk_health
+        return self.send(200, {"items": honk_health()})
+
     @api_route("/api/honk/preset", "POST")
     def api_honk_preset_post(self, m, p, b, q):
         from .honk import HONK_SCENARIOS, SC_EXTRA_KEYS, SC_TARGET_KEYS, SVC_KEYS, _sc_extra, _sc_order, _svc_sets, honk_cfg
@@ -15608,6 +15351,23 @@ class SysAPI:
         prev = load()
         update(lambda d: d.__setitem__("honk", cur))
         return self.reply(*reload_core(prev=prev))
+
+    @api_route("/api/honk/snapshots", "GET")
+    def api_honk_snapshots_get(self, m, p, b, q):
+        from .honk import honk_snapshots
+        return self.send(200, {"snapshots": honk_snapshots()})
+
+    @api_route("/api/honk/snapshots", "POST")
+    def api_honk_snapshots_post(self, m, p, b, q):
+        from .honk import honk_snapshot, honk_snapshot_restore
+        if b.get("action") == "restore":
+            ok, msg = honk_snapshot_restore(str(b.get("id") or ""))
+            if ok:
+                from .sysopt import svc_restart
+                svc_restart(timeout=90)
+            return self.reply(ok, msg)
+        sid = honk_snapshot(str(b.get("label") or "手动快照"))
+        return self.reply(True, f"已保存 honk 配置快照 {sid}")
 
     @api_route("/api/coreupdate/status", "GET")
     def api_coreupdate_status_get(self, m, p, b, q):
@@ -16062,7 +15822,7 @@ from .notify import WD
 from .latency import BG_FILE, bg_type, note_pick
 from .unlock import unlock_test
 from .logstream import core_stream, ticket_use
-from .nodeprobe import UI_BUDGET, fill_group, probe_nodes, tcp_probe_nodes
+from .nodeprobe import UI_BUDGET, fill_group, probe_nodes
 from .access import acl_cfg, host_name, host_ok, ip_is_lan
 from .auth import request_ok as auth_request_ok
 from .static import MANIFEST, STATIC_TYPES, static_file
@@ -16384,14 +16144,7 @@ class H(NodesAPI, SubsAPI, RulesAPI, SysAPI, BaseHTTPRequestHandler):
                     return self.send(404, {"message": "订阅不存在"})
                 res = probe_nodes(nodes, UI_BUDGET)
                 if nodes and all(v is None for v in res.values()):
-                    # 核心不可用：TCP 直连拨测兜底（并发 12 / 2.5s），只报参考结果，
-                    # 不写延迟缓存、不冒充经代理延迟（与 HonkLoom 的 tcp 模式一致）
-                    tcp = tcp_probe_nodes(nodes)
-                    alive = sum(1 for v in tcp.values() if v["delay"])
-                    udp = sum(1 for v in tcp.values() if v["udp_only"])
-                    return self.send(502, {"message": f"核心无应答，测速没有结果；TCP 直连拨测参考："
-                                                      f"{alive}/{len(nodes)} 个节点服务器可达"
-                                                      + (f"，{udp} 个纯 UDP 节点（hy2/tuic/juicity）TCP 测不了" if udp else "")})
+                    return self.send(502, {"message": "核心无应答，测速没有结果"})
                 return self.send(204, b"")
             m_gd = re.match(r"^/group/([^/?]+)/delay$", sub) if m == "GET" else None
             if m_gd:
@@ -16443,7 +16196,7 @@ class H(NodesAPI, SubsAPI, RulesAPI, SysAPI, BaseHTTPRequestHandler):
                     os.replace(tmp, HONK_BIN + ".bak")
                     manual = WD["manual_stop"]
                     if not manual:
-                        svc_restart(timeout=90, why="回滚 honk-core")
+                        svc_restart(timeout=90)
                 finally:
                     CORE_UPD["busy"] = False
                 return self.reply(True, f"已回滚到 honk-core {honk_version()}" + (f"（{MANUAL_NOTE}）" if manual else ""))
@@ -16479,7 +16232,7 @@ import os, signal, ssl, sys, threading, time
 
 from .errlog import log_err
 from . import adblock, stats
-from .base import CERT, KEY, PANEL_DIR, PANEL_VERSION, PORT
+from .base import CERT, KEY, PANEL_DIR, PORT
 from .data import load, update
 from .core_common import write_core_file
 from .sysopt import opt_fix_ulimit, opt_migrate_confd, rfile
@@ -16531,15 +16284,10 @@ def default_tz():
 
 
 def _startup_ab_refresh(d):
-    """启动/重启核心前刷新广告拦截合成文件（allow.txt 等内置白名单守卫）。
-    广告拦截 v9.4.14 起已恢复：列表缓存是生成 config.dae 的唯一数据源，绝不能删
-    （v9.4.13 移除时代的 rmtree 残留曾让每次核心重启后广告规则全部消失，v9.4.22 修）。
-    禁用时也不删，用户重新启用时缓存还在。"""
     try:
-        if (d.get("adblock") or {}).get("enabled"):
-            adblock.ab_builtin_refresh(d)
+        adblock.ab_builtin_refresh(d)
     except Exception as e:
-        log_err("刷新广告拦截列表", e)
+        log_err("广告拦截白名单合成", e)
 
 
 def main():
@@ -16596,7 +16344,6 @@ def main():
         ok, out = gen_cert()
         print(out)
         sys.exit(0 if ok else 1)
-    print(time.strftime("%F %T"), f"[面板] 启动 v{PANEL_VERSION}", flush=True)  # 面板每次启动留一行，对照日志查「面板为什么重启」（v9.4.16）
     d = load()
     try:  # v6.8.2 起没有登录会话，删掉旧版留下的会话文件
         os.remove(os.path.join(PANEL_DIR, "sessions.json"))
