@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.4.31"
+PANEL_VERSION = "9.4.32"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -400,7 +400,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.4.31"
+PANEL_VERSION = "9.4.32"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -5978,7 +5978,7 @@ def honk_deadman(d=None):
     threading.Thread(target=_run, daemon=True, name="honk-deadman").start()
 '''
 _SRC['shunt.core'] = '''"""核心交互（honk 专用版）：写 config.dae → honk-core 校验 → 热重载核心（失败回退重启），失败回滚 data.json。"""
-import itertools, os, signal, threading, time
+import itertools, os, re, signal, threading, time
 
 from .base import CORE_LOG, LOCK, wd_hold
 from .errlog import log_err
@@ -6223,9 +6223,31 @@ def hup_mem_ok(pid=None):
     return avail >= rss + HUP_MEM_MARGIN, avail, rss
 
 
-HUP_OK = ("SIGHUP reload applied", "SIGHUP reload committed")  # committed with degraded datapath 也已切到新配置
-HUP_NO = ("SIGHUP reload rejected", "reload rejected", "SIGHUP refused", "reload aborted",
-          "SIGHUP reload worker reconciliation failed", "SIGHUP reload coordinator is unavailable")
+# honk-core v0.1.0-beta.7 实测日志（mock 真二进制验证）：成功是
+# 「SIGHUP reload request 1 applied outcome=Committed { generation: 1 }」（配置没变是 outcome=Noop），
+# 拒绝是「reload rejected: changed fields require process restart」+「SIGHUP reload request 1 rejected」。
+# v9.4.31 前只匹配「SIGHUP reload applied / committed」，与真日志对不上，热重载明明成功也判 timeout 去重启核心
+HUP_OK_RE = re.compile(r"SIGHUP reload request \\d+ applied|SIGHUP reload (?:applied|committed)")
+HUP_NO_RE = re.compile(r"SIGHUP reload request \\d+ rejected|reload rejected|SIGHUP refused|reload aborted|"
+                       r"SIGHUP reload worker reconciliation failed|SIGHUP reload coordinator is unavailable")
+
+
+def _core_generation():
+    """核心当前运行时 generation（GET /configs 的 honk-diagnostics.generation，beta.7 实测：
+    启动为 0，每次热重载提交新配置 +1，配置没变 Noop / 被拒绝不增，进程重启归 0）。
+    拿不到（核心没应答 / 旧核心没这个字段）返回 None。走 core_json：127.0.0.1:9090 + Bearer 授权头"""
+    j = core_json("/configs", timeout=3)
+    try:
+        return int(j["honk-diagnostics"]["generation"])
+    except (TypeError, KeyError, ValueError):
+        return None
+
+
+def _hup_snippet(new):
+    """timeout / rejected 时留证：只摘核心日志新增片段里的 reload 相关行（不带节点名等无关内容），截断防刷屏"""
+    lines = [ln.strip()[-160:] for ln in new.splitlines()
+             if re.search(r"SIGHUP|reload|Configuration|generation", ln, re.I)]
+    return " | ".join(lines)[-220:] if lines else f"（新增 {len(new)} 字节，无 reload 相关行）"
 
 
 def _hup(timeout=5, slow=30):
@@ -6233,7 +6255,10 @@ def _hup(timeout=5, slow=30):
     applied（已切到新配置）/ rejected（核心拒绝，旧配置继续跑）/ lowmem（内存不够，没发信号）/
     nosig（核心不在或多进程，没发信号）/ timeout（发了信号但没等到结果）。
     以核心日志新增的结果行为准；看到「SIGHUP reload request」说明核心在处理，最长等 slow 秒
-    （内存紧、规则多时重载要十几秒，以前只等 5 秒就当失败去重启，正在重载的和新起的叠加更吃内存）"""
+    （内存紧、规则多时重载要十几秒，以前只等 5 秒就当失败去重启，正在重载的和新起的叠加更吃内存）。
+    日志没等到结果（timeout）时再用核心 Clash API 核对 generation：比发信号前大 = 新配置已提交，
+    按 applied 处理不重启；没变 / 拿不到才算真 timeout（保守回退重启）。明确 rejected 直接回 rejected，
+    不拿 generation 覆盖。timeout / rejected 都把日志新增片段记入面板日志留证（v9.4.32）"""
     pids = core_procs()
     if len(pids) != 1 or not core_alive():
         return "nosig"
@@ -6245,6 +6270,7 @@ def _hup(timeout=5, slow=30):
         pos = os.path.getsize(CORE_LOG)
     except OSError:
         pos = 0
+    gen0 = _core_generation()  # 发信号前的 generation：timeout 时与之后比对，变大才证明新配置已提交
     try:
         os.kill(pids[0], signal.SIGHUP)
     except OSError:
@@ -6257,12 +6283,19 @@ def _hup(timeout=5, slow=30):
                 new = f.read()
         except OSError:
             new = ""
-        if any(k in new for k in HUP_NO):
+        if HUP_NO_RE.search(new):
+            log_err("honk 热重载", "核心拒绝热重载（rejected），日志片段：" + _hup_snippet(new))
             return "rejected"
-        if any(k in new for k in HUP_OK):
+        if HUP_OK_RE.search(new):
             return "applied" if core_alive() else "timeout"
         limit = slow if "SIGHUP reload request" in new else timeout
         if time.time() - start >= limit or not core_proc_alive():
+            gen1 = _core_generation() if core_proc_alive() else None
+            if gen0 is not None and gen1 is not None and gen1 > gen0 and core_alive():
+                print(time.strftime("%F %T"),
+                      f"[honk 热重载] 日志未确认但 generation {gen0}→{gen1}，新配置已生效，不重启核心", flush=True)
+                return "applied"
+            log_err("honk 热重载", f"热重载未确认（timeout，generation {gen0}→{gen1}），日志片段：" + _hup_snippet(new))
             return "timeout"
         time.sleep(0.1)
 
@@ -7777,10 +7810,15 @@ def sums_manifest(channel=None, errs=None):
         if errs is not None:
             errs.append(f"分支里还没有 {SUMS_FILE}（9.2.2 之前的发布没有）" if pu_is_404(e) else pu_net_reason(f"下载 {SUMS_FILE}", e))
         return None, {}
-    if not sums or UPD_LIST not in sums or "server.py" not in sums:
+    # v9.4.32：清单里缺 update-files.txt 不再整线作废（发布时漏列曾让每条镜像线都报「内容不完整」，
+    # 只能退 GitHub API 限流）。server.py 是校验锚点，缺它才算不完整；部署清单缺条目时
+    # remote_file_list 用内置 UPD_FILES 兜底，其余文件仍逐个按 SHA256SUMS 校验
+    if not sums or "server.py" not in sums:
         if errs is not None:
-            errs.append(f"{SUMS_FILE} 内容不完整")
+            errs.append(f"{SUMS_FILE} 内容不完整（缺 server.py）")
         return None, {}
+    if UPD_LIST not in sums and errs is not None:
+        errs.append(f"{SUMS_FILE} 里没有 {UPD_LIST}，部署清单用面板内置列表")
     return commit, sums
 
 
@@ -7938,13 +7976,15 @@ def panel_check(gh="", channel="honk"):
         except Exception as e:
             errs.append(f"{_route_name(pre)}: {str(e)[:140]}")
             continue
-        if not sums or "server.py" not in sums or UPD_LIST not in sums:
-            errs.append(f"{_route_name(pre)}: {SUMS_FILE} 内容不完整")
+        # v9.4.32：只要求 server.py 条目（校验锚点 + 读远端版本号）；缺 update-files.txt 条目时
+        # 用内置 UPD_FILES 兜底比对，不整线作废。server.py 缺失 / 哈希不符仍按下面逻辑报错换线
+        if not sums or "server.py" not in sums:
+            errs.append(f"{_route_name(pre)}: {SUMS_FILE} 内容不完整（缺 server.py）")
             continue
         flist = []
-        try:  # 部署清单从同一条线路取并按 SHA256SUMS 校验，清单决定比对哪些文件
-            data = _check_fetch(f"{pre}{RAW_HOST}{repo}/{br}/{UPD_LIST}")
-            if hashlib.sha256(data).hexdigest() == sums[UPD_LIST]:
+        try:  # 部署清单从同一条线路取并按 SHA256SUMS 校验，清单决定比对哪些文件（清单本身没被列入校验时不取，防镜像塞假清单）
+            data = _check_fetch(f"{pre}{RAW_HOST}{repo}/{br}/{UPD_LIST}") if UPD_LIST in sums else b""
+            if data and hashlib.sha256(data).hexdigest() == sums[UPD_LIST]:
                 for ln in data.decode("utf-8", "replace").splitlines():
                     f = ln.split("#", 1)[0].strip()
                     if f and f in sums and re.fullmatch(r"[\\w.\\-]+(/[\\w.\\-]+)*", f) and ".." not in f.split("/"):
