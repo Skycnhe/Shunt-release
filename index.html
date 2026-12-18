@@ -1275,6 +1275,11 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
 #ov.ovc>.ovb .ntp-b b{font-size:calc(13px*var(--ovfs,1))}
 #ov.ovc>.ovb .ntp-b span{font-size:calc(11px*var(--ovfs,1))}
 #ov.ovc>.ovb .node .n,#ov.ovc>.ovb .heat .hb{font-size:calc(13px*var(--ovfs,1))}
+
+#ov.ovfree{position:relative;display:block;margin-bottom:8px}
+#ov.ovfree>.ovl-bar{position:absolute;left:0;right:0;bottom:0;margin:0}
+#ov.ovfree>.ovb{margin:0!important}
+#ov.ovedit>.ovb.ovdrag{opacity:.85;box-shadow:0 12px 32px rgba(0,0,0,.35)}
 </style>
 </head>
 <body><div id="bgimg"></div><div id="bgdim"></div>
@@ -2088,7 +2093,7 @@ function renderHeat(px){const el=$('#heat');if(!el)return;
     <span class="hn">${esc(r.g.slice(0,-2))}</span><span class="hc">${r.ds.map(([n,d])=>`<i class="${heatCls(d)}" title="${esc(n)}：${dtxt(d)}"></i>`).join('')}</span><span class="hb ${dcls(r.best)}">${r.best!==undefined?r.best+' ms':r.dead?'超时':'--'}</span></div>`).join('')
     +`<div class="hl"><span>快</span><i class="h1"></i><i class="h2"></i><i class="h3"></i><i class="h4"></i><i class="h5"></i><span>慢</span><i class="h6"></i><span>超时</span><i class="h0"></i><span>未测</span></div>`}
 function heatGo(g){NF.r=g;NF.q='';const q=$('#nf-q');if(q)q.value='';go('节点')}
-// 概览卡片自定义布局：点「调整布局」后拖卡片左上角标签换位置、拖右下角调整宽度（按 12 列吸附）和高度。
+// 概览卡片自定义布局：点「调整布局」后拖卡片左上角标签自由拖动到任意位置、拖右下角调整宽度（按 12 列吸附）和高度。
 // 布局只存在本浏览器（localStorage shunt_ov_layout），换设备、清缓存互不影响；「恢复默认」回到原始排版。
 // 手机（≤720px）同样 12 列可调宽高；首次在手机开启时默认全宽（和旧单列观感一致），拖左右边缩小后其他卡片自动补空
 const OVL_KEY='shunt_ov_layout',OVL_IDS=['o1','o2','o3','o4','o5','o6','o7','o9','o10','o11'],
@@ -2103,17 +2108,23 @@ function ovlFlatten(){const ov=$('#ov');if(!ov||OVL.on)return;
   const c=OVL.cfg,order=c.order.filter(id=>OVL_IDS.includes(id));OVL_IDS.forEach(id=>{if(!order.includes(id))order.push(id)});c.order=order;
   order.forEach(id=>{const b=ovlBlock(id);if(!b)return;b.classList.add('ovb');b.dataset.ovk=id;ov.appendChild(b)});
   if(innerWidth<=720&&!c.mw&&!Object.keys(c.w||{}).length){c.w={};OVL_IDS.forEach(id=>c.w[id]=12);c.mw=1;ovlSave()}
-  ov.classList.add('ovc');OVL.on=true;ovlApply()}
+  ov.classList.add('ovc');OVL.on=true;ovlApply();
+  if(!c.pos){const or=ov.getBoundingClientRect();c.pos={};OVL_IDS.forEach(id=>{const b=ovlBlock(id);if(!b)return;const br=b.getBoundingClientRect();c.pos[id]={x:Math.max(0,(br.left-or.left)/Math.max(1,or.width)*100),y:Math.max(0,br.top-or.top)}});ovlSave()}
+  ov.classList.add('ovfree');ovlApply()}
 function ovlApply(){const c=OVL.cfg;if(!c)return;
   OVL_IDS.forEach(id=>{const b=ovlBlock(id);if(!b)return;const sp=c.w?.[id]||OVL_W[id];b.style.setProperty('--ovs',sp);b.style.gridColumn='span '+sp;b.style.width='auto';b.style.maxWidth='none';b.style.setProperty('--ovfs',((0.55+sp*0.0625)*((c.h?.[id])?Math.max(.8,Math.min(1.25,c.h[id]/300)):1)).toFixed(3));
-    const h=c.h?.[id];if(h)b.style.setProperty('--ovhgt',h+'px');else b.style.removeProperty('--ovhgt');b.classList.toggle('ovfix',!!h)})}
+    const h=c.h?.[id];if(h)b.style.setProperty('--ovhgt',h+'px');else b.style.removeProperty('--ovhgt');b.classList.toggle('ovfix',!!h);
+    const pos=c.pos?.[id];if(pos){const wp=sp/12*100;pos.x=Math.max(0,Math.min(100-wp,pos.x||0));pos.y=Math.max(0,pos.y||0);
+      b.style.position='absolute';b.style.left=pos.x+'%';b.style.top=pos.y+'px';b.style.width='calc('+wp+'% - 8px)';b.style.zIndex=pos.z||1}});
+  ovlHeight()}
+function ovlHeight(){const ov=$('#ov');if(!ov||!OVL.cfg?.pos)return;requestAnimationFrame(()=>{let mx=0;OVL_IDS.forEach(id=>{const b=ovlBlock(id),pos=OVL.cfg.pos[id];if(b&&pos)mx=Math.max(mx,pos.y+b.offsetHeight)});ov.style.height=(mx+64)+'px'})}
 function ovlRestore(){if(!OVL.on)return;
   for(let i=OVL.home.length-1;i>=0;i--){const {b,p,n}=OVL.home[i];if(n&&n.parentNode===p)p.insertBefore(b,n);else p.appendChild(b)}
-  OVL.home.forEach(({b})=>{b.classList.remove('ovb','ovfix');b.style.removeProperty('--ovs');b.style.removeProperty('--ovhgt');b.style.gridColumn='';b.style.width='';b.style.maxWidth='';delete b.dataset.ovk});
-  $('#ov').classList.remove('ovc');OVL.on=false}
+  OVL.home.forEach(({b})=>{b.classList.remove('ovb','ovfix');b.style.removeProperty('--ovs');b.style.removeProperty('--ovhgt');b.style.gridColumn='';b.style.width='';b.style.maxWidth='';b.style.position='';b.style.left='';b.style.top='';b.style.zIndex='';delete b.dataset.ovk});
+  const ov=$('#ov');ov.classList.remove('ovc','ovfree');ov.style.height='';OVL.on=false}
 function ovlBar(){const ov=$('#ov');if(!ov)return;let bar=$('#ovl-bar');
   if(!bar){bar=document.createElement('div');bar.id='ovl-bar';bar.className='ovl-bar';ov.append(bar)}
-  bar.classList.toggle('on',OVL.edit);bar.innerHTML=OVL.edit?`<span class="mut small sp">拖卡片左上角标签换位置<span class="ovl-rzh">，拖四边/四角调整宽度和高度，双击角恢复自动高度</span></span>
+  bar.classList.toggle('on',OVL.edit);bar.innerHTML=OVL.edit?`<span class="mut small sp">拖卡片左上角标签自由拖动到任意位置<span class="ovl-rzh">，拖四边/四角调整宽度和高度，双击角恢复自动高度</span></span>
       <button class="btn g sm" onclick="ovlReset()">恢复默认</button><button class="btn sm" onclick="ovlEdit(false)">完成</button>`
     :`<span class="sp"></span><button class="btn g sm" onclick="ovlEdit(true)" title="拖动换位置、调整卡片大小">调整布局</button>`;
   ov.classList.toggle('ovedit',OVL.edit);
@@ -2127,25 +2138,28 @@ function ovlEdit(on){if(on){if(!OVL.cfg)OVL.cfg={order:OVL_IDS.slice(),w:{},h:{}
 function ovlReset(){OVL.edit=false;OVL.cfg=null;try{localStorage.removeItem(OVL_KEY)}catch(e){}ovlRestore();ovlBar();ovlRedraw();toast('已恢复默认布局')}
 function ovlRedraw(){clearTimeout(OVL.t);OVL.t=setTimeout(()=>dispatchEvent(new Event('resize')),60)}
 function ovlOrder(){OVL.cfg.order=[...$('#ov').children].map(x=>x.dataset?.ovk).filter(Boolean);ovlSave()}
-// 换位置：按住 ⠿ 拖到别的卡片上，过了它的中线就插到它后面，没过就插到前面
-function ovlDrag(ev,b){ev.preventDefault();const ov=$('#ov');b.classList.add('ovdrag');
-  const mv=e=>{const t=document.elementsFromPoint(e.clientX,e.clientY).map(x=>x.closest&&x.closest('.ovb')).find(x=>x&&x!==b);if(!t)return;
-      const r=t.getBoundingClientRect(),rb=b.getBoundingClientRect(),rowSame=Math.abs(r.top-rb.top)<20,
-        after=rowSame?e.clientX>r.left+r.width/2:e.clientY>r.top+r.height/2;
-      if(after){if(t.nextSibling!==b)ov.insertBefore(b,t.nextSibling)}else if(t.previousSibling!==b)ov.insertBefore(b,t)},
-    up=()=>{removeEventListener('pointermove',mv);removeEventListener('pointerup',up);removeEventListener('pointercancel',up);b.classList.remove('ovdrag');ovlOrder();ovlRedraw()};
+// 自由拖动：按住标签拖到任意位置（x 按百分比、y 按像素保存，刷新后还在）
+function ovlDrag(ev,b){ev.preventDefault();try{ev.target.setPointerCapture(ev.pointerId)}catch(e){}
+  const ov=$('#ov'),id=b.dataset.ovk,c=OVL.cfg;c.pos=c.pos||{};const p0={...(c.pos[id]||{x:0,y:0})},x0=ev.clientX,y0=ev.clientY,sp=c.w?.[id]||OVL_W[id];
+  c.pos[id]={...p0,z:(c.z=(c.z||10)+1)};b.classList.add('ovdrag');
+  const mv=e=>{c.pos[id].x=Math.max(0,Math.min(100-sp/12*100,p0.x+(e.clientX-x0)/Math.max(1,ov.clientWidth)*100));
+      c.pos[id].y=Math.max(0,p0.y+e.clientY-y0);ovlApply()},
+    up=()=>{removeEventListener('pointermove',mv);removeEventListener('pointerup',up);removeEventListener('pointercancel',up);b.classList.remove('ovdrag');ovlSave();ovlRedraw()};
   addEventListener('pointermove',mv);addEventListener('pointerup',up);addEventListener('pointercancel',up)}
 // 调大小：宽度按 12 列吸附（最少 3 列），高度按像素（最少 80px）
 function ovlResize(ev,b,dir='se'){ev.preventDefault();ev.stopPropagation();try{ev.target.setPointerCapture(ev.pointerId)}catch(e){}const ov=$('#ov'),id=b.dataset.ovk,r0=b.getBoundingClientRect(),
     gap=parseFloat(getComputedStyle(ov).columnGap)||16,col=(ov.clientWidth-gap*11)/12,x0=ev.clientX,y0=ev.clientY;
   OVL.cfg.w=OVL.cfg.w||{};OVL.cfg.h=OVL.cfg.h||{};b.classList.add('ovdrag');
   const mv=e=>{const dx=e.clientX-x0,dy=e.clientY-y0;
-      if(dir.includes('e')||dir.includes('w')){const w=r0.width+(dir.includes('e')?dx:-dx),s=Math.max(3,Math.min(12,Math.round((w+gap)/(col+gap))));OVL.cfg.w[id]=s}
-      if((dir.includes('s')||dir.includes('n'))&&Math.abs(dy)>4)OVL.cfg.h[id]=Math.max(80,Math.round(r0.height+(dir.includes('s')?dy:-dy)));
+      if(dir.includes('e')||dir.includes('w')){const w=r0.width+(dir.includes('e')?dx:-dx),s=Math.max(3,Math.min(12,Math.round((w+gap)/(col+gap))));
+        if(dir.includes('w')&&OVL.cfg.pos?.[id])OVL.cfg.pos[id].x=Math.max(0,(OVL.cfg.pos[id].x||0)-((s-(OVL.cfg.w[id]||OVL_W[id]))/12*100));OVL.cfg.w[id]=s}
+      if((dir.includes('s')||dir.includes('n'))&&Math.abs(dy)>4){const nh=Math.max(80,Math.round(r0.height+(dir.includes('s')?dy:-dy)));
+        if(dir.includes('n')&&OVL.cfg.pos?.[id])OVL.cfg.pos[id].y=Math.max(0,(OVL.cfg.pos[id].y||0)-(nh-(OVL.cfg.h[id]||r0.height)));OVL.cfg.h[id]=nh}
       ovlApply();ovlRedraw()},
     up=()=>{removeEventListener('pointermove',mv);removeEventListener('pointerup',up);removeEventListener('pointercancel',up);b.classList.remove('ovdrag');ovlSave();ovlRedraw()};
   addEventListener('pointermove',mv);addEventListener('pointerup',up);addEventListener('pointercancel',up)}
 (function(){OVL.cfg=ovlLoad();if(OVL.cfg)ovlFlatten();ovlBar()})();
+addEventListener('resize',()=>ovlHeight());
 // 每秒：/api/live（速率、累计、内存）；概览 / 连接页额外拉取连接列表
 // 页面不可见时全部暂停；连续失败按 2、4、8…最多 30 秒退避；连接页每 2 秒拉完整连接列表（暂停时不拉），概览每 3 秒只拉连接数 / 设备数
 let _cn=0,_busy=false,_fail=0,_skip=0;
