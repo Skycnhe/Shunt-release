@@ -1356,8 +1356,8 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
   <section data-tab="概览">
    <div id="ov">
     <div class="ovdash">
-      <div class="o1 card trf"><div class="row"><h3 class="sp" style="margin:0">实时流量<span class="mut small" style="font-weight:400;margin-left:8px">近 5 分钟</span></h3><span class="lg dn">下载</span><span class="lg up">上传</span></div>
-        <div class="spd"><span class="dn"><span class="k">↓</span><b id="ov-down">-</b></span><span class="upx"><span class="k">↑</span><b id="ov-up">-</b></span><span class="mut small" id="ov-tot" style="margin-left:auto"></span></div>
+      <div class="o1 card trf"><div class="row"><h3 class="sp" style="margin:0">实时流量和内存占用<span class="mut small" style="font-weight:400;margin-left:8px">近 5 分钟</span></h3><span class="lg dn">下载</span><span class="lg up">上传</span></div>
+        <div class="spd"><span class="dn"><span class="k">↓</span><b id="ov-down">-</b></span><span class="upx"><span class="k">↑</span><b id="ov-up">-</b></span><span class="memx" title="honk-core + 面板常驻内存"><span class="k">内存</span><b id="ov-mem">-</b></span><span class="mut small" id="ov-tot" style="margin-left:auto"></span></div>
         <div class="chartw"><canvas id="chart" height="150" aria-label="近 5 分钟上传 / 下载速率曲线" role="img"></canvas><i class="cpulse" id="cp-dn" aria-hidden="true"></i><i class="cpulse up" id="cp-up" aria-hidden="true"></i></div></div>
       <div class="o2 card exitc"><div class="row"><h3 class="sp" style="margin:0">当前出口</h3><button class="btn g sm" id="ipmask-btn" onclick="toggleIpMask()">隐藏 IP</button></div>
         <div class="exhero"><div class="ring mut" id="rg-lat" role="img" aria-label="出口节点延迟"><span class="rv">--</span><small>ms</small></div>
@@ -1984,7 +1984,9 @@ function renderCore(run){$('#h-dot').className='dot '+(run?'on':'off');$('#h-run
 function renderHdr(l){$('#h-up').textContent=fmt(l.up)+'/s';$('#h-down').textContent=fmt(l.down)+'/s';
   $('#h-ut').textContent=fmt(l.upTotal);$('#h-dt').textContent=fmt(l.downTotal);$('#h-mem').textContent=l.inuse?fmt(l.inuse):'-';
   setNum($('#ov-up'),fmt(l.up),'/s');setNum($('#ov-down'),fmt(l.down),'/s');
-  $('#ov-tot').textContent=`累计 ↑${fmt(l.upTotal)} ↓${fmt(l.downTotal)} · 内存 ${l.inuse?fmt(l.inuse):'-'}`;
+  const _mem=(l.inuse||0)+(l.panel_mem||0);$('#ov-mem').textContent=_mem?fmt(_mem):'-';
+  $('#ov-mem').parentNode.title=`honk-core ${l.inuse?fmt(l.inuse):'-'} + 面板 ${l.panel_mem?fmt(l.panel_mem):'-'}`;
+  $('#ov-tot').textContent=`累计 ↑${fmt(l.upTotal)} ↓${fmt(l.downTotal)}`;
   if(l.running!==undefined&&l.running!==STATE.running){STATE.running=l.running;renderCore(l.running)}}
 function renderOverview(){renderMode();renderWD();loadDevs();loadDnsQ();loadQS();loadIpInfo();if(Date.now()-SITES_T>55e3)testSites()}
 
@@ -2135,7 +2137,7 @@ function heatGo(g){NF.r=g;NF.q='';const q=$('#nf-q');if(q)q.value='';go('节点'
 // 手机（≤720px）同样 12 列可调宽高；首次在手机开启时默认全宽（和旧单列观感一致），拖左右边缩小后其他卡片自动补空
 const OVL_KEY='shunt_ov_layout',OVL_IDS=['o1','o2','o3','o4','o5','o6','o7','o9','o10','o11'],
   OVL_W={o1:8,o2:4,o3:12,o4:12,o5:12,o6:6,o7:6,o9:12,o10:6,o11:6},
-  OVL_NAME={o1:'实时流量',o2:'当前出口',o3:'状态卡',o4:'系统状态条',o5:'网站延迟',o6:'节点热力图',o7:'节点选择',o9:'网络拓扑图',o10:'看门狗',o11:'DNS 查询'};
+  OVL_NAME={o1:'实时流量和内存占用',o2:'当前出口',o3:'状态卡',o4:'系统状态条',o5:'网站延迟',o6:'节点热力图',o7:'节点选择',o9:'网络拓扑图',o10:'看门狗',o11:'DNS 查询'};
 let OVL={on:false,edit:false,home:null,cfg:null};
 function ovlMinSp(){return innerWidth<=720?6:3}
 function ovlSanitize(c){if(!c||!Array.isArray(c.order))return null;
@@ -3672,7 +3674,7 @@ const I18N_EN={
   '新密码':'New password','当前密码':'Current password','再输一次':'Repeat','未设置':'Not set','下载源':'Download source',
   '经代理':'Via proxy','按延迟':'By latency','按节点':'By node','分享':'Share','出口 IP':'Exit IP',
   // 概览
-  '实时流量':'Live traffic','当前出口':'Current exit','代理出口':'Proxy exit','本地公网':'Local public IP','活动连接':'Active connections','系统信息':'System info',
+  '实时流量和内存占用':'Live traffic & memory','内存':'Memory','当前出口':'Current exit','代理出口':'Proxy exit','本地公网':'Local public IP','活动连接':'Active connections','系统信息':'System info',
   '累计上传':'Total upload','累计下载':'Total download','今日上传':'Upload today','今日下载':'Download today','地区延迟':'Region latency','域名过滤':'Domain filter','今日拦截':'Blocked today','今日拦截广告':'Ads blocked today',
   '当前上传速率':'Upload rate','当前下载速率':'Download rate','出口节点延迟':'Exit node latency','DNS 查询结果':'DNS queries','最近 100 条查询':'Last 100 queries',
   '隐藏 IP':'Hide IP','今天 0 点起累计上传，核心重启不清零，第二天 0 点从 0 开始':'Uploaded since midnight; survives core restarts','今天 0 点起累计下载，核心重启不清零，第二天 0 点从 0 开始':'Downloaded since midnight; survives core restarts',
