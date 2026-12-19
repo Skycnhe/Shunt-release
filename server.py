@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.4.33"
+PANEL_VERSION = "9.4.34"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -392,7 +392,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.4.33"
+PANEL_VERSION = "9.4.34"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -11642,6 +11642,27 @@ _MEM_ONCE = {"t": 0.0, "v": None}
 MEM_ONCE_TTL = 10  # /api/live 每秒每个标签页一次：后台流没数据（核心停了 / 刚起）时不必每秒都新开一条到核心的连接
 
 
+_PANEL_MEM = {"t": 0.0, "v": 0}
+
+
+def panel_mem():
+    """面板自身常驻内存（字节），5 秒缓存；读不到返回 0"""
+    now = time.time()
+    if now - _PANEL_MEM["t"] < 5:
+        return _PANEL_MEM["v"]
+    v = 0
+    try:
+        with open("/proc/self/status") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    v = int(line.split()[1]) * 1024
+                    break
+    except (OSError, ValueError, IndexError):
+        pass
+    _PANEL_MEM.update(t=now, v=v)
+    return v
+
+
 def memory_once():
     """不依赖后台线程：读取 /memory 流的前两行（首行恒为 0）；结果缓存 MEM_ONCE_TTL 秒"""
     now = time.time()
@@ -14663,7 +14684,7 @@ from .core import conns_snapshot, refresh_regions, reload_core
 from .latency import RETEST, proxies_merged, px_slim
 from .stats import arp_table
 from .ruletest import is_ip
-from .live import LIVE, memory_once
+from .live import LIVE, memory_once, panel_mem
 from .lbtopo import lb_topo_now
 from .devices import device_map, read_leases
 from .update_guard import rename_policy
@@ -14962,6 +14983,7 @@ class NodesAPI:
             out["upTotal"], out["downTotal"] = stats.STATS.today()
         if not out["inuse"]:
             out.update(memory_once())
+        out["panel_mem"] = panel_mem()
         out["running"] = time.time() - LIVE["t"] < 5 or bool(out.get("inuse"))
         return self.send(200, out)
 
