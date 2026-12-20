@@ -1,5 +1,13 @@
 # 更新记录与详细说明
 
+## v9.4.37 实验（shunt-honk 分支）：分流 / 广告规则修正 + 活动连接卡片恢复
+data.json 格式不变。
+- AI、Google、YouTube、Telegram、Netflix、其他流媒体组：节点全挂或手选节点不可用时断开（final: block），不再回落直连——直连本来不通，AI 服务看到国内 IP 还有封号风险。🚀 节点选择、漏网之鱼、地区组、自定义组仍回落直连
+- 微软国内 CDN（geosite:microsoft@cn：Windows 更新、Office、Xbox 下载等）直连并用国内 DNS，不再整组走代理
+- 广告 DNS 拒绝提前到用户自定义规则之后、各分流规则之前：挂在 Google、国内 App 名单等下面的广告域名在 DNS 层就拦（以前只靠路由层拦）
+- 去掉重复的 domain(geosite: private) -> direct
+- 「暂停代理」改为代理模式卡片标题行里的文字按钮：v9.4.36 的按钮把同一排的活动连接等卡片撑高、变形，现恢复原样
+
 ## v9.4.36 实验（shunt-honk 分支）：接入 honk 原生接口 + 一键暂停代理 + 内核配置回滚 + 收尾
 data.json 格式不变（新增可选键 pause_prev）。升级后第一次应用配置时核心会完整重启一次（原生接口是重启级设置），之后照常热重载。
 - 生成的 config.dae 打开 honk 原生接口（只监听 127.0.0.1:9092，随机 token 鉴权，只读，不开 config_write；关闭流 / 日志 / DNS 历史记录省内存）
