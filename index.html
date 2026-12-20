@@ -1002,6 +1002,10 @@ header::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:1px
 .ring .rv{position:relative;font-size:21px;font-weight:700;letter-spacing:-.02em}.ring small{position:relative;font-size:10px;font-weight:600;color:var(--sub);letter-spacing:.08em;text-transform:uppercase}
 .ring.sm{--rw:5px;width:46px;height:46px;position:absolute;right:16px;top:50%;transform:translateY(-50%)}
 .stat.srg{position:relative;padding-right:76px!important}
+/* 活动连接卡被拖成整行时内容居中成组，不留中间大空隙 */
+#ov .g4 .stat.srg{display:flex;align-items:center;justify-content:center;gap:14px;padding:12px 16px!important}
+#ov .g4 .stat.srg .k{white-space:nowrap}#ov .g4 .stat.srg .v{margin:0}#ov .g4 .stat.srg .s{margin:0;text-align:left;white-space:nowrap}
+#ov .g4 .stat.srg .ring.sm{position:static;transform:none;flex:none}
 /* 当前出口：延迟环 + 节点名，下面是「设备 → 分流组 → 节点 → 出口 IP」链路 */
 .exhero{display:flex;align-items:center;gap:16px;margin-top:14px;min-width:0}
 .exmain{flex:1;min-width:0}.exhero .exn{margin-top:0;flex-wrap:wrap;row-gap:4px}.exhero .exn b{max-width:100%}.exhero .exd{flex:0 1 auto;min-width:0}
