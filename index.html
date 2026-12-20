@@ -1001,11 +1001,13 @@ header::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:1px
 .ring.zero{background:none}.ring.ok{--rc:var(--ok)}.ring.warn{--rc:var(--warn)}.ring.bad{--rc:var(--bad)}.ring.mut{--rc:var(--sub)}
 .ring .rv{position:relative;font-size:21px;font-weight:700;letter-spacing:-.02em}.ring small{position:relative;font-size:10px;font-weight:600;color:var(--sub);letter-spacing:.08em;text-transform:uppercase}
 .ring.sm{--rw:5px;width:46px;height:46px;position:absolute;right:16px;top:50%;transform:translateY(-50%)}
-.stat.srg{position:relative;padding-right:76px!important}
-/* 活动连接卡被拖成整行时内容居中成组，不留中间大空隙 */
-#ov .g4 .stat.srg{display:flex;align-items:center;justify-content:center;gap:14px;padding:12px 16px!important}
-#ov .g4 .stat.srg .k{white-space:nowrap}#ov .g4 .stat.srg .v{margin:0}#ov .g4 .stat.srg .s{margin:0;text-align:left;white-space:nowrap}
-#ov .g4 .stat.srg .ring.sm{position:static;transform:none;flex:none}
+/* 代理模式 + 活动连接合并一行：活动连接填代理模式右边空白，不再单独一张卡 */
+#ov .g4 .stat.modeconn{display:flex;align-items:center;gap:14px;padding:12px 16px}
+.mc-mode{flex:none;min-width:0}
+.mc-conn{margin-left:auto;display:flex;align-items:center;gap:10px;flex:none}
+.mc-conn .k,.mc-conn .s{white-space:nowrap}.mc-conn .v{margin:0}.mc-conn .s{margin:0}
+.mc-conn .ring.sm{position:static;transform:none;flex:none}
+@media (max-width:720px){#ov .g4 .stat.modeconn{gap:8px;padding:10px 12px}.mc-conn{gap:6px}.mc-conn .ring.sm{width:36px;height:36px}}
 /* 当前出口：延迟环 + 节点名，下面是「设备 → 分流组 → 节点 → 出口 IP」链路 */
 .exhero{display:flex;align-items:center;gap:16px;margin-top:14px;min-width:0}
 .exmain{flex:1;min-width:0}.exhero .exn{margin-top:0;flex-wrap:wrap;row-gap:4px}.exhero .exn b{max-width:100%}.exhero .exd{flex:0 1 auto;min-width:0}
@@ -1376,8 +1378,7 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
         </div></div>
     </div>
     <div class="o3 grid g4" style="margin-bottom:16px">
-      <div class="card stat" style="margin:0"><div class="k kpz">代理模式<button class="pzb" id="pause-btn" onclick="togglePause()" title="所有设备临时直连排障，核心不停、不断网；恢复时回到原来的模式">暂停代理</button></div><div class="seg" id="mode" style="margin-top:8px"><button data-m="rule">规则</button><button data-m="global">全局</button><button data-m="direct">直连</button></div></div>
-      <div class="card stat srg" style="margin:0"><div class="k">活动连接</div><div class="v" id="s-conn">-</div><div class="s" id="s-devs"></div><div class="ring sm pri" id="rg-conn" aria-hidden="true"></div></div>
+      <div class="card stat modeconn" style="margin:0"><div class="mc-mode"><div class="k kpz">代理模式<button class="pzb" id="pause-btn" onclick="togglePause()" title="所有设备临时直连排障，核心不停、不断网；恢复时回到原来的模式">暂停代理</button></div><div class="seg" id="mode" style="margin-top:8px"><button data-m="rule">规则</button><button data-m="global">全局</button><button data-m="direct">直连</button></div></div><div class="mc-conn"><div class="k">活动连接</div><div class="v" id="s-conn">-</div><div class="s" id="s-devs"></div><div class="ring sm pri" id="rg-conn" aria-hidden="true"></div></div></div>
     </div>
         <div class="o4 hstats sysbar" aria-label="系统信息">
       <div class="chip up dup" title="当前上传速率"><span class="k"><i>↑</i> 上传</span><b id="h-up">-</b></div>
