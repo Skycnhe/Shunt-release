@@ -1984,8 +1984,8 @@ function renderCore(run){$('#h-dot').className='dot '+(run?'on':'off');$('#h-run
 function renderHdr(l){$('#h-up').textContent=fmt(l.up)+'/s';$('#h-down').textContent=fmt(l.down)+'/s';
   $('#h-ut').textContent=fmt(l.upTotal);$('#h-dt').textContent=fmt(l.downTotal);
   setNum($('#ov-up'),fmt(l.up),'/s');setNum($('#ov-down'),fmt(l.down),'/s');
-  const _mem=(l.inuse||0)+(l.panel_mem||0);$('#ov-mem').textContent=_mem?fmt(_mem):'-';$('#h-mem').textContent=_mem?fmt(_mem):'-';
-  const _mt=`honk-core ${l.inuse?fmt(l.inuse):'-'} + 面板 ${l.panel_mem?fmt(l.panel_mem):'-'}`;$('#ov-mem').parentNode.title=_mt;$('#h-mem').parentNode.title=_mt;
+  const _mem=l.inuse?fmt(l.inuse+(l.panel_mem||0)):'-';$('#ov-mem').textContent=_mem;$('#h-mem').textContent=_mem;  // 核心没在跑 / 还没读到核心内存时显示 -，不拿面板一份冒充合计
+  const _mt=`honk-core ${l.inuse?fmt(l.inuse):i18n('未运行')} + ${i18n('面板')} ${l.panel_mem?fmt(l.panel_mem):'-'}`;$('#ov-mem').parentNode.title=_mt;$('#h-mem').parentNode.title=_mt;
   $('#ov-tot').textContent=`累计 ↑${fmt(l.upTotal)} ↓${fmt(l.downTotal)}`;
   if(l.running!==undefined&&l.running!==STATE.running){STATE.running=l.running;renderCore(l.running)}}
 function renderOverview(){renderMode();renderWD();loadDevs();loadDnsQ();loadQS();loadIpInfo();if(Date.now()-SITES_T>55e3)testSites()}
@@ -3674,7 +3674,7 @@ const I18N_EN={
   '新密码':'New password','当前密码':'Current password','再输一次':'Repeat','未设置':'Not set','下载源':'Download source',
   '经代理':'Via proxy','按延迟':'By latency','按节点':'By node','分享':'Share','出口 IP':'Exit IP',
   // 概览
-  '实时流量和内存占用':'Live traffic & memory','当前出口':'Current exit','代理出口':'Proxy exit','本地公网':'Local public IP','活动连接':'Active connections','系统信息':'System info',
+  '实时流量和内存占用':'Live traffic & memory','honk-core + 面板常驻内存':'honk-core + panel resident memory','未运行':'Not running','当前出口':'Current exit','代理出口':'Proxy exit','本地公网':'Local public IP','活动连接':'Active connections','系统信息':'System info',
   '累计上传':'Total upload','累计下载':'Total download','今日上传':'Upload today','今日下载':'Download today','地区延迟':'Region latency','域名过滤':'Domain filter','今日拦截':'Blocked today','今日拦截广告':'Ads blocked today',
   '当前上传速率':'Upload rate','当前下载速率':'Download rate','出口节点延迟':'Exit node latency','DNS 查询结果':'DNS queries','最近 100 条查询':'Last 100 queries',
   '隐藏 IP':'Hide IP','今天 0 点起累计上传，核心重启不清零，第二天 0 点从 0 开始':'Uploaded since midnight; survives core restarts','今天 0 点起累计下载，核心重启不清零，第二天 0 点从 0 开始':'Downloaded since midnight; survives core restarts',
