@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.4.35"
+PANEL_VERSION = "9.4.36"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -31,6 +31,7 @@ MODULES = [
     "groups",
     "validate",
     "corehttp",
+    "honknative",
     "honk",
     "core",
     "nodeprobe",
@@ -69,6 +70,7 @@ MODULES = [
     "webapi_subs",
     "webapi_rules",
     "webapi_sys",
+    "webapi_native",
     "webapi",
     "cli",
 ]
@@ -392,7 +394,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.4.35"
+PANEL_VERSION = "9.4.36"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -884,7 +886,7 @@ _HISTORY_LOCK = threading.Lock()  # history.json 读-改-写原子性（update �
 
 HISTORY_FILE = os.path.join(PANEL_DIR, "history.json")
 HISTORY_MAX = 10
-HISTORY_SKIP = {"tests_rev", "sched_rev", "core", "secret", "devices", "https", "schema", "sysopt", "sysopt_orig", "sysopt_mods", "health", "health_cfg", "gh_token"}
+HISTORY_SKIP = {"tests_rev", "sched_rev", "core", "secret", "devices", "https", "schema", "sysopt", "sysopt_orig", "sysopt_mods", "health", "health_cfg", "gh_token", "pause_prev"}
 KEY_LABEL = {"subs": "订阅", "nodes": "节点", "rules": "自定义规则", "dns": "DNS", "adblock": "广告拦截",
              "custom_groups": "自定义策略组", "groups_cfg": "地区分组", "region_groups": "地区分组",
              "ipv6": "IPv6", "bypass": "绕过设备", "mode": "代理模式", "schedule": "定时任务",
@@ -3673,6 +3675,219 @@ def core_json(path, timeout=10):
     except Exception:
         return None
 '''
+_SRC['shunt.honknative'] = '''"""honk 原生 API（/api/v1，experimental.native_api）客户端。
+
+面板生成的 config.dae 打开原生 listener（只监听 127.0.0.1:NATIVE_PORT，Bearer token 鉴权），用来读
+Clash 兼容接口没有的东西：路由模拟（/routing/trace）、按出站统计（/runtime/outbounds）、流量 / 内存历史、
+DNS 缓存查看与单条删除、geodata 元数据。只读诊断用，不开 config_write，不让内核改面板管理的配置文件。
+
+token 存在面板目录 honk_native.token（0600，首次生成后不变）：native_api 的键都是重启级，token 一变就要整个重启核心。
+内核没开原生 API（旧配置还没重新应用 / 旧内核）时所有调用返回 (None, None)，调用方按「不支持」处理，不报错。"""
+import json, os, secrets, threading, urllib.error, urllib.request
+
+from .base import PANEL_DIR
+
+NATIVE_HOST, NATIVE_PORT = "127.0.0.1", 9092
+TOKEN_FILE = os.path.join(PANEL_DIR, "honk_native.token")
+_TOKEN_LOCK = threading.Lock()
+_NTOKEN = {"v": ""}
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # 本机回环，不走任何代理环境变量
+
+
+def native_token():
+    """原生 API 的 Bearer token：读 TOKEN_FILE，没有就生成 32 位十六进制并保存（可见 ASCII，满足 honk 的 16 字节下限）"""
+    with _TOKEN_LOCK:
+        if _NTOKEN["v"]:
+            return _NTOKEN["v"]
+        tok = ""
+        try:
+            with open(TOKEN_FILE, encoding="ascii", errors="ignore") as f:
+                tok = f.read().strip()
+        except OSError:
+            pass
+        if not (16 <= len(tok) <= 128 and tok.isalnum()):
+            tok = secrets.token_hex(16)
+            try:
+                os.makedirs(PANEL_DIR, exist_ok=True)
+                tmp = TOKEN_FILE + ".tmp"
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w") as f:
+                    f.write(tok)
+                os.replace(tmp, TOKEN_FILE)
+            except OSError:
+                pass  # 写不进去（只读目录 / 测试环境）：本次进程内仍用这个 token，配置与请求一致
+        _NTOKEN["v"] = tok
+        return tok
+
+
+def native(method, path, body=None, timeout=10):
+    """调用原生 API：返回 (状态码, JSON)；核心没开原生 listener / 连不上返回 (None, None)。
+    path 不含 /api/v1 前缀，如 "/runtime/outbounds" """
+    data = json.dumps(body).encode() if body is not None else None
+    headers = {"Authorization": "Bearer " + native_token(), "Accept": "application/json"}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(f"http://{NATIVE_HOST}:{NATIVE_PORT}/api/v1{path}", data=data,
+                                 method=method, headers=headers)
+    try:
+        with _OPENER.open(req, timeout=timeout) as r:
+            raw = r.read(4 << 20)
+            code = r.status
+    except urllib.error.HTTPError as e:
+        code, raw = e.code, e.read(64 << 10)
+    except Exception:
+        return None, None
+    try:
+        return code, json.loads(raw or b"null")
+    except ValueError:
+        return code, None
+
+
+def native_err(code, j):
+    """原生 API 错误应答 → 可读中文原因"""
+    if code is None:
+        return "核心未开启原生接口（重新应用一次配置后可用）或核心未运行"
+    msg = ""
+    if isinstance(j, dict):
+        e = j.get("error")
+        msg = (e.get("message") or e.get("code") or "") if isinstance(e, dict) else str(j.get("message") or "")
+    if code == 401:
+        return "原生接口鉴权失败（token 不一致，重新应用一次配置）"
+    if code == 404 and "capability" in str(j):
+        return "当前 honk-core 版本不支持这个功能"
+    if code == 429:
+        return "请求太频繁，稍后再试（内核限每分钟 30 次）"
+    return f"HTTP {code}" + (f"：{msg[:200]}" if msg else "")
+
+
+def _nint(v):
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return 0
+
+
+def outbound_stats(limit=60):
+    """按出站（节点 / 策略组 / 内置）统计，核心启动以来累计；返回 (ok, 结果或原因)"""
+    code, j = native("GET", "/runtime/outbounds", timeout=5)
+    if code != 200 or not isinstance(j, dict):
+        return False, native_err(code, j)
+    rows = []
+    for o in j.get("outbounds") or []:
+        if not isinstance(o, dict):
+            continue
+        up, down = _nint(o.get("upload_bytes")), _nint(o.get("download_bytes"))
+        rows.append({"name": str(o.get("name") or ""), "kind": str(o.get("kind") or ""),
+                     "active": _nint(o.get("active_connections")), "total": _nint(o.get("total_connections")),
+                     "up": up, "down": down, "errors": _nint(o.get("errors"))})
+    rows.sort(key=lambda r: (r["up"] + r["down"], r["total"]), reverse=True)
+    return True, {"since": j.get("counter_since"), "rows": rows[:max(1, limit)], "count": len(rows)}
+
+
+def history(max_points=300):
+    """内核记录的近 10 分钟流量 / 内存采样（面板或页面重启后曲线不从零开始）；返回 (ok, 结果或原因)"""
+    mp = max(10, min(600, int(max_points)))
+    code, tj = native("GET", f"/runtime/traffic/history?window_seconds=600&max_points={mp}", timeout=5)
+    if code != 200 or not isinstance(tj, dict):
+        return False, native_err(code, tj)
+    traffic = [{"t": s.get("sampled_at"), "up": _nint(s.get("upload_bytes_per_second")),
+                "down": _nint(s.get("download_bytes_per_second"))}
+               for s in tj.get("samples") or [] if isinstance(s, dict)]
+    mem = []
+    code, mj = native("GET", f"/runtime/memory/history?window_seconds=600&max_points={mp}", timeout=5)
+    if code == 200 and isinstance(mj, dict):
+        mem = [{"t": s.get("sampled_at"), "rss": _nint(s.get("rss_bytes"))}
+               for s in mj.get("samples") or [] if isinstance(s, dict)]
+    return True, {"step": tj.get("sampled_every_seconds"), "traffic": traffic, "memory": mem}
+
+
+def trace(host, port=443, network="tcp", ips=None):
+    """内核路由模拟（不查 DNS、不建连接）：域名或 IP 实际命中哪条规则、走哪个出站。返回 (ok, 结果或原因)。
+    ips 为面板事先解析出的目标 IP（取第一个填 dst_ip，否则 dip / geoip 规则只能判「无法确定」）。
+    pname 填一个不存在的进程名：局域网设备的流量没有进程名，本机进程规则（pname(...)）对它们本来就不命中"""
+    from .ruletest import is_ip
+    inp = {"network": network, "dst_port": int(port), "src_port": 50000, "dscp": 0, "pname": "shunt-trace"}
+    if is_ip(host):
+        inp["dst_ip"] = host
+    else:
+        inp["domain"] = host
+        if ips:
+            inp["dst_ip"] = str(ips[0])
+    code, j = native("POST", "/routing/trace", {"input": inp, "resolve": "none"}, timeout=8)
+    if code != 200 or not isinstance(j, dict):
+        return False, native_err(code, j)
+    evs = [e for e in j.get("evaluations") or [] if isinstance(e, dict)]
+    if not evs:
+        return False, "内核没有给出模拟结果"
+    ev = evs[0]
+    matched, pending = None, []
+    for r in ev.get("rules") or []:
+        if not isinstance(r, dict):
+            continue
+        res = r.get("result")
+        if res == "matched" and matched is None:
+            matched = str(r.get("expression") or "")
+        elif res == "indeterminate" and matched is None and len(pending) < 6:
+            miss = ",".join(str(x) for x in r.get("missing_inputs") or [])
+            pending.append(str(r.get("expression") or "")[:160] + (f"（缺 {miss}）" if miss else ""))
+    out = str(ev.get("outbound") or "")
+    try:
+        from .corehttp import _honk_maps
+        aliases = _honk_maps()[0] or {}
+        out = aliases.get(out, out)
+    except Exception:
+        pass
+    return True, {"decision": str(ev.get("decision") or ""), "outbound": out, "rule": matched or "",
+                  "indeterminate": pending, "dst_ip": inp.get("dst_ip", ""),
+                  "missing": [str(x) for x in ev.get("missing_inputs") or []]}
+
+
+def dns_cache(domain="", limit=200):
+    """DNS 缓存快照（只看不动 LRU）：domain 为子串过滤。返回 (ok, 结果或原因)"""
+    from urllib.parse import quote
+    q = f"?limit={max(1, min(1000, int(limit)))}&detail=full"
+    if domain:
+        q += "&domain=" + quote(domain[:253])
+    code, j = native("GET", "/dns/cache" + q, timeout=8)
+    if code != 200 or not isinstance(j, dict):
+        return False, native_err(code, j)
+    rows = []
+    for e in j.get("entries") or []:
+        if not isinstance(e, dict):
+            continue
+        ans = [str(a.get("data") or "") for a in e.get("answers") or [] if isinstance(a, dict)]
+        rows.append({"id": str(e.get("entry_id") or ""), "domain": str(e.get("domain") or ""),
+                     "type": str(e.get("type") or ""), "status": str(e.get("status") or ""),
+                     "expires": e.get("expires_at"), "stale": e.get("stale_until"), "answers": ans[:8]})
+    usage = j.get("usage") if isinstance(j.get("usage"), dict) else {}
+    return True, {"rows": rows, "total": _nint(j.get("total")), "more": bool(j.get("next_cursor")),
+                  "entries": _nint(usage.get("entries")), "capacity": _nint(usage.get("entry_capacity"))}
+
+
+def dns_cache_delete(entry_id="", name=""):
+    """删一条缓存（entry_id）或某域名的全部缓存（name）。返回 (ok, 提示)"""
+    from urllib.parse import quote
+    if entry_id:
+        if not all(c.isalnum() or c in "-_.:" for c in entry_id) or len(entry_id) > 200:
+            return False, "缓存条目 id 无效"
+        code, j = native("DELETE", "/dns/cache/" + quote(entry_id, safe=""), timeout=8)
+    elif name:
+        code, j = native("DELETE", "/dns/cache?name=" + quote(name[:253]), timeout=8)
+    else:
+        return False, "缺少要删除的条目"
+    if code != 200 or not isinstance(j, dict):
+        return False, native_err(code, j)
+    n = _nint(j.get("deleted"))
+    return True, f"已删除 {n} 条缓存" if n else "缓存里已经没有这条（可能刚过期被淘汰）"
+
+
+def geodata_info():
+    """内核实际加载的 geoip / geosite 资产元数据。返回 (ok, 结果或原因)"""
+    code, j = native("GET", "/geodata", timeout=5)
+    if code != 200 or not isinstance(j, dict):
+        return False, native_err(code, j)
+    return True, j
+'''
 _SRC['shunt.honk'] = '''"""honk-core 后端：把面板数据（手动节点 / 订阅缓存 / 自定义组 / 自定义规则 / 广告拦截）
 生成 honk 的 config.dae，并负责内核下载、GEO 数据、环境检查（并入网络诊断）、重载前配置快照与断网自动回滚。
 
@@ -4968,6 +5183,18 @@ def build_honk(d, repick=False):
     # 模式由面板 PATCH /configs 在运行时切换，cache_file 开着时核心会记住并在重启后恢复（experimental.md）
     out.append("        default_mode: Rule")
     out.append("    }")
+    # 原生 API（只读诊断：路由模拟、按出站统计、流量 / 内存历史、DNS 缓存、geodata 元数据），只监听回环、token 鉴权。
+    # 不开 config_write：配置文件只由面板生成。流 / 日志 / DNS 历史记录关掉省内存（面板不用），流量 / 内存历史各 600 点留着画曲线。
+    # native_api 的键都是重启级：token 固定存在面板目录，不会每次生成都变
+    from .honknative import NATIVE_HOST, NATIVE_PORT, native_token
+    out += ["    native_api {",
+            "        enabled: true",
+            f"        listen: '{NATIVE_HOST}:{NATIVE_PORT}'",
+            f"        secret: '{native_token()}'",
+            "        record_flows: false",
+            "        record_logs: false",
+            "        record_dns_log: false",
+            "    }"]
     out.append("    cache_file {")
     out.append("        enabled: true")
     out.append("    }")
@@ -5550,6 +5777,8 @@ def check_honk_config(path, binp=None):
     try:
         text = re.sub(r"(external_controller:\\s*')[^']*(')",
                       lambda m: f"{m.group(1)}127.0.0.1:{_honk_free_port()}{m.group(2)}", text)
+        text = re.sub(r"(native_api\\s*\\{[^}]*?listen:\\s*')[^']*(')",  # 原生 API 端口同样换掉，不和运行中的核心抢
+                      lambda m: f"{m.group(1)}127.0.0.1:{_honk_free_port()}{m.group(2)}", text, flags=re.S)
         if re.search(r"^\\s*tproxy_port:", text, re.M):
             text = re.sub(r"^(\\s*tproxy_port:)\\s*\\d+", lambda m: f"{m.group(1)} {_honk_free_port()}", text, flags=re.M)
         elif re.search(r"^global\\s*\\{", text, re.M):
@@ -6452,7 +6681,10 @@ def _reload_core(prev, force=False):
         return False, "honk 30 秒内未响应（完整日志见核心日志）"
     sync_mode()
     honk_deadman()
-    return True, "honk 配置已重载（60 秒断网自动回滚保护中）"
+    why = {"rejected": "本次改动含核心的重启级设置（如升级后首次应用、接口 / 原生接口设置变化），核心拒绝热重载，已完整重启一次，现有连接会重连",
+           "lowmem": "可用内存不够热重载，已完整重启一次，现有连接会重连",
+           "timeout": "热重载未确认，已完整重启一次，现有连接会重连"}.get(hup)
+    return True, "honk 配置已重载" + (f"：{why}" if why else "") + "（60 秒断网自动回滚保护中）"
 
 
 def sync_mode():
@@ -6631,14 +6863,26 @@ def core_refused(code, raw):
     return code == 503 and any(k in (raw or b"") for k in _CORE_BUSY)
 
 
+# honk 的 timeout 参数按阶段计（拨号、TLS / 协议握手、HTTP 各自最多 timeout），死节点一次测速实测可拖十几秒，
+# 占着 10 个外部测速名额之一，整组补测、「全部测速」都被拖慢。面板侧给单节点测速设总截止：超过即判超时。
+DELAY_CAP = 8
+
+
+def delay_capped(code, raw):
+    """core() 因面板侧截止（socket 超时）返回的 502：节点测速超时，而不是核心没应答"""
+    return code == 502 and b"timed out" in (raw or b"")
+
+
 def node_delay(name):
     """单节点测速：延迟毫秒（>0 可用）/ 0 超时或失败（504 超时、503 测速出错）/
     None 没有结论（核心没应答 502、节点已不在 404、核心忙或正在重载的 503、应答解析不了等）"""
     path = f"/proxies/{quote(name, safe='')}/delay?url={quote(HC)}&timeout=5000"
-    code, raw = core("GET", path, timeout=20)
+    code, raw = core("GET", path, timeout=DELAY_CAP)
     if core_refused(code, raw) and b"capacity" in raw:  # 名额被别的客户端占满：稍等重试一次
         time.sleep(1.5)
-        code, raw = core("GET", path, timeout=20)
+        code, raw = core("GET", path, timeout=DELAY_CAP)
+    if delay_capped(code, raw):  # 面板侧截止：死节点不再拖住整组补测和测速名额
+        return 0
     if core_refused(code, raw):
         return None
     if code in (503, 504):
@@ -10708,6 +10952,12 @@ def route_verify(target):
         raise ValueError("请输入域名或 IP")
     res = rule_test(target)
     res["dns"] = [host] if is_ip(host) else _dns_lookup(host)
+    try:  # 内核路由模拟：内核自己说这个目标命中哪条规则、走哪个出站（与上面的实测互相印证）
+        from .honknative import trace
+        ok, tr = trace(host, ips=[x for x in res["dns"] if is_ip(x)])
+        res["trace"] = tr if ok else {"error": tr}
+    except Exception as e:
+        res["trace"] = {"error": str(e)[:200]}
     chain = res.get("chain") or []
     res["exit_node"] = chain[-1] if chain else ""
     res["exit_ip"] = _exit_ip()
@@ -15381,7 +15631,7 @@ class RulesAPI:
         mode = b.get("mode")
         if mode not in ("rule", "global", "direct"):
             return self.send(400, {"message": "模式无效"})
-        prev = update(lambda d: d.update(mode=mode))
+        prev = update(lambda d: (d.update(mode=mode), d.pop("pause_prev", None)))  # 手动选了模式 = 结束「暂停代理」
         ok, msg = reload_core(prev)
         if ok:
             core("PATCH", "/configs", {"mode": mode.capitalize()})
@@ -15588,6 +15838,7 @@ class SysAPI:
             out["proxy_policy"], out["proxy_scope"], out["proxy_node"] = "selector", "", ""
             out["group_policies"], out["group_nodes"] = {}, {}
             out["node_meta"] = {}
+        out["paused"] = bool(d.get("pause_prev"))  # 一键暂停代理中（直连，记着原模式）
         out["auth"] = {"enabled": auth_on(), "warn": exposure_warning()}
         return self.send(200, out)
 
@@ -16128,6 +16379,134 @@ class SysAPI:
     def api_logticket_post(self, m, p, b, q):
         return self.send(200, {"ticket": ticket_new()})
 '''
+_SRC['shunt.webapi_native'] = '''"""HTTP 接口：honk 原生接口相关（按出站统计、流量 / 内存历史、DNS 缓存、geodata 元数据）、
+一键暂停 / 恢复代理、已应用配置版本（honk 快照）回滚。类 NativeAPI 由 webapi.H 继承"""
+import json, os, re, time
+
+from .data import HISTORY_SKIP, load, migrate_names, update
+from .core import reload_core
+from .corehttp import core
+from .ruletest import clean_target
+from .webapi_base import api_route, sub_caches_sync, sub_refetch
+
+
+class NativeAPI:
+    """路由处理方法：@api_route 在类定义时登记到 ROUTES，方法里的 self 是 webapi.H 的实例"""
+
+    @api_route("/api/honk/outbounds", "GET")
+    def api_honk_outbounds(self, m, p, b, q):
+        from .honknative import outbound_stats
+        ok, r = outbound_stats()
+        return self.send(200 if ok else 503, r if ok else {"message": r})
+
+    @api_route("/api/honk/history", "GET")
+    def api_honk_history(self, m, p, b, q):
+        from .honknative import history
+        ok, r = history(600)
+        return self.send(200 if ok else 503, r if ok else {"message": r})
+
+    @api_route("/api/honk/geodata", "GET")
+    def api_honk_geodata(self, m, p, b, q):
+        from .honknative import geodata_info
+        ok, r = geodata_info()
+        if not ok:
+            return self.send(503, {"message": r})
+        rows = []
+        for a in r.get("assets") or []:
+            if isinstance(a, dict):
+                try:
+                    size = int(a.get("size_bytes") or 0)
+                except (TypeError, ValueError):
+                    size = 0
+                rows.append({"kind": str(a.get("kind") or ""), "size": size, "modified": a.get("modified_at"),
+                             "sha256": str(a.get("sha256") or "")[:12], "source": str(a.get("source_redacted") or "")})
+        return self.send(200, {"assets": rows})
+
+    @api_route("/api/honk/dnscache", "GET")
+    def api_honk_dnscache(self, m, p, b, q):
+        from urllib.parse import parse_qs
+        from .honknative import dns_cache
+        qs = parse_qs(q or "")
+        dom = clean_target((qs.get("domain") or [""])[0])[:253]
+        ok, r = dns_cache(dom, 200)
+        return self.send(200 if ok else 503, r if ok else {"message": r})
+
+    @api_route("/api/honk/dnscache", "DELETE", "POST")
+    def api_honk_dnscache_del(self, m, p, b, q):
+        """删单条（id）/ 某域名全部（name）/ 清空（all）"""
+        from .honknative import dns_cache_delete
+        if b.get("all"):
+            code, _ = core("POST", "/cache/dns/flush")
+            return self.reply(code < 300, "DNS 缓存已清空" if code < 300 else f"清空失败（HTTP {code}）")
+        ok, msg = dns_cache_delete(str(b.get("id") or ""), clean_target(str(b.get("name") or "")))
+        return self.reply(ok, msg)
+
+    @api_route("/api/pause", "GET")
+    def api_pause_get(self, m, p, b, q):
+        d = load()
+        return self.send(200, {"paused": bool(d.get("pause_prev")), "mode": d.get("mode") or "rule",
+                               "prev": d.get("pause_prev") or ""})
+
+    @api_route("/api/pause", "POST")
+    def api_pause_post(self, m, p, b, q):
+        """一键暂停代理：记住当前模式、切到直连（核心不停、局域网不断，DNS 与广告拦截照常）；恢复时回到原模式。
+        honk 的原生暂停 / 恢复接口在 beta.7 未开放（404 capability_not_supported），这里用运行时模式切换实现，不重启核心"""
+        on = bool(b.get("on"))
+        cur = load()
+        if on:
+            if cur.get("pause_prev"):
+                return self.reply(True, "代理已经是暂停状态")
+            prev_mode = cur.get("mode") if cur.get("mode") in ("rule", "global") else "rule"
+            prev = update(lambda d: d.update(mode="direct", pause_prev=prev_mode))
+            target = "direct"
+        else:
+            target = cur.get("pause_prev") or (cur.get("mode") if cur.get("mode") in ("rule", "global") else "rule")
+            prev = update(lambda d: (d.update(mode=target), d.pop("pause_prev", None)))
+        ok, msg = reload_core(prev)
+        if ok:
+            code, _ = core("PATCH", "/configs", {"mode": target.capitalize()})
+            ok = code < 300
+            msg = msg if ok else f"切换模式失败（HTTP {code}）"
+        if not ok:
+            return self.reply(False, msg)
+        return self.reply(True, "代理已暂停：所有设备临时直连（核心未停，点「恢复代理」回到原来的模式）" if on
+                          else f"代理已恢复（{ {'rule': '规则', 'global': '全局'}.get(target, target) }模式）")
+
+    @api_route("/api/honk/snapshots", "GET")
+    def api_honk_snapshots(self, m, p, b, q):
+        from .honk import honk_snapshots
+        return self.send(200, {"snapshots": honk_snapshots()[:15]})
+
+    @api_route("/api/honk/snapshots", "POST")
+    def api_honk_snapshot_restore(self, m, p, b, q):
+        """回滚到某次应用前的配置：取快照里的 data.json（面板设置）按配置快照的规则恢复并重新生成、校验、应用。
+        只恢复 config.dae 没用：面板下次保存会按当前 data.json 重新生成，回滚就被覆盖了"""
+        from .honk import _honk_snap_dir
+        sid = str(b.get("id") or "")
+        if not re.fullmatch(r"[A-Za-z0-9_.\\-]+", sid) or sid in (".", ".."):
+            return self.send(400, {"message": "快照 id 无效"})
+        folder = os.path.join(_honk_snap_dir(), sid)
+        try:
+            with open(os.path.join(folder, "data.json"), encoding="utf-8") as f:
+                snap = json.load(f)
+            with open(os.path.join(folder, "meta.json"), encoding="utf-8") as f:
+                meta = json.load(f)
+        except (OSError, ValueError):
+            return self.send(404, {"message": "快照不存在或已损坏"})
+        if not isinstance(snap, dict) or not snap:
+            return self.send(400, {"message": "这份快照没有面板设置可恢复"})
+
+        def apply_snap(d):
+            d.update({k: v for k, v in snap.items() if k not in HISTORY_SKIP and k != "pause_prev"})
+            migrate_names(d)
+        prev = update(apply_snap)
+        note = sub_refetch(sub_caches_sync(prev, load()))
+        from .adblock import ab_compose
+        ab_compose(load())
+        ok, msg = reload_core(prev)
+        when = time.strftime("%m-%d %H:%M", time.localtime(int(meta.get("time") or 0)))
+        return self.reply(ok, f"已回滚到 {when} 应用前的配置" + note if ok else msg)
+'''
 _SRC['shunt.webapi'] = '''"""HTTP：请求处理类 H（连接 / 安全检查 / 路由分发）。各组接口在 webapi_nodes / webapi_subs / webapi_rules / webapi_sys，公共部分在 webapi_base"""
 import gzip, json, os, re, shutil, socket, ssl, threading
 from http.server import BaseHTTPRequestHandler
@@ -16150,7 +16529,7 @@ from .notify import WD
 from .latency import BG_FILE, bg_type, note_pick
 from .unlock import unlock_test
 from .logstream import LOG_Q_MAX, core_stream, stream_begin, stream_end, ticket_use
-from .nodeprobe import BUSY_BODY, UI_BUDGET, fill_group, group_slot, probe_nodes, probe_slot, tcp_probe_nodes
+from .nodeprobe import BUSY_BODY, DELAY_CAP, UI_BUDGET, delay_capped, fill_group, group_slot, probe_nodes, probe_slot, tcp_probe_nodes
 from .access import acl_cfg, host_name, host_ok, ip_is_lan
 from .auth import request_ok as auth_request_ok
 from .static import MANIFEST, STATIC_TYPES, static_file
@@ -16159,9 +16538,10 @@ from .webapi_nodes import NodesAPI
 from .webapi_subs import SubsAPI
 from .webapi_rules import RulesAPI
 from .webapi_sys import SysAPI
+from .webapi_native import NativeAPI
 
 
-class H(NodesAPI, SubsAPI, RulesAPI, SysAPI, BaseHTTPRequestHandler):
+class H(NodesAPI, SubsAPI, RulesAPI, SysAPI, NativeAPI, BaseHTTPRequestHandler):
     # HTTP/1.1 长连接：每秒的 /api/live 等轮询复用同一条 TCP / TLS 连接，不再每次握手。
     # 约定：每个响应都带准确的 Content-Length（204 / 304 无 body），流式响应发 Connection: close；
     # 请求体在路由前完整读掉，读不了的（超限、chunked）回应后关闭连接，避免残留字节被当成下一个请求
@@ -16520,7 +16900,9 @@ class H(NodesAPI, SubsAPI, RulesAPI, SysAPI, BaseHTTPRequestHandler):
                 with probe_slot() as got:
                     if not got:
                         return self.send(503, BUSY_BODY)
-                    code, raw = core(m, sub + ("?" + q if q else ""), None, timeout=60)
+                    code, raw = core(m, sub + ("?" + q if q else ""), None, timeout=DELAY_CAP)
+                if delay_capped(code, raw):  # 面板侧截止：按超时回给前端（与核心自己的超时同一个状态码）
+                    return self.send(504, {"message": "测速超时"})
                 return self.send(code, raw or b"{}")
             code, raw = core(m, sub + ("?" + q if q else ""), b if b else None, timeout=60 if slow else 10)
             m_sel = re.match(r"^/api/core/proxies/([^/?]+)$", p) if m == "PUT" and code < 300 else None

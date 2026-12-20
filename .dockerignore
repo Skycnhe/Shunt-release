@@ -1,9 +1,0 @@
-.git
-**/__pycache__
-*.pyc
-tests
-docs
-tools
-web
-shunt
-.corecheck
