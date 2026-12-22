@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.4.40"
+PANEL_VERSION = "9.4.41"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -340,7 +340,7 @@ AB_PRESETS = [
     {"cat": "国内 · 视频 / App", "name": "小米电视广告", "url": BM + "AdvertisingMiTV/AdvertisingMiTV.list", "dsc": "小米电视 / 盒子开机与界面广告"},
     {"cat": "国内 · 网页", "name": "anti-AD", "url": "https://anti-ad.net/easylist.txt", "big": "约 10 万条", "dsc": "国内网页、App 广告综合"},
     {"cat": "国内 · 网页", "name": "EasyList China", "url": "https://easylist-downloads.adblockplus.org/easylistchina.txt",
-     "dsc": "Adblock Plus 官方中文列表（只取整域名规则）"},
+     "dsc": "Adblock Plus 官方中文列表（只取整域名规则，约 5800 条），国内网页广告联盟，默认已订阅，可关"},
     {"cat": "国内 · 网页", "name": "AdGuard 中文", "url": "https://filters.adtidy.org/extension/ublock/filters/224.txt", "dsc": "中文网站广告"},
     {"cat": "国内 · 隐私", "name": "隐私追踪 (blackmatrix7)", "url": BM + "Privacy/Privacy.list", "dsc": "统计、埋点、行为追踪"},
     {"cat": "国外 · 视频 / 电视", "name": "Smart-TV", "url": "https://raw.githubusercontent.com/Perflyst/PiHoleBlocklist/master/SmartTV.txt",
@@ -366,7 +366,11 @@ AB_SEED = [
     {"name": "AdAway（小列表）", "url": "https://adguardteam.github.io/HostlistsRegistry/assets/filter_2.txt", "rev": 1, "suffix": True},
     {"name": "AdGuard 悬浮弹窗", "url": "https://adguardteam.github.io/HostlistsRegistry/assets/filter_59.txt", "rev": 1, "suffix": True},
     {"name": "秋风纯广告（小列表）", "rev": 2, "suffix": True,
-     "url": "https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/Filters/AWAvenue-Ads-Rule-Adguard-Only.Ads.txt"}]
+     "url": "https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/Filters/AWAvenue-Ads-Rule-Adguard-Only.Ads.txt"},
+    # rev3（v9.4.41）：国内网页广告联盟（百度联盟 cpro、广点通 gdt、阿里妈妈 tanx 等）前三个小列表都没收，网页悬浮广告漏拦；
+    # EasyList China 整域名规则约 5800 条，与现有组合几乎不重叠，仍在单列表 2 万条内联上限内
+    {"name": "EasyList China", "url": "https://easylist-downloads.adblockplus.org/easylistchina.txt", "rev": 3, "suffix": True}]
+AB_SEED_REV = max(int(x["rev"]) for x in AB_SEED)
 GROUPS_DEFAULT = {"type": "url-test", "lb": True, "rr": True, "auto": True, "interval": 60,
                   "tolerance": 50, "url": "http://www.gstatic.com/generate_204", "extra": True, "other": True, "lazy": True}
 SCHED_DEFAULT = {"sub_update": "04:00", "core_restart": "", "geo_update": "", "latency": 0}
@@ -394,7 +398,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.4.40"
+PANEL_VERSION = "9.4.41"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -529,7 +533,7 @@ import copy, hashlib, json, os, re, secrets, threading, time
 
 from .base import (
     AUTO_SUFFIX, AUTO_TAIL, AUTO_TAIL_OLD, DATA_FILE, DEFAULT, G_AUTO, G_OTHER, G_SEL, LB_PREFIX, LB_SUFFIX, LB_TAIL, LEGACY_AUTO, LOCK,
-    AB_SEED, PANEL_DIR, REGIONS, SCHEMA, TESTS
+    AB_SEED, AB_SEED_REV, PANEL_DIR, REGIONS, SCHEMA, TESTS
 )
 from .ruleutil import dns_policy_of, rule_policy_index
 OLD_PW_KEYS = ("password", "pw_hash", "pw_default")
@@ -684,7 +688,7 @@ def normalize(d):
         d["sched_rev"] = 1
         dirty = True
     ab_rev = int(d.get("ab_rev") or 0)
-    if ab_rev < 2:  # 默认小列表组合一次性加入：v9.4.20 国外 + 悬浮弹窗（rev1），v9.4.21 补秋风纯广告（rev2）；
+    if ab_rev < AB_SEED_REV:  # 默认小列表组合一次性加入：v9.4.20 国外 + 悬浮弹窗（rev1），v9.4.21 补秋风纯广告（rev2），v9.4.41 补 EasyList China（rev3）；
         # 只补 rev 比设备 ab_rev 新的源，已删掉的旧源不回加，用户自定义列表不动
         ab = d.get("adblock") if isinstance(d.get("adblock"), dict) else None
         if ab is not None and isinstance(ab.get("lists"), list):
@@ -701,7 +705,7 @@ def normalize(d):
             for l in ab["lists"]:
                 if isinstance(l, dict) and str(l.get("url") or "") in seed_urls and not l.get("suffix"):
                     l["suffix"] = True
-        d["ab_rev"] = 2
+        d["ab_rev"] = AB_SEED_REV
         dirty = True
     if any(k in d for k in OLD_PW_KEYS):  # v6.8.2 起面板不再有密码：清掉旧版留下的密码字段
         for k in OLD_PW_KEYS:
