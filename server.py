@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.4.42"
+PANEL_VERSION = "9.4.43"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -371,8 +371,12 @@ AB_SEED = [
     # EasyList China 整域名规则约 5800 条，与现有组合几乎不重叠，仍在单列表 2 万条内联上限内
     {"name": "EasyList China", "url": "https://easylist-downloads.adblockplus.org/easylistchina.txt", "rev": 3, "suffix": True}]
 AB_SEED_REV = max(int(x["rev"]) for x in AB_SEED)
+# urltest 切换容差（ms）：honk 按滑动平均选，当前节点只有被快过容差才换。v9.4.43 前默认 50，
+# 实测 120 ms 的节点会一直挡住 80 ms 的节点（用户反馈「延迟最低的不用」）；切换只影响新连接（interrupt_connections
+# 默认关，已建立的连接不断），50 防断流的理由不成立，改 20。保存值恰好是旧默认 50 的设备由 data.normalize 迁移一次（tol_rev）
+TOL_DEFAULT = 20
 GROUPS_DEFAULT = {"type": "url-test", "lb": True, "rr": True, "auto": True, "interval": 60,
-                  "tolerance": 50, "url": "http://www.gstatic.com/generate_204", "extra": True, "other": True, "lazy": True}
+                  "tolerance": 20, "url": "http://www.gstatic.com/generate_204", "extra": True, "other": True, "lazy": True}
 SCHED_DEFAULT = {"sub_update": "04:00", "core_restart": "", "geo_update": "", "latency": 0}
 DEFAULT = {"secret": "", "mode": "rule", "subs": [], "rules": [],
            "bypass": [], "tests": None, "sub_interval": 86400, "region_groups": True,
@@ -398,7 +402,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.4.42"
+PANEL_VERSION = "9.4.43"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -533,7 +537,7 @@ import copy, hashlib, json, os, re, secrets, threading, time
 
 from .base import (
     AUTO_SUFFIX, AUTO_TAIL, AUTO_TAIL_OLD, DATA_FILE, DEFAULT, G_AUTO, G_OTHER, G_SEL, LB_PREFIX, LB_SUFFIX, LB_TAIL, LEGACY_AUTO, LOCK,
-    AB_SEED, AB_SEED_REV, PANEL_DIR, REGIONS, SCHEMA, TESTS
+    AB_SEED, AB_SEED_REV, PANEL_DIR, TOL_DEFAULT, REGIONS, SCHEMA, TESTS
 )
 from .ruleutil import dns_policy_of, rule_policy_index
 OLD_PW_KEYS = ("password", "pw_hash", "pw_default")
@@ -706,6 +710,15 @@ def normalize(d):
                 if isinstance(l, dict) and str(l.get("url") or "") in seed_urls and not l.get("suffix"):
                     l["suffix"] = True
         d["ab_rev"] = AB_SEED_REV
+        dirty = True
+    if not d.get("tol_rev"):  # v9.4.43：容差旧默认 50 挡住更低延迟的节点，恰好是 50 的改成 20 一次；改过别的值不动
+        h = d.get("honk") if isinstance(d.get("honk"), dict) else None
+        if h is not None and h.get("tolerance") == 50:
+            h["tolerance"] = TOL_DEFAULT
+        gc1 = d.get("groups_cfg") if isinstance(d.get("groups_cfg"), dict) else None
+        if gc1 is not None and gc1.get("tolerance") == 50:
+            gc1["tolerance"] = TOL_DEFAULT
+        d["tol_rev"] = 1
         dirty = True
     if any(k in d for k in OLD_PW_KEYS):  # v6.8.2 起面板不再有密码：清掉旧版留下的密码字段
         for k in OLD_PW_KEYS:
@@ -3540,7 +3553,9 @@ import urllib.request
 import urllib.error
 from urllib.parse import quote, unquote
 
-from .base import CTRL, DATA_FILE, mass_begin, mass_end
+import threading
+
+from .base import CTRL, DATA_FILE, HC, MASS_TEST, mass_begin, mass_end
 from .data import load
 
 DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # 访问本机控制器绝不走系统代理
@@ -3660,6 +3675,8 @@ def core(method, path, body=None, timeout=10):
     try:
         with DIRECT_OPENER.open(req, timeout=timeout) as r:
             raw = r.read()
+            if mass and r.status == 200:
+                _kernel_feed(path)
             return r.status, (_honk_resp(raw, aliases) if aliases else raw)
     except urllib.error.HTTPError as e:
         return e.code, e.read()
@@ -3668,6 +3685,41 @@ def core(method, path, body=None, timeout=10):
     finally:
         if tok is not None:
             mass_end(tok)
+
+
+_FEED = {"busy": False}
+_FEED_LOCK = threading.Lock()
+
+
+def _kernel_feed(path):
+    """手动测速测的是手动选择组（selector）时，结果不进内核自动选择用的滑动平均（beta.7 实测）。
+    后台把覆盖这些节点的自动选择组再测一遍：内核按新结果重选，只影响新连接（不断流）。同一时间只跑一轮"""
+    m = re.match(r"^/group/([^/?]+)/delay", path)
+    if not m:
+        return
+    with _FEED_LOCK:
+        if _FEED["busy"]:
+            return
+        _FEED["busy"] = True
+
+    def run(tag):
+        try:
+            import time
+            from .honknative import cover_groups, picks_invalidate
+            for g in cover_groups(tag):
+                # 等别的测速（全部测速 / 组测速）做完再补：honk 同时只受理 10 个测速，叠在一起会让用户的测速回 503
+                for _ in range(240):
+                    time.sleep(0.5)
+                    if not MASS_TEST["active"]:
+                        break
+                core("GET", "/group/%s/delay?url=%s&timeout=5000" % (quote(g, safe=""), quote(HC, safe="")), timeout=120)
+            picks_invalidate()
+        except Exception:
+            pass
+        finally:
+            with _FEED_LOCK:
+                _FEED["busy"] = False
+    threading.Thread(target=run, args=(unquote(m.group(1)),), daemon=True).start()
 
 
 def core_json(path, timeout=10):
@@ -3687,7 +3739,8 @@ DNS 缓存查看与单条删除、geodata 元数据。只读诊断用，不开 c
 
 token 存在面板目录 honk_native.token（0600，首次生成后不变）：native_api 的键都是重启级，token 一变就要整个重启核心。
 内核没开原生 API（旧配置还没重新应用 / 旧内核）时所有调用返回 (None, None)，调用方按「不支持」处理，不报错。"""
-import json, os, secrets, threading, urllib.error, urllib.request
+import json, os, secrets, threading, time, urllib.error, urllib.request
+from urllib.parse import quote
 
 from .base import PANEL_DIR
 
@@ -3891,6 +3944,99 @@ def geodata_info():
     if code != 200 or not isinstance(j, dict):
         return False, native_err(code, j)
     return True, j
+
+
+# ---- 自动选择组：内核实际判断依据 ----
+# 实测 beta.7（socks5 假节点 + --mock-ebpf）：
+# - urltest 按「每轮 (上次平均 + 本次) / 2」的滑动平均选，当前节点只有被别人快过 tolerance 才换；
+# - Clash /proxies 的 now 在组还没被选过（没流量经过）时显示第一个成员，并不是按延迟选的；
+# - 对手动选择组（selector）做 /group/…/delay 测速只更新面板看到的延迟，不进内核的滑动平均、不触发重选；
+#   对 urltest 组本身测速才会更新成员的滑动平均并立即按新结果重选（只影响新连接，interrupt_connections 默认关）。
+AUTO_KINDS = ("urltest", "fallback")
+_PICKS = {"t": 0.0, "v": None}
+_PICKS_LOCK = threading.Lock()
+
+
+def _group_detail(gid):
+    code, j = native("GET", "/groups/" + quote(str(gid), safe=""), timeout=4)
+    return j if code == 200 and isinstance(j, dict) else None
+
+
+def _parse_pick(j):
+    names = {m.get("id"): m.get("name") for m in j.get("members") or [] if isinstance(m, dict)}
+    rt = j.get("runtime") or {}
+    sel = ((rt.get("selection") or {}).get("tcp") or {})
+    avg, down = {}, []
+    for h in rt.get("health") or []:
+        if not isinstance(h, dict) or h.get("purpose") != "data" or h.get("transport") != "tcp":
+            continue
+        n = names.get(h.get("member_id"))
+        if not n:
+            continue
+        v = h.get("moving_avg_ms")
+        if v and n not in avg:  # 周期测速那一行带滑动平均；原生 /probes 另起的行没有（不参与选择），跳过
+            avg[n] = max(1, int(round(float(v))))
+        if h.get("state") not in (None, "healthy") and h.get("moving_avg_ms") is not None and n not in down:
+            down.append(n)
+    tol = (j.get("config") or {}).get("tolerance")
+    return {"sel": names.get(sel.get("member_id")) or "", "src": sel.get("source") or "", "avg": avg,
+            "down": down, "tol": tol if isinstance(tol, int) else None,
+            "members": [n for n in names.values() if n]}
+
+
+def group_picks(max_age=8):
+    """自动选择组（urltest / fallback）的内核实际选择与成员滑动平均：{组 tag: {sel, src, avg, down, tol, members}}。
+    sel 为空 = 组还没被选过（Clash now 只是第一个成员）。短缓存，节点页轮询不至于每次打十几个请求；不可用返回 {}"""
+    with _PICKS_LOCK:
+        if _PICKS["v"] is not None and time.time() - _PICKS["t"] < max_age:
+            return _PICKS["v"]
+    out = {}
+    code, lst = native("GET", "/groups", timeout=4)
+    if code == 200 and isinstance(lst, list):
+        for g in lst:
+            if not isinstance(g, dict) or (g.get("policy") or {}).get("kind") not in AUTO_KINDS or not g.get("name"):
+                continue
+            j = _group_detail(g.get("id"))
+            if j:
+                out[g["name"]] = dict(_parse_pick(j), kind=(g.get("policy") or {}).get("kind"))
+    with _PICKS_LOCK:
+        _PICKS.update(t=time.time(), v=out)
+    return out
+
+
+def picks_invalidate():
+    with _PICKS_LOCK:
+        _PICKS["v"] = None
+
+
+def cover_groups(tested_tag):
+    """手动测的组不是自动选择组时，返回要补测的自动组 tag（贪心覆盖被测成员）：
+    节点的滑动平均在内核里是按节点共享的，测一遍覆盖到的自动组，其余组下一条新连接就按新平均选"""
+    code, lst = native("GET", "/groups", timeout=4)
+    if code != 200 or not isinstance(lst, list):
+        return []
+    byname = {g.get("name"): g for g in lst if isinstance(g, dict)}
+    g0 = byname.get(tested_tag)
+    if not g0 or (g0.get("policy") or {}).get("kind") in AUTO_KINDS:
+        return []
+    j0 = _group_detail(g0.get("id"))
+    want = {m.get("name") for m in (j0 or {}).get("members") or [] if isinstance(m, dict) and m.get("kind") == "node"}
+    cand = []
+    for name, g in byname.items():
+        if (g.get("policy") or {}).get("kind") in AUTO_KINDS:
+            j = _group_detail(g.get("id"))
+            mem = {m.get("name") for m in (j or {}).get("members") or [] if isinstance(m, dict) and m.get("kind") == "node"}
+            if mem & want:
+                cand.append((name, mem))
+    pick, left = [], set().union(*(m for _, m in cand)) & want if cand else set()
+    while left and cand:
+        name, mem = max(cand, key=lambda x: len(x[1] & left))
+        if not mem & left:
+            break
+        pick.append(name)
+        left -= mem
+        cand = [c for c in cand if c[0] != name]
+    return pick
 '''
 _SRC['shunt.honk'] = '''"""honk-core 后端：把面板数据（手动节点 / 订阅缓存 / 自定义组 / 自定义规则 / 广告拦截）
 生成 honk 的 config.dae，并负责内核下载、GEO 数据、环境检查（并入网络诊断）、重载前配置快照与断网自动回滚。
@@ -3918,7 +4064,7 @@ import time
 import urllib.request
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
-from .base import AB_DIR, AB_VIDEO_ALLOW, CN_APP_DOMAINS, CTRL_PORT, DOH_DOMAINS, DOH_IPS, DATA_FILE, G_AI, G_AUTO, G_DIRECT, G_FINAL, G_GG, G_MANUAL, G_NF, G_OTHER, G_SEL, G_TG, G_YT, PANEL_DIR, PORT, REGIONS
+from .base import AB_DIR, AB_VIDEO_ALLOW, CN_APP_DOMAINS, CTRL_PORT, DOH_DOMAINS, DOH_IPS, DATA_FILE, G_AI, G_AUTO, G_DIRECT, G_FINAL, G_GG, G_MANUAL, G_NF, G_OTHER, G_SEL, G_TG, G_YT, PANEL_DIR, PORT, REGIONS, TOL_DEFAULT
 from .data import auto_name, lb_dropped_names, lb_names, lb_old_name, region_label
 from .errlog import log_err
 from .groups import clean_custom_group, gcfg, rx, sub_outbounds
@@ -4128,7 +4274,7 @@ def honk_cfg(d):
     gn = raw.get("group_nodes") if isinstance(raw.get("group_nodes"), dict) else {}
     # 迁移：旧版设置页没有测速间隔输入框，每次保存预设都自动写入旧默认 300；
     # 无 tolerance 键且间隔为 300 的视为旧默认，迁到新默认 60。用户在新设置页保存过
-    # （带 tolerance 键）后，300 是明确选择，保留不覆盖。容差默认 50ms（与 HonkLoom 对齐；已保存的值不覆盖）。
+    # （带 tolerance 键）后，300 是明确选择，保留不覆盖。容差默认 TOL_DEFAULT（v9.4.43 起 20ms，见 base.TOL_DEFAULT）。
     # check_interval 保留面板默认 60s，不照抄 HonkLoom 的 300s：故障转移 / urltest 的空窗就是测速间隔，
     # 300s 意味着节点挂了最长 5 分钟才切走（用户实测断流问题），60s 是已验证的取舍；用户可自行改大。
     ci = _int("check_interval", 60, 30, 3600)
@@ -4136,7 +4282,7 @@ def honk_cfg(d):
         ci = 60
     out = {"preset": bool(raw.get("preset", True)), "scenarios": sc,
            "check_interval": ci,
-           "tolerance": _int("tolerance", 50, 0, 1000),
+           "tolerance": _int("tolerance", TOL_DEFAULT, 0, 1000),
            "fast_top": _int("fast_top", FAST_TOP_DEFAULT, 0, 100),
            "dns_cache": bool(raw.get("dns_cache", True)),
            "dns_cache_ttl": _int("dns_cache_ttl", 600, 0, 86400),
@@ -5026,7 +5172,7 @@ def build_honk(d, repick=False):
                 break
         else:
             other_tags.append(n["tag"])
-    auto_tol = int(hc.get("tolerance", 50))  # urltest 容差（ms）：新节点快过容差才切换，默认 50（HonkLoom 同）
+    auto_tol = int(hc.get("tolerance", TOL_DEFAULT))  # urltest 容差（ms）：新节点的滑动平均快过当前节点这么多才切换
     ai_tags = [t for c in ("us", "jp", "sg") for t in region_tags[c]] or list(all_tags)
     media_tags = [t for c in ("hk", "tw", "jp", "sg", "us") for t in region_tags[c]] or list(all_tags)
     emit_regions = []
@@ -10129,10 +10275,34 @@ def proxies_merged():
                 elif not _hist_last(cur) and _hist_last(n):  # 同名节点：保留有测速记录的那份
                     cur["history"], cur["extra"] = n.get("history") or [], n.get("extra") or {}
     delay_merge(px, prov_ok)
+    kernel_picks(px)
     nodes = [p for p in px.values() if p.get("all") is None and p.get("type") not in ("Direct", "Reject", "RejectDrop", "Pass", "Compatible", "Dns")]
     if nodes and not any("_d" in p for p in nodes):  # 一个延迟都没有（刚启动 / 刚重载）：后台补测
         retest_soon(1)
     return px
+
+
+def kernel_picks(px):
+    """自动选择组补上内核的实际判断依据（原生 API）：now 改成内核真实选中的成员（组还没被选过时不动、标 sel 为空），
+    kernel.avg 是内核排序用的滑动平均，kernel.tol 是切换容差。读不到原生接口时原样不动"""
+    try:
+        from .honknative import group_picks
+        from .corehttp import _honk_maps
+        picks = group_picks()
+        if not picks:
+            return
+        aliases = _honk_maps()[0] or {}
+    except Exception:
+        return
+    for tag, k in picks.items():
+        p = px.get(aliases.get(tag, tag))
+        if not isinstance(p, dict) or not isinstance(p.get("all"), list):
+            continue
+        sel = aliases.get(k["sel"], k["sel"])
+        if sel and sel in p["all"]:
+            p["now"] = sel
+        p["kernel"] = {"sel": sel, "avg": {aliases.get(n, n): v for n, v in k["avg"].items()},
+                       "down": [aliases.get(n, n) for n in k["down"]], "tol": k["tol"], "kind": k.get("kind")}
 
 
 def prov_json(px=None):

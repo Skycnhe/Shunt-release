@@ -1441,7 +1441,7 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
       <div id="gc-box">
       <div class="opt"><div class="sp"><div class="t">识别扩展地区</div><div class="dsc">韩国、英国、德国、法国、荷兰、加拿大、澳大利亚、俄罗斯、印度、土耳其、东南亚、南美等</div></div><label class="sw sm"><input type="checkbox" id="gc-extra"><span></span></label></div>
       <div class="opt"><div class="sp"><div class="t">「🌐 其他」分组</div><div class="dsc">收纳未识别出地区的节点（<code>🌐 其他竞技</code>）</div></div><label class="sw sm"><input type="checkbox" id="gc-other"><span></span></label></div>
-      <div class="opt"><div class="sp"><div class="t">测速容差</div><div class="dsc">新节点比当前节点快超过该值才切换（竞技 / 全局自动选择）；健康检查间隔在「设置 → 核心 → honk 核心」里调</div></div>
+      <div class="opt"><div class="sp"><div class="t">测速容差</div><div class="dsc">别的节点的滑动平均延迟比当前节点快超过该值才切换（竞技 / 全局自动选择 / 服务组）。切换只影响新连接、不断流；设太大会挡住更低延迟的节点，默认 20 ms。健康检查间隔在「设置 → 核心 → honk 核心」里调</div></div>
         <input id="gc-tol" type="number" min="0" max="1000" style="width:86px" title="容差 ms"><span class="mut small">ms</span></div>
       <div class="opt"><div class="sp"><div class="t">测速地址</div></div><input id="gc-url" style="width:min(100%,300px)"></div>
       </div>
@@ -2397,7 +2397,11 @@ function renderGroups(){
     const all=HIDEDEAD?vis.filter(n=>!isHideable(n,p.now,tested)):vis,hid=vis.length-all.length;
     const allH=all.filter(n=>hfVisible(n,p.now)),hidH=all.length-allH.length;
     const ch=nowChain(g),dl=lastDelay(g),lb=p.type==='LoadBalance';
-    const sub=lb?`<span title="honk 负载均衡只有逐连接轮询：同一网站的连接也会换节点、出口 IP 会变；登录敏感的服务（Google、X、AI）建议选竞技组">策略：<b>逐连接轮询</b></span>`:ch.length?'→ <b>'+ch.map(esc).join(' → ')+'</b>':'';
+    const K=p.kernel,KA=(K&&K.avg)||{};
+    // 自动选择组：显示内核实际的判断依据（滑动平均 + 容差），不是面板最近一次单次测速（v9.4.43）
+    const ksub=!K?'':K.sel?` · <span title="内核按滑动平均选节点：每轮测速取（上次平均 + 本次）÷ 2；别的节点平均快过当前节点 ${K.tol??''} ms 以上才切换，切换只影响新连接，已建立的连接不断">内核选中 · 均值 <b>${KA[K.sel]??'--'} ms</b>${K.tol!=null?' · 容差 '+K.tol+' ms':''}</span>`
+      :` · <span class="mut" title="这个组还没有连接经过，内核要等第一条连接才按滑动平均选；高亮的只是第一个成员">内核尚未选择（还没流量）</span>`;
+    const sub=lb?`<span title="honk 负载均衡只有逐连接轮询：同一网站的连接也会换节点、出口 IP 会变；登录敏感的服务（Google、X、AI）建议选竞技组">策略：<b>逐连接轮询</b></span>`:ch.length?'→ <b>'+ch.map(esc).join(' → ')+'</b>'+ksub:'';
     const nodesN=allH.filter(n=>!isGroup(n)).length,groupsN=allH.length-nodesN;
     const cnt=[nodesN?nodesN+' 个节点':'',groupsN?groupsN+' 个分组':'',hid?`<span class="bad">已隐藏 ${hid} 个超时 / 无延迟</span>`:'',hidH?`<span class="bad">健康隐藏 ${hidH} 个</span>`:''].filter(Boolean).join(' · ');
     const ico=p.icon?`<img class="gico" src="${esc(p.icon)}" alt="" onerror="this.remove()">`:'';
@@ -2410,8 +2414,8 @@ function renderGroups(){
       <div class="gbody">${stratSection(g)}${nodeSections(allH,g).map(([h,ns])=>(h?`<div class="rsec-h">${esc(h)}<span>${ns.length}</span></div>`:'')+`<div class="grid ngrid">${ns.map(n=>{const j=all0.indexOf(n),d=lastDelay(n),sg=isGroup(n);
         const s2=sg?`<div class="sub2">${esc(GT[PROXIES[n].type]||'')}${PROXIES[n].now?' → '+esc(PROXIES[n].now):''}</div>`:'';
         const unh=hLevel(n)==='hidden'?`<button class="btn g sm" onclick="event.stopPropagation();unhideNode(${jsq(n)})">取消隐藏</button>`:'';
-        return `<div class="node ${n===p.now&&!lb?'sel':''} ${lb?'lbm':''}" onclick="pick(${i},${j})" title="${esc(n)}">
-        <div class="n">${hIcon(n)}${sg?'📁 ':''}${esc(n)}${sg?'':riskTag(n)}</div>${s2}<div class="d"><span class="mut nt">${esc(sg?'分组':((STATE.node_meta||{})[n]?.label||PROXIES[n]?.type||''))}</span>${!sg&&(STATE.node_meta||{})[n]?.hint?` <span class="mut small" title="封装层多、握手往返多，同延迟下打开网页更慢；不自动删节点">${esc(STATE.node_meta[n].hint)}</span>`:''} <span class="${dcls(d)} nd">${dtxt(d)}</span></div>${dbar(d)}${unh}</div>`}).join('')}</div>`).join('')}</div></div>`}).join('')||(filt?'<div class="card empty"><div class="et">没有匹配的节点</div><div class="mut small">换个关键词，或清除地区筛选</div><button class="btn g sm" onclick="NF={q:\'\',r:\'\'};$(\'#nf-q\').value=\'\';renderGroups()">清除筛选</button></div>':emptyNodes());
+        return `<div class="node ${n===p.now&&!lb&&!(K&&!K.sel)?'sel':''} ${lb?'lbm':''}" onclick="pick(${i},${j})" title="${esc(n)}">
+        <div class="n">${hIcon(n)}${sg?'📁 ':''}${esc(n)}${sg?'':riskTag(n)}</div>${s2}<div class="d"><span class="mut nt">${esc(sg?'分组':((STATE.node_meta||{})[n]?.label||PROXIES[n]?.type||''))}</span>${!sg&&(STATE.node_meta||{})[n]?.hint?` <span class="mut small" title="封装层多、握手往返多，同延迟下打开网页更慢；不自动删节点">${esc(STATE.node_meta[n].hint)}</span>`:''} ${KA[n]!=null?` <span class="mut small" title="内核自动选择用的滑动平均延迟（每轮健康检查取（上次平均 + 本次）÷ 2，上轮健康检查的值；手动测速会让内核立即按新结果重选，这个数下一轮健康检查才刷新）。右边是面板最近一次单次测速">均 ${KA[n]}</span>`:''} <span class="${dcls(d)} nd">${dtxt(d)}</span></div>${dbar(d)}${unh}</div>`}).join('')}</div>`).join('')}</div></div>`}).join('')||(filt?'<div class="card empty"><div class="et">没有匹配的节点</div><div class="mut small">换个关键词，或清除地区筛选</div><button class="btn g sm" onclick="NF={q:\'\',r:\'\'};$(\'#nf-q\').value=\'\';renderGroups()">清除筛选</button></div>':emptyNodes());
   // 按钮文字表示当前状态（以前开启后改成「显示超时」，看着像没生效）：开启时高亮并显示隐藏了多少个，再点一次恢复显示
   const hb=$('#hidedead');hb.classList.toggle('on',HIDEDEAD);hb.textContent=HIDEDEAD?`已隐藏 ${DS.size} 个超时`:`隐藏超时${DS.size?`（${DS.size}）`:''}`;
   hb.title=HIDEDEAD?'已隐藏测速超时的节点，再点一次恢复显示（当前选中的节点照常显示）':'隐藏测速超时、以及组里测过速却没有延迟（显示 --）的节点；当前选中的节点照常显示';
@@ -3221,7 +3225,7 @@ function honkNote(j){const cfg=j.honk_cfg||{preset:true};
   +'<input id="honk-ci" type="number" min="30" max="3600" value="'+(cfg.check_interval||60)+'" style="width:80px">'
   +'<span class="small">容差（ms）</span><input id="honk-tol" type="number" min="0" max="1000" value="'+(cfg.tolerance==null?20:cfg.tolerance)+'" style="width:80px">'
   +'<button class="btn g sm" onclick="honkPreset()">保存测速设置</button></div>'
-  +'<div class="mut small">最低延迟（urltest）每隔测速间隔测一轮，新节点快过容差才切换。间隔太短、容差太小会频繁切换节点，正在看的视频、游戏和长连接可能重连断流；默认 60 秒 / 20ms 是灵敏与稳定的平衡。</div>'
+  +'<div class="mut small">最低延迟（urltest）每隔测速间隔测一轮，按滑动平均（上次平均 + 本次）÷ 2 排序，别的节点比当前节点快过容差才切换。切换只影响新连接，已建立的视频、游戏、下载不会断；容差太大会出现「明明有更低延迟的节点却不用」（旧默认 50 ms 就会这样），太小出口 IP 换得勤。默认 60 秒 / 20 ms。</div>'
   +'<div class="row mt" style="gap:8px;flex-wrap:wrap"><label class="small"><input type="checkbox" id="honk-dnscache" '+(cfg.dns_cache===false?'':'checked')+'> DNS 乐观缓存</label>'
   +'<span class="small">缓存时长（秒）</span><input id="honk-dnsttl" type="number" min="0" max="86400" value="'+(cfg.dns_cache_ttl==null?600:cfg.dns_cache_ttl)+'" style="width:80px">'
   +'<span class="small">国外 DNS</span><select id="honk-dnsmode"><option value="doh"'+(cfg.dns_remote_mode==='udp'?'':' selected')+'>DoH（稳）</option><option value="udp"'+(cfg.dns_remote_mode==='udp'?' selected':'')+'>UDP（快，需节点支持 UDP）</option></select>'
