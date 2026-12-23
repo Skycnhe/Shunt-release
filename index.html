@@ -1246,7 +1246,7 @@ main:has(#ov.ovc){padding-top:4px}
 #ov.ovc>.ovb .mt{margin-top:4px}#ov.ovc>.ovb .mb{margin-bottom:4px}
 /* 每张卡的内部布局：宽卡铺满、窄卡紧凑；设了最小高度时填充区长高 */
 #ov.ovc>.o1,#ov.ovc>.o2,#ov.ovc>.o6,#ov.ovc>.o7,#ov.ovc>.o9,#ov.ovc>.o10,#ov.ovc>.o11{display:flex;flex-direction:column}
-#ov.ovc>.o1 .spd{gap:4px clamp(8px,calc(var(--ovw,360px)*.04),18px);margin-top:4px;flex-wrap:wrap}
+#ov.ovc>.o1 .spd{gap:4px clamp(8px,calc(var(--ovw,360px)*.04),18px);margin-top:4px;flex-wrap:wrap;justify-content:space-between}
 #ov.ovc>.o1 .spd>span{display:inline-flex;align-items:baseline;gap:4px;white-space:nowrap}
 #ov.ovc>.o1 .chartw{flex:1 1 auto;min-height:clamp(60px,calc(var(--ovw,360px)*.27),112px);margin:4px 4px 2px}
 #ov.ovc>.o2 .exhero{display:flex;align-items:center;gap:clamp(8px,calc(var(--ovw,360px)*.04),16px);margin-top:5px;flex:1 1 auto}
@@ -1272,8 +1272,9 @@ main:has(#ov.ovc){padding-top:4px}
 #ov.ovc>.o3 .dq .dqi .cqn{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #ov.ovc>.o4{display:flex;flex-direction:row;flex-wrap:wrap;gap:4px;align-content:center;margin:0}
 #ov.ovc>.o4 .vchips{display:contents}
-#ov.ovc>.o4 .chip{flex:1 1 30%;min-width:0;padding:5px 8px;overflow:visible}
-#ov.ovc>.o4 .chip .k,#ov.ovc>.o4 .chip b{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
+#ov.ovc>.o4 .chip{flex:1 1 18%;min-width:0;padding:6px 8px 6px 10px;overflow:visible;background:var(--b2);border-radius:10px;text-align:center;align-items:center;justify-content:center}
+#ov.ovc>.o4 .chip .k,#ov.ovc>.o4 .chip b{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;text-align:center}
+#ov.ovc>.o4 .chip b{font-size:clamp(11px,calc(var(--ovw,360px)*.034),13.5px)}
 #ov.ovc>.o5{display:grid;gap:4px;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));align-content:start;margin:0}
 #ov.ovc>.o5 .stile{padding:6px 8px;gap:6px;min-height:min-content;flex-wrap:nowrap;align-items:center}
 #ov.ovc>.o5 .stile .fv{width:clamp(28px,calc(var(--ovw,360px)*.1),40px);height:clamp(28px,calc(var(--ovw,360px)*.1),40px);flex:none}
@@ -1304,7 +1305,7 @@ main:has(#ov.ovc){padding-top:4px}
 #ov.ovc>.o3[data-ovw=narrow] .stat.modeconn{flex-direction:column;align-items:stretch;justify-content:center;gap:6px;padding:7px 8px}
 #ov.ovc>.o3[data-ovw=narrow] .mc-mode,#ov.ovc>.o3[data-ovw=narrow] .mc-conn{flex:none;width:100%}
 #ov.ovc>.o3[data-ovw=narrow] .dq svg{width:58px;height:58px}
-#ov.ovc>.o4[data-ovw=narrow] .chip{flex-basis:42%;padding:4px 7px}
+#ov.ovc>.o4[data-ovw=narrow] .chip{flex-basis:30%;padding:5px 6px}
 #ov.ovc>.o2[data-ovw=narrow] .route{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 3px}
 #ov.ovc>.o2[data-ovw=narrow] .rt-n b{font-size:11px}#ov.ovc>.o2[data-ovw=narrow] .rt-n small{font-size:10px}
 #ov.ovc>.o1[data-ovw=narrow] .lg{display:none}
