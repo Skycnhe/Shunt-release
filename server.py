@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.4.44"
+PANEL_VERSION = "9.4.45"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -402,7 +402,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.4.44"
+PANEL_VERSION = "9.4.45"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -5057,7 +5057,53 @@ FAST_MAX_AGE = 6 * 3600  # 超过 6 小时的测速结果视为未测
 FAST_MARGIN = 30  # 已选节点比当前第 N 快的慢不超过 FAST_REL 倍 + 这么多 ms 就保留
 FAST_REL = 1.25
 DELAYS_HOOK = None  # 测试注入：() -> {节点: 延迟ms(0=失败)}
+SCORES_HOOK = None  # 测试注入：() -> {节点: 综合分 0-100}
 FAST_LAST = {}  # 最近一次 build_honk 的选中结果 {组 tag: [节点 tag]}，写正式配置时落盘
+SCORE_MIN_SAMPLES = 3  # 历史测速少于这么多次不评分，退回单次延迟逻辑
+SCORE_MARGIN = 8  # 滞回：上一轮成员综合分不比第 N 名低过这么多分就保留，避免频繁热重载
+
+
+def node_score(hist):
+    """节点综合分 0-100：平均延迟 40% + 抖动 30% + 成功率 30%（参考 open-box 的延迟/抖动权重，
+    带宽一项用成功率替代——逐节点测带宽要切节点下载，耗流量又干扰正在用的连接）。
+    hist：最近若干次测速，元素为延迟 ms（0=失败）或 [延迟, 时间戳]。样本 < SCORE_MIN_SAMPLES 返回 None。"""
+    ds = []
+    for e in hist or []:
+        try:
+            ds.append(max(0, int(e[0] if isinstance(e, (list, tuple)) else e)))
+        except (TypeError, ValueError, IndexError):
+            continue
+    if len(ds) < SCORE_MIN_SAMPLES:
+        return None
+    ok = [d for d in ds if d > 0]
+    if not ok:
+        return 0
+    avg = sum(ok) / len(ok)
+    var = sum((d - avg) ** 2 for d in ok) / len(ok)
+    jitter = var ** 0.5  # 历史延迟标准差
+    delay_s = max(0.0, 100.0 - avg / 3.0)        # 60ms→80 分，150ms→50 分，300ms→0 分
+    jitter_s = max(0.0, 100.0 - jitter)          # 标准差 10ms→90 分，50ms→50 分，100ms→0 分
+    fail_s = 100.0 * len(ok) / len(ds)           # 成功率：失败一半只剩 50 分（权重 30% 扣 15 分）
+    return round(0.4 * delay_s + 0.3 * jitter_s + 0.3 * fail_s)
+
+
+def honk_scores():
+    """delays.json 里每个节点的综合分 {节点名: 分}；历史不足或结果太旧的节点不在里面"""
+    if SCORES_HOOK is not None:
+        return SCORES_HOOK() or {}
+    from .data import read_json
+    raw = read_json(os.path.join(PANEL_DIR, "delays.json"), {}) or {}
+    now, out = time.time(), {}
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            if not isinstance(v, dict) or now - float(v.get("at") or 0) >= FAST_MAX_AGE:
+                continue
+            hist = [e for e in (v.get("h") or []) if isinstance(e, (list, tuple)) and len(e) >= 2
+                    and now - float(e[1] or 0) < FAST_MAX_AGE]
+            sc = node_score(hist)
+            if sc is not None:
+                out[k] = sc
+    return out
 
 
 def honk_delays():
@@ -5077,29 +5123,50 @@ def honk_delays():
     return out
 
 
-def _fast_pick(tags, delays, n, prev=None, keep=(), names=None):
-    """成员 tag 列表 → 只留最快的 n 个并按延迟排序。
+def _fast_pick(tags, delays, n, prev=None, keep=(), names=None, scores=None):
+    """成员 tag 列表 → 只留最快的 n 个并排序。
     测过的节点不到一半时数据不够、原样返回；没测通的不选（全没测通也原样返回）；没测过的排在测通的后面补位。
-    prev：上一轮选中的，仍测通且不比第 n 快的慢 FAST_MARGIN ms 以上就留着；keep：必须保留的（手动固定的节点）"""
+    prev：上一轮选中的，仍测通且不明显更差就留着；keep：必须保留的（手动固定的节点）。
+    scores：{节点: 综合分}（node_score）。存活节点里有评分的占一半以上时按综合分排序
+    （快但抖/常失败的排后面，没评分的排在有评分的后面按延迟补位）；否则退回单次延迟排序。"""
     names = names or {}
+    scores = scores or {}
 
     def dl(t):
         v = delays.get(t)
         if v is None:
             v = delays.get(names.get(t, t))
         return v
+
+    def sc(t):
+        v = scores.get(t)
+        if v is None:
+            v = scores.get(names.get(t, t))
+        return v
     known = [t for t in tags if dl(t) is not None]
-    alive = sorted((t for t in known if dl(t) > 0), key=lambda t: (dl(t), tags.index(t)))
+    alive = [t for t in known if dl(t) > 0]
     if not alive or len(known) * 2 < len(tags):
         return list(tags)
+    scored = [t for t in alive if sc(t) is not None]
+    by_score = len(scored) * 2 >= len(alive)
+    if by_score:
+        alive.sort(key=lambda t: (0, -sc(t), dl(t), tags.index(t)) if sc(t) is not None
+                   else (1, 0, dl(t), tags.index(t)))
+    else:
+        alive.sort(key=lambda t: (dl(t), tags.index(t)))
     unknown = [t for t in tags if dl(t) is None]
     if n <= 0 or len(tags) <= n:
         dead = [t for t in tags if t in known and dl(t) <= 0]
         return alive + unknown + dead
-    cut = dl(alive[min(n, len(alive)) - 1])
-    # 滞回：上一轮的成员只要还测通、且不比第 n 快的慢 25% + FAST_MARGIN 以上就留着（以前只有固定 30 ms，
-    # 高延迟线路上测速抖动 30 ms 很常见，每轮都换一两个成员 → 每 30 分钟一次热重载）
-    pick = [t for t in (prev or []) if t in alive and dl(t) <= cut * FAST_REL + FAST_MARGIN][:n]
+    if by_score and sc(alive[min(n, len(alive)) - 1]) is not None:
+        # 滞回（评分版）：上一轮成员综合分不比第 n 名低过 SCORE_MARGIN 分就留着
+        cut_s = sc(alive[min(n, len(alive)) - 1])
+        pick = [t for t in (prev or []) if t in alive and sc(t) is not None and sc(t) >= cut_s - SCORE_MARGIN][:n]
+    else:
+        cut = dl(alive[min(n, len(alive)) - 1])
+        # 滞回：上一轮的成员只要还测通、且不比第 n 快的慢 25% + FAST_MARGIN 以上就留着（以前只有固定 30 ms，
+        # 高延迟线路上测速抖动 30 ms 很常见，每轮都换一两个成员 → 每 30 分钟一次热重载）
+        pick = [t for t in (prev or []) if t in alive and dl(t) <= cut * FAST_REL + FAST_MARGIN][:n]
     for t in alive + unknown:
         if len(pick) >= n:
             break
@@ -5387,6 +5454,7 @@ def build_honk(d, repick=False):
 
     fast_n = hc["fast_top"]
     delays = honk_delays() if nodes else {}
+    scores = honk_scores() if nodes else {}
     prev_pick = fast_load() if delays and fast_n else {}
     tag_name = {n["tag"]: n["name"] for n in nodes}
     node_pos = {n["tag"]: i for i, n in enumerate(nodes)}
@@ -5403,7 +5471,7 @@ def build_honk(d, repick=False):
                 # 成员只在低延迟优选的定时任务（hot_apply）里换，避免任意一次保存都顺带换节点、触发重载
                 tags = [t for t in tags if t in prev]
             else:
-                tags = _fast_pick(list(tags), delays, fast_n, prev, (default,), tag_name)
+                tags = _fast_pick(list(tags), delays, fast_n, prev, (default,), tag_name, scores)
             if len(tags) < full or policy == "fallback":
                 FAST_LAST[tag] = list(tags)
             if len(tags) < full:
@@ -10025,11 +10093,21 @@ def delay_merge(px, prov_ok=True):
             if r:
                 old = data.get(name)
                 if not old or old.get("ts") != r[1]:
-                    data[name] = {"d": r[0], "ts": r[1], "at": now}
+                    # 历史：最近 12 次测速 [延迟, 时间戳]（0=失败），供综合评分（honk.node_score）；
+                    # 旧格式没有 h，把旧的最近一次当作一条历史接上
+                    hist = old.get("h") if isinstance(old, dict) else None
+                    if not isinstance(hist, list):
+                        hist = [[old["d"], old.get("at") or now]] if isinstance(old, dict) and "d" in old else []
+                    hist = (hist + [[r[0], now]])[-12:]
+                    data[name] = {"d": r[0], "ts": r[1], "at": now, "h": hist}
                     DELAYS["dirty"] = True
             c = data.get(name)
             if c:
                 p["_d"], p["_dt"] = c["d"], c["at"]
+                from .honk import node_score
+                sc = node_score(c.get("h"))
+                if sc is not None:
+                    p["_score"] = sc
         if px and prov_ok:
             for n in [n for n in data if n not in px]:  # 节点已不存在
                 data.pop(n)
