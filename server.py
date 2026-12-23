@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.4.5-preview.1113+3c3fe5e"
+PANEL_VERSION = "9.4.6-preview.1114+a1ac94b"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -405,7 +405,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.4.5-preview.1113+3c3fe5e"
+PANEL_VERSION = "9.4.6-preview.1114+a1ac94b"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -2574,6 +2574,63 @@ def bw_resolve(d, names):
     return {"manual": manual, "subs": {k: v for k, v in subs.items() if v}, "display": display}
 
 
+KW_MAX = 20       # 动态组关键词最多几个
+KW_LEN_MAX = 40   # 单个关键词最长
+
+
+def clean_keywords(v):
+    """动态组关键词规范化：字符串（逗号 / 中文逗号 / 顿号 / 分号分隔）或列表 → 逗号分隔字符串。
+    去空白、去重（大小写不敏感，保留先出现的写法）；空 = 不启用动态组"""
+    if v is None:
+        return ""
+    if isinstance(v, list):
+        parts = [str(x) for x in v]
+    elif isinstance(v, str):
+        parts = re.split(r"[,，、;；]", v)
+    else:
+        raise ValueError("动态组关键词应为文本（逗号分隔）")
+    out, seen = [], set()
+    for x in parts:
+        x = x.strip()
+        if not x:
+            continue
+        if len(x) > KW_LEN_MAX or "\\n" in x or "\\r" in x:
+            raise ValueError(f"动态组关键词「{x[:20]}」过长（单个最多 {KW_LEN_MAX} 字）")
+        k = x.casefold()
+        if k not in seen:
+            seen.add(k)
+            out.append(x)
+    if len(out) > KW_MAX:
+        raise ValueError(f"动态组关键词过多（最多 {KW_MAX} 个）")
+    return ",".join(out)
+
+
+def kw_list(keywords):
+    """已规范化的关键词字符串 → 列表（空字符串 → []）"""
+    return [x for x in str(keywords or "").split(",") if x]
+
+
+def kw_match(name, keywords, mode="any"):
+    """节点名是否命中动态组关键词：子串匹配、大小写不敏感；any=命中任一，all=全部命中。
+    关键词为空时不命中（动态组未启用）"""
+    ks = kw_list(keywords)
+    if not ks:
+        return False
+    n = str(name or "").casefold()
+    hits = [k.casefold() in n for k in ks]
+    return all(hits) if mode == "all" else any(hits)
+
+
+def kw_rx(keywords):
+    """any 模式关键词 → mihomo filter 正则（大小写不敏感、全部转义、反引号写成 \\\\x60）。
+    订阅在核心侧自动更新时新节点自动进组，不用面板重生成配置。all 模式 RE2 无前瞻断言，表达不了，返回 "" 走生成时展开"""
+    ks = kw_list(keywords)
+    if not ks:
+        return ""
+    return "(?i)(?:" + "|".join(re.escape(k).replace("`", r"\\x60") for k in ks) + ")"
+
+
+
 def clean_custom_group(b):
     """校验并规范化一个自定义策略组（不含引用检查）"""
     name = str(b.get("name") or "").strip()
@@ -2591,13 +2648,18 @@ def clean_custom_group(b):
     if flt and rx(flt) is None:
         raise ValueError(f"筛选正则无效：{flt}")
     sub_nodes = clean_sub_nodes(b.get("sub_nodes"))
-    if not members and not flt and not sub_nodes:
-        raise ValueError("请至少选择一个成员（策略组 / 手动节点 / 订阅节点），或填写筛选正则")
+    keywords = clean_keywords(b.get("keywords"))
+    kw_mode = b.get("kw_mode") or "any"
+    if kw_mode not in ("any", "all"):
+        raise ValueError("动态组关键词匹配方式只能是 any（命中任一）/ all（全部命中）")
+    if not members and not flt and not sub_nodes and not keywords:
+        raise ValueError("请至少选择一个成员（策略组 / 手动节点 / 订阅节点），或填写筛选正则 / 动态组关键词")
     icon = str(b.get("icon") or "").strip()
     if icon and not re.match(r"^https?://\\S{4,500}$", icon):
         raise ValueError("图标必须是 http(s) 图片地址")
     g = {"name": name, "type": t, "proxies": members, "filter": flt, "subs": bool(b.get("subs", True)),
-         "expose": bool(b.get("expose", True)), "icon": icon, "sub_nodes": sub_nodes}
+         "expose": bool(b.get("expose", True)), "icon": icon, "sub_nodes": sub_nodes,
+         "keywords": keywords, "kw_mode": kw_mode}
     if t != "select":
         try:
             iv = int(b.get("interval") or 0)
@@ -2720,7 +2782,7 @@ override.dialer-proxy，原 provider 用 exclude-filter 排除，避免同名重
 """
 from .errlog import log_err
 from .base import BUILTIN_POLICIES, G_AUTO, G_MANUAL, G_SEL
-from .groups import keep_name, name_match, names_rx, rx
+from .groups import keep_name, kw_match, name_match, names_rx, rx
 
 VIA_DIRECT = "DIRECT"
 VIA_MAX = 2000  # 映射条目上限（防手改 data.json 塞爆）
@@ -2813,11 +2875,14 @@ def group_members(d, name, manual, sub_names, seen=None):
         if isinstance(x, dict) and x.get("name"):
             out.add(x["name"])
     flt = g.get("filter")
-    if flt:
-        r = rx(flt)
-        if r:
+    kw = g.get("keywords") or ""
+    if flt or kw:
+        r = rx(flt) if flt else None
+        if r or kw:
             pool = set(manual) | (set(sub_names) if g.get("subs", True) else set())
-            out |= {n for n in pool if r.search(n)}
+            # 动态组关键词与筛选正则取交集（v9.4.6），与生成配置同口径，via 前置展开 / 环路检测不漏
+            out |= {n for n in pool if (r is None or r.search(n))
+                    and (not kw or kw_match(n, kw, g.get("kw_mode") or "any"))}
     return out
 
 
@@ -3672,7 +3737,7 @@ from .base import (
 )
 from .data import LB_KINDS, auto_name, lb_name, region_label, rs_file, safe
 from . import gguard, hotswitch, landing, ruledup, via as via_mod
-from .groups import bw_resolve, keep_name, clean_custom_group, gcfg, group_opts, names_rx, pick_plan, provider_nodes, region_plan, rx, rx_or, sub_orig_nodes, sub_removed
+from .groups import bw_resolve, keep_name, clean_custom_group, gcfg, group_opts, kw_match, kw_rx, names_rx, pick_plan, provider_nodes, region_plan, rx, rx_or, sub_orig_nodes, sub_removed
 from .lbsel import lb_apply_all
 from .latsel import LAT_TYPES, lat_apply_all
 from .ruleutil import AB_RULE_ONLY, DOMAIN_RX, LOGICAL_RX, adblock_providers, adblock_scopes, complete_rule, dns_policy_of, norm_rule, \\
@@ -3964,23 +4029,44 @@ def build_config(d, strict=False):
         except ValueError:
             continue
         members = list(cg["proxies"])
-        if cg["filter"]:
-            r = rx(cg["filter"])
-            members += [n for n in names if r.search(n) and n not in members]
+        # 动态组关键词（v9.4.6）：与手动成员取并集，与筛选正则取交集。手动节点在这里展开；
+        # 订阅节点走下面的 use + filter（any 编译成正则，核心侧订阅更新自动收编；all / 与正则交集生成时展开）
+        fr = rx(cg["filter"]) if cg["filter"] else None
+        if fr or cg["keywords"]:
+            members += [n for n in names if n not in members
+                        and (fr is None or fr.search(n))
+                        and (not cg["keywords"] or kw_match(n, cg["keywords"], cg["kw_mode"]))]
         g = dict({"name": cg["name"]}, **group_opts(cg["type"], gc, cg))
         g["_members"] = members
         if cg["icon"]:
             g["icon"] = cg["icon"]
-        uflt = cg["filter"] if cg["filter"] and cg["subs"] and use else ""
         picks = {}
         if cg["sub_nodes"] and use:
             if orig is None:
                 orig = sub_orig_nodes(d)
             picks = pick_plan(d, cg, orig)
+        uflt, uuse = "", []
+        if cg["subs"] and use and (cg["filter"] or cg["keywords"]):
+            if cg["keywords"] and cg["kw_mode"] == "any" and not cg["filter"]:
+                uflt, uuse = kw_rx(cg["keywords"]), list(use)
+            elif cg["keywords"]:
+                # all 模式（RE2 无前瞻）或关键词与正则交集：按当前订阅节点名单展开成精确正则；
+                # 订阅更新后等面板下次重生成配置（定时更新 / 刷新地区组）才收编新节点
+                if orig is None:
+                    orig = sub_orig_nodes(d)
+                hit = {sn: [n for n in (orig.get(sn) or [])
+                            if kw_match(n, cg["keywords"], cg["kw_mode"]) and (fr is None or fr.search(n))]
+                       for sn in use}
+                hit = {sn: v for sn, v in hit.items() if v}
+                if hit:
+                    uflt = names_rx(list(dict.fromkeys(n for v in hit.values() for n in v)))
+                    uuse = list(hit)
+            else:
+                uflt, uuse = cg["filter"], list(use)
         if uflt or picks:
             # mihomo 的 proxies 里不能写订阅节点名：勾选的订阅节点用 use（只引用涉及的订阅）+ 精确匹配的 filter 表达；
             # filter 只作用于 use 引用的订阅，手动节点照常写在 proxies 里。同时有用户正则时两者取并集，用户正则原有的语义不变
-            g["use"] = list(use) if uflt else [s for s in use if s in picks]
+            g["use"] = list(dict.fromkeys(uuse + [s for s in use if s in picks]))
             g["filter"] = rx_or(uflt, names_rx([n for v in picks.values() for n in v]) if picks else "")
         custom_groups.append(g)
         cnames.append(cg["name"])
@@ -7430,7 +7516,7 @@ from .base import (
 from .errlog import log_err
 from . import hotswitch, ruledup
 from .data import _atomic_write, auto_name, lb_dropped_names, lb_names, lb_old_name, load, rs_file, safe, write_json
-from .groups import bw_resolve, keep_name, clean_custom_group, gcfg, pick_plan, prio_groups, prov_set, rx, sub_orig_nodes
+from .groups import bw_resolve, keep_name, clean_custom_group, gcfg, kw_match, pick_plan, prio_groups, prov_set, rx, sub_orig_nodes
 from .lbsel import lb_apply_all
 from .latsel import LAT_TYPES, lat_apply_all
 from .mihomo import BUILTIN_GEO, mh_has_gvisor, RS_SB_EXTS, build_config, build_rule_providers, dns_cfg, migrate_ruleset_cache, policy_parts, tun_params, write_atomic, write_config
@@ -7783,7 +7869,7 @@ def sb_custom_picks(d, sub_out, prov_names):
             cg = clean_custom_group(cg)
         except ValueError:
             continue
-        if not cg["sub_nodes"]:
+        if not cg["sub_nodes"] and not cg["keywords"]:
             continue
         if orig is None:
             orig = sub_orig_nodes(d)
@@ -7793,7 +7879,19 @@ def sb_custom_picks(d, sub_out, prov_names):
             alive = set(prov_names.get(sname) or [])
             want = set(names)
             tags += [tag for tag, p in sub_out.get(sname) or [] if str(p.get("name") or "") in want and tag in alive and tag not in tags]
-        out[cg["name"]] = (cg["filter"] if cg["filter"] and cg["subs"] else "", tags)
+        if cg["keywords"] and cg["subs"]:
+            # 动态组关键词（v9.4.6）：sing-box 生成时按原名展开（与筛选正则取交集），映射到去重后的 tag；
+            # mihomo 侧 any 模式的关键词正则不适用于改名后的 tag，所以这里统一展开、不用 filter
+            fr = rx(cg["filter"]) if cg["filter"] else None
+            for sname, lst in sub_out.items():
+                alive = set(prov_names.get(sname) or [])
+                tags += [tag for tag, p in lst
+                         if tag in alive and tag not in tags
+                         and kw_match(str(p.get("name") or ""), cg["keywords"], cg["kw_mode"])
+                         and (fr is None or fr.search(str(p.get("name") or "")))]
+            out[cg["name"]] = ("", tags)
+        else:
+            out[cg["name"]] = (cg["filter"] if cg["filter"] and cg["subs"] else "", tags)
     # 🚀 带宽择优指定节点：mihomo 的 filter 用原名，这里按原名映射回本次生成配置里去重改名后的 tag。
     # 指定节点全失效时不写 picks——mihomo 侧已回退全部节点，sing-box 侧也按 use+filter 走全部节点。
     for a in via_mod.aggregates(d):  # 节点聚合（v9.2.52）：成员按原名 / 显示名映射到去重后的 tag，聚合组在 mihomo 侧是 url-test，这里展开成 urltest
@@ -19260,7 +19358,10 @@ def group_kind(n, custom=()):
 
 
 def group_meta(d, cfg):
+    from .groups import all_node_names, kw_match
     cn = {g["name"] for g in d.get("custom_groups") or []}
+    kwg = {g["name"]: g for g in d.get("custom_groups") or [] if isinstance(g, dict) and g.get("keywords")}
+    kw_pool = None
     agg = {a["name"] for a in d.get("aggregates") or [] if isinstance(a, dict) and a.get("name")}
     meta = {}
     for g in cfg["proxy-groups"]:
@@ -19268,6 +19369,14 @@ def group_meta(d, cfg):
         # 聚合 kind 单独标（v9.2.56）：名字以「竞技」结尾的聚合也不能被节点页当地区竞技组隐藏
         meta[n] = {"kind": "aggregate" if n in agg else group_kind(n, cn), "type": g["type"], "strategy": g.get("strategy", ""), "filter": g.get("filter", ""),
                    "subs": bool(g.get("use")), "icon": g.get("icon", "")}
+        if n in kwg:  # 动态组当前命中数（v9.4.6）：含订阅节点时数全部，否则只数手动节点
+            if kw_pool is None:
+                kw_pool = all_node_names(d)
+            cg = kwg[n]
+            pool = kw_pool if cg.get("subs", True) else [x["proxy"]["name"] for x in d.get("nodes") or []
+                                                         if isinstance(x, dict) and isinstance(x.get("proxy"), dict)]
+            meta[n].update(keywords=cg.get("keywords", ""), kw_mode=cg.get("kw_mode") or "any",
+                           kw_count=sum(1 for x in pool if kw_match(x, cg.get("keywords", ""), cg.get("kw_mode") or "any")))
     return meta
 
 
@@ -21519,7 +21628,7 @@ from . import stats
 from .base import BUILTIN_POLICIES, GROUP_TYPES, G_SEL, LB_STRATEGIES, PRIMARY_REGIONS, REGIONS
 from .data import auto_name, lb_names, load, update
 from .links import add_links
-from .groups import all_node_names, keep_name, clean_custom_group, gcfg, prio_groups, region_plan, rx
+from .groups import all_node_names, keep_name, clean_custom_group, clean_keywords, gcfg, kw_match, prio_groups, region_plan, rx
 from .mihomo import build_config
 from .core import conns_snapshot, refresh_regions, reload_core
 from .sb_common import active_core
@@ -21843,15 +21952,23 @@ class NodesAPI:
     @api_route("/api/groups/preview", "POST")
     def api_groups_preview_post(self, m, p, b, q):
         flt = str(b.get("filter") or "").strip()
-        if not flt:
+        try:
+            keywords = clean_keywords(b.get("keywords"))
+        except ValueError as e:
+            return self.send(400, {"message": str(e)})
+        kw_mode = b.get("kw_mode") or "any"
+        if kw_mode not in ("any", "all"):
+            return self.send(400, {"message": "动态组关键词匹配方式只能是 any（命中任一）/ all（全部命中）"})
+        if not flt and not keywords:
             return self.send(200, {"matched": [], "total": 0})
-        r = rx(flt)
-        if r is None:
+        r = rx(flt) if flt else None
+        if flt and r is None:
             return self.send(400, {"message": "正则无效"})
         d = load()
         manual = [n["proxy"]["name"] for n in d["nodes"]]
         allnodes = all_node_names(d) if b.get("subs", True) else manual
-        hit = [n for n in allnodes if r.search(n)]
+        hit = [n for n in allnodes if (r is None or r.search(n))
+               and (not keywords or kw_match(n, keywords, kw_mode))]
         return self.send(200, {"matched": hit[:200], "total": len(hit), "of": len(allnodes)})
 
     @api_route("/api/groups/refresh", "POST")
