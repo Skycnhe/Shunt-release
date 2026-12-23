@@ -1202,410 +1202,140 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
   .sttab td:first-child{min-width:120px;word-break:normal;overflow-wrap:anywhere}
   section[data-tab="统计"] .card>.row:first-child>h3{flex:1 0 100%;margin-bottom:6px!important}}
 
-/* 概览自定义布局（04a-ovlayout.js）：开启后所有卡片平铺进 12 列网格，宽度 --ovs 列、高度 --ovhgt。
-   手机同样 12 列（旧版 ≤720px 把网格压成单列并 display:none 手柄，左右/上下都调不了——已去掉）；
-   卡片本身是容器，内容用 cqi 随卡片宽度连续缩放，固定高度时内部列表/图表伸缩填充 */
+/* 概览自定义布局 v9.4.50 重做（04a-ovlayout.js）：一套规则，删掉 9.4.47-49 叠的补丁。
+   设计：宽度按 12 列 span（网格流式）或自由定位百分比；高度默认跟内容走，
+   上下拖动只设最小高度（--ovmin），内容比最小高度高时卡片自动长高、绝不裁切，
+   内容矮时内部区域 flex 填充/居中，不留大片空白。卡片实际像素宽由 JS 写入
+   --ovw 和 data-ovw（narrow<300 / wide>=300），内部字号、图表、列数全部按它适应，
+   不再用 @container 写卡片自身（容器查询只作用于后代，旧版写给自身不生效）。
+   编辑模式标签/手柄全部悬浮覆盖，不加内边距，进出编辑模式卡高不变、不重排。 */
 .ovl-topbtn{flex:none}.ovl-topbtn.on{background:var(--pri);color:#fff}
 @media (max-width:720px){.hrow>.ovl-topbtn{order:2;height:36px}.hrow>.ovl-topbtn .tx{display:inline}}
-.ovl-bar{display:flex;align-items:center;gap:8px;margin:12px 0 0;grid-column:1/-1;order:99}
+.ovl-bar{display:flex;align-items:center;gap:6px;margin:8px 0 0;grid-column:1/-1;order:99}
 .ovl-bar.on{position:sticky;bottom:12px;z-index:20;padding:8px 12px;border-radius:14px;background:var(--card);border:1px solid var(--card-b);box-shadow:var(--shadow)}
-#ov.ovc>.ovl-bar{order:99!important;margin:0}
-#ov.ovc{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:16px;align-items:start;grid-auto-flow:dense}
+#ov.ovc{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:4px;align-items:start;grid-auto-flow:dense;margin-top:0}
+main:has(#ov.ovc){padding-top:4px}
+@media (max-width:720px){main:has(#ov.ovc){padding:4px 8px 8px}}
 #ov.ovc>.ovdash,#ov.ovc>.ovpair{display:none}
-#ov.ovc>.ovb{grid-column:span var(--ovs,12);margin:0!important;min-width:min(160px,100%);order:0!important;position:relative;box-sizing:border-box;container-type:inline-size}
-#ov.ovc>.ovb.ovfix{height:var(--ovhgt);overflow:auto;display:flex;flex-direction:column}
-#ov.ovc>.ovb.ovfix>*{min-height:0}
-#ov.ovc>.ovb.ovfix #heat,#ov.ovc>.ovb.ovfix #qs,#ov.ovc>.ovb.ovfix #ovtp-body,
-#ov.ovc>.ovb.ovfix #ovdns-body,#ov.ovc>.ovb.ovfix #wd-events{flex:1 1 auto;overflow:auto}
-#ov.ovc>.o1{display:flex;flex-direction:column}
-#ov.ovc>.o1 .chartw{flex:1 1 auto;min-height:90px}
-#ov.ovc>.o1.ovfix .chartw{min-height:50px}
-#ov.ovedit>.ovb{outline:2px dashed color-mix(in srgb,var(--pri) 55%,transparent);outline-offset:3px;padding-top:34px!important}
-#ov.ovedit>.ovb.ovdrag{opacity:.55}
-.ovh{position:absolute;left:8px;top:6px;z-index:31;font-size:12px;padding:3px 9px;border-radius:999px;background:var(--pri);color:#fff;cursor:grab;touch-action:none;user-select:none;white-space:nowrap}
+#ov.ovc>.ovl-bar{order:99!important;margin:0}
+#ov.ovfree{position:relative;display:block;margin-bottom:4px}
+#ov.ovfree>.ovl-bar{position:absolute;left:0;right:0;bottom:0;margin:0}
+#ov.ovc>.ovb{grid-column:span var(--ovs,12);margin:0!important;order:0!important;position:relative;box-sizing:border-box;min-width:0;max-width:none!important;align-self:start;min-height:var(--ovmin,0px)}
+#ov.ovfree>.ovb{width:calc(var(--ovs,12)/12*100% - 4px)!important}
+@media (max-width:720px){#ov.ovc{gap:4px}#ov.ovfree>.ovb{width:calc(var(--ovs,12)/12*100% - 4px)!important}}
+#ov.ovc>.ovb.card{padding:8px 9px}
+#ov.ovc>.ovb canvas,#ov.ovc>.ovb img,#ov.ovc>.ovb svg{max-width:100%}
+#ov.ovc>.ovb *{min-width:0}
+#ov.ovc>.ovb table{width:100%}
+#ov.ovc>.ovb .tw{overflow-x:auto}
+#ov.ovc>.ovb .row{flex-wrap:wrap;gap:6px}
+/* 字号随卡片实际宽度连续缩放（--ovw 由 JS 按 offsetWidth 写入） */
+#ov.ovc>.ovb{font-size:clamp(11.5px,calc(var(--ovw,360px)*.038),14px);line-height:1.35}
+#ov.ovc>.ovb h3{font-size:clamp(12.5px,calc(var(--ovw,360px)*.044),16px);margin:0 0 5px;overflow-wrap:anywhere}
+#ov.ovc>.ovb .mut,#ov.ovc>.ovb .small,#ov.ovc>.ovb table,#ov.ovc>.ovb .btn.sm,#ov.ovc>.ovb .seg button{font-size:clamp(10.5px,calc(var(--ovw,360px)*.034),12.5px)}
+#ov.ovc>.ovb .spd b{font-size:clamp(15px,calc(var(--ovw,360px)*.062),26px);line-height:1.25}
+#ov.ovc>.ovb .stat .v,#ov.ovc>.ovb .big,#ov.ovc>.ovb .v{font-size:clamp(14px,calc(var(--ovw,360px)*.06),24px)}
+#ov.ovc>.ovb .chip b{font-size:clamp(11px,calc(var(--ovw,360px)*.038),15px);line-height:1.4}
+#ov.ovc>.ovb .chip .k{font-size:clamp(9.5px,calc(var(--ovw,360px)*.03),11.5px);line-height:1.4}
+#ov.ovc>.ovb .node .n,#ov.ovc>.ovb .heat .hn,#ov.ovc>.ovb .heat .hb,#ov.ovc>.ovb .ntp-b b,#ov.ovc>.ovb .dq .dqi{font-size:clamp(11px,calc(var(--ovw,360px)*.036),13px)}
+#ov.ovc>.ovb .ntp-b span,#ov.ovc>.ovb .otp-n{font-size:clamp(10px,calc(var(--ovw,360px)*.032),12px)}
+#ov.ovc>.ovb .stile .sv{font-size:clamp(15px,calc(var(--ovw,360px)*.06),22px)}
+#ov.ovc>.ovb .stile .sn{font-size:clamp(10.5px,calc(var(--ovw,360px)*.034),12.5px);max-width:100%}
+#ov.ovc>.ovb .exn b{font-size:clamp(13px,calc(var(--ovw,360px)*.046),18px);overflow-wrap:anywhere}
+#ov.ovc>.ovb .ipr{font-size:clamp(11px,calc(var(--ovw,360px)*.036),13.5px)}
+#ov.ovc>.ovb .mt{margin-top:4px}#ov.ovc>.ovb .mb{margin-bottom:4px}
+/* 每张卡的内部布局：宽卡铺满、窄卡紧凑；设了最小高度时填充区长高 */
+#ov.ovc>.o1,#ov.ovc>.o2,#ov.ovc>.o6,#ov.ovc>.o7,#ov.ovc>.o9,#ov.ovc>.o10,#ov.ovc>.o11{display:flex;flex-direction:column}
+#ov.ovc>.o1 .spd{gap:4px clamp(8px,calc(var(--ovw,360px)*.04),18px);margin-top:4px;flex-wrap:wrap}
+#ov.ovc>.o1 .spd>span{display:inline-flex;align-items:baseline;gap:4px;white-space:nowrap}
+#ov.ovc>.o1 .chartw{flex:1 1 auto;min-height:clamp(60px,calc(var(--ovw,360px)*.27),112px);margin:4px 4px 2px}
+#ov.ovc>.o2 .exhero{display:flex;align-items:center;gap:clamp(8px,calc(var(--ovw,360px)*.04),16px);margin-top:5px;flex:1 1 auto}
+#ov.ovc>.o2 .ring:not(.sm){width:clamp(52px,calc(var(--ovw,360px)*.22),84px);height:clamp(52px,calc(var(--ovw,360px)*.22),84px);flex:none}
+#ov.ovc>.o2 .ring .rv{font-size:clamp(13px,calc(var(--ovw,360px)*.055),21px)}
+#ov.ovc>.o2 .route{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:3px;margin:5px 0 1px;padding:5px 2px 4px}
+#ov.ovc>.o2 .rt-i{width:28px;height:28px;border-radius:9px;margin-bottom:2px}
+#ov.ovc>.o2 .rt-n b{font-size:10.5px}#ov.ovc>.o2 .rt-n small{font-size:9.5px}
+#ov.ovc>.o2 .iplist{gap:3px;margin-top:4px;padding-top:4px}
+#ov.ovc>.o2 .ipr{flex-wrap:wrap;gap:4px 8px}
+#ov.ovc>.o2 .ipr .k{min-width:52px}
+#ov.ovc>.o2 .ipr b{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+#ov.ovc>.o3{display:flex}
+#ov.ovc>.o3 .stat.modeconn{flex:1 1 auto;display:flex;align-items:center;gap:clamp(8px,calc(var(--ovw,360px)*.04),16px);padding:8px 10px;margin:0;width:100%}
+#ov.ovc>.o3 .mc-mode{flex:.75 1 0;min-width:0}
+#ov.ovc>.o3 .mc-mode .seg{display:flex;width:100%}
+#ov.ovc>.o3 .mc-mode .seg button{flex:1;padding:7px 6px}
+#ov.ovc>.o3 .mc-conn{flex:1.2 1 0;min-width:0;margin-left:0;display:flex}
+#ov.ovc>.o3 .dq{display:flex;align-items:center;gap:clamp(8px,calc(var(--ovw,360px)*.035),14px);margin:0;width:100%;flex-wrap:nowrap}
+#ov.ovc>.o3 .dq svg{width:clamp(54px,calc(var(--ovw,360px)*.17),84px);height:clamp(54px,calc(var(--ovw,360px)*.17),84px);flex:none}
+#ov.ovc>.o3 .dq .dql{flex:1 1 auto;min-width:0;gap:5px}
+#ov.ovc>.o3 .dq .dqi{display:flex;align-items:center;gap:6px}
+#ov.ovc>.o3 .dq .dqi .cqn{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#ov.ovc>.o4{display:flex;flex-direction:row;flex-wrap:wrap;gap:4px;align-content:center;margin:0}
+#ov.ovc>.o4 .vchips{display:contents}
+#ov.ovc>.o4 .chip{flex:1 1 30%;min-width:0;padding:5px 8px;overflow:visible}
+#ov.ovc>.o4 .chip .k,#ov.ovc>.o4 .chip b{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
+#ov.ovc>.o5{display:grid;gap:4px;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));align-content:start;margin:0}
+#ov.ovc>.o5 .stile{padding:6px 8px;gap:6px;min-height:min-content;flex-wrap:nowrap;align-items:center}
+#ov.ovc>.o5 .stile .fv{width:clamp(28px,calc(var(--ovw,360px)*.1),40px);height:clamp(28px,calc(var(--ovw,360px)*.1),40px);flex:none}
+#ov.ovc>.o5 .stile .si{flex:none;min-width:0;text-align:right}
+#ov.ovc>.o5 .stile .sb{flex:1 1 auto;min-width:0;order:0}
+#ov.ovc>.o5 .stile .sb{height:clamp(20px,calc(var(--ovw,360px)*.07),30px);max-height:30px;overflow:hidden}
+#ov.ovc>.o6 .heat{margin-top:5px;flex:1 1 auto;overflow:auto;min-height:0}
+#ov.ovc>.o6 .heat .hr{grid-template-columns:minmax(50px,27%) minmax(0,1fr) 50px;gap:6px;padding:3px 4px}
+#ov.ovc>.o6 .heat .hc{gap:3px;flex-wrap:wrap}
+#ov.ovc>.o6 .heat .hc i{width:clamp(10px,calc(var(--ovw,360px)*.046),16px);height:clamp(10px,calc(var(--ovw,360px)*.046),16px)}
+#ov.ovc>.o7 .qs-tabs{display:flex;flex-wrap:wrap;overflow:visible;gap:2px;margin-top:5px}
+#ov.ovc>.o7 .qs-tabs button{flex:0 1 auto;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;padding:4px 8px}
+#ov.ovc>.o7 .qs{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px;flex:1 1 auto;overflow:auto;min-height:0;align-content:start}
+#ov.ovc>.o7 .qs .node{flex:1 1 clamp(118px,calc(var(--ovw,360px)*.32),175px);min-width:0;max-width:none;padding:6px 8px}
+#ov.ovc>.o9 #ovtp-body{flex:1 1 auto;overflow:auto;min-height:0;max-height:none}
+#ov.ovc>.o9 .ntp{display:flex;flex-direction:column;gap:4px;margin-top:5px}
+#ov.ovc>.o9 .ntp-r{display:flex;align-items:stretch;gap:4px;margin:0}
+#ov.ovc>.o9 .ntp-b{flex:1 1 0;min-width:0;padding:5px 7px}
+#ov.ovc>.o9 .ntp-b span{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
+#ov.ovc>.o10 #wd-events{flex:1 1 auto;overflow:auto;min-height:0;padding-bottom:2px;overflow-wrap:anywhere}
+#ov.ovc>.o11 .dq{display:flex;align-items:center;gap:clamp(8px,calc(var(--ovw,360px)*.04),16px);margin-top:5px;flex:1 1 auto}
+#ov.ovc>.o11 .dq svg{width:clamp(62px,calc(var(--ovw,360px)*.27),104px);height:clamp(62px,calc(var(--ovw,360px)*.27),104px);flex:none}
+#ov.ovc>.o11 .dq .dql{flex:1 1 auto;min-width:0;gap:5px}
+#ov.ovc>.o11 .dq .dqi{display:flex;align-items:center;gap:6px}
+#ov.ovc>.o11 .dq .dqi .cqn{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* 窄卡（实际宽 <300px，JS 写 data-ovw）：上下排、减列、不压字 */
+#ov.ovc>.ovb[data-ovw=narrow].card{padding:7px 8px}
+#ov.ovc>.o3[data-ovw=narrow] .stat.modeconn{flex-direction:column;align-items:stretch;justify-content:center;gap:6px;padding:7px 8px}
+#ov.ovc>.o3[data-ovw=narrow] .mc-mode,#ov.ovc>.o3[data-ovw=narrow] .mc-conn{flex:none;width:100%}
+#ov.ovc>.o3[data-ovw=narrow] .dq svg{width:58px;height:58px}
+#ov.ovc>.o4[data-ovw=narrow] .chip{flex-basis:42%;padding:4px 7px}
+#ov.ovc>.o2[data-ovw=narrow] .route{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 3px}
+#ov.ovc>.o2[data-ovw=narrow] .rt-n b{font-size:11px}#ov.ovc>.o2[data-ovw=narrow] .rt-n small{font-size:10px}
+#ov.ovc>.o1[data-ovw=narrow] .lg{display:none}
+#ov.ovc>.o1[data-ovw=narrow] h3 .mut{display:none}
+#ov.ovc>.o5[data-ovw=narrow] .stile .sb{display:none}
+#ov.ovc>.o7[data-ovw=narrow] .qs .node{flex-basis:100%}
+#ov.ovc>.o9[data-ovw=narrow] .ntp-r{display:grid;grid-template-columns:1fr 1fr;gap:5px}
+#ov.ovc>.o9[data-ovw=narrow] .ntp-a{display:none}
+#ov.ovc>.o6[data-ovw=narrow] .heat .hr{grid-template-columns:52px minmax(0,1fr) 44px;gap:5px}
+/* 编辑模式：标签和八向手柄悬浮覆盖，不改变卡高 */
+#ov.ovedit>.ovb{outline:2px dashed color-mix(in srgb,var(--pri) 55%,transparent);outline-offset:-2px}
+#ov.ovedit>.ovb.ovdrag{opacity:.85;box-shadow:0 12px 32px rgba(0,0,0,.35);z-index:40}
+.ovh{position:absolute;left:4px;top:4px;z-index:31;font-size:11px;line-height:1.5;padding:1px 7px;border-radius:999px;background:color-mix(in srgb,var(--pri) 84%,transparent);color:#fff;cursor:grab;touch-action:none;user-select:none;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,.25)}
 .ovh:active{cursor:grabbing}
-.ovrz{position:absolute;z-index:30;touch-action:none;opacity:.9;-webkit-tap-highlight-color:transparent}
-.ovrz.se{right:2px;bottom:2px;width:26px;height:26px;cursor:nwse-resize;background:linear-gradient(135deg,transparent 50%,var(--pri) 50%);border-radius:0 0 8px 0}
-.ovrz.sw{left:2px;bottom:2px;width:26px;height:26px;cursor:nesw-resize;background:linear-gradient(225deg,transparent 50%,var(--pri) 50%);border-radius:0 0 0 8px}
-.ovrz.ne{right:2px;top:2px;width:26px;height:26px;cursor:nesw-resize;background:linear-gradient(45deg,transparent 50%,var(--pri) 50%);border-radius:0 8px 0 0}
-.ovrz.nw{left:2px;top:2px;width:26px;height:26px;cursor:nwse-resize;background:linear-gradient(315deg,transparent 50%,var(--pri) 50%);border-radius:8px 0 0 0}
-.ovrz.e{right:0;top:28px;bottom:28px;width:18px;cursor:ew-resize}
-.ovrz.w{left:0;top:28px;bottom:28px;width:18px;cursor:ew-resize}
-.ovrz.s{left:28px;right:28px;bottom:0;height:18px;cursor:ns-resize}
-.ovrz.n{left:28px;right:28px;top:0;height:18px;cursor:ns-resize}
+.ovh .ovw{border:0;background:rgba(255,255,255,.25);color:#fff;border-radius:6px;padding:0 5px;margin-left:3px;cursor:pointer;font-size:10px;line-height:1.6;touch-action:none}
+.ovrz{position:absolute;z-index:30;touch-action:none;-webkit-tap-highlight-color:transparent}
+.ovrz.se{right:0;bottom:0;width:26px;height:26px;cursor:nwse-resize;background:linear-gradient(135deg,transparent 55%,var(--pri) 55%);border-radius:0 0 10px 0}
+.ovrz.sw{left:0;bottom:0;width:26px;height:26px;cursor:nesw-resize;background:linear-gradient(225deg,transparent 55%,var(--pri) 55%);border-radius:0 0 0 10px}
+.ovrz.ne{right:0;top:0;width:26px;height:26px;cursor:nesw-resize;background:linear-gradient(45deg,transparent 55%,var(--pri) 55%);border-radius:0 10px 0 0}
+.ovrz.nw{left:0;top:0;width:26px;height:26px;cursor:nwse-resize;background:linear-gradient(315deg,transparent 55%,var(--pri) 55%);border-radius:10px 0 0 0}
+.ovrz.e{right:0;top:26px;bottom:26px;width:18px;cursor:ew-resize}
+.ovrz.w{left:0;top:26px;bottom:26px;width:18px;cursor:ew-resize}
+.ovrz.s{left:26px;right:26px;bottom:0;height:18px;cursor:ns-resize}
+.ovrz.n{left:26px;right:26px;top:0;height:18px;cursor:ns-resize}
 .ovrz.e::after,.ovrz.w::after{content:"";position:absolute;top:50%;width:5px;height:44px;max-height:60%;transform:translateY(-50%);border-radius:99px;background:var(--pri)}
 .ovrz.e::after{right:3px}.ovrz.w::after{left:3px}
 .ovrz.s::after,.ovrz.n::after{content:"";position:absolute;left:50%;height:5px;width:44px;max-width:60%;transform:translateX(-50%);border-radius:99px;background:var(--pri)}
 .ovrz.s::after{bottom:3px}.ovrz.n::after{top:3px}
-#ov.ovc>.ovb canvas,#ov.ovc>.ovb img,#ov.ovc>.ovb svg{max-width:100%}
-#ov.ovc>.ovb .row{flex-wrap:wrap}
-#ov.ovc>.ovb *{min-width:0}
-#ov.ovc>.ovb table{width:100%}
-#ov.ovc>.ovb .tw{overflow-x:auto}
-/* 内容随卡片宽度连续缩放（cqi = 卡片宽度的 1%） */
-#ov.ovc>.ovb h3{font-size:clamp(12px,4.2cqi,16px)}
-#ov.ovc>.ovb .mut,#ov.ovc>.ovb .small{font-size:clamp(10.5px,3.4cqi,13px)}
-#ov.ovc>.ovb.trf .spd b,#ov.ovc>.ovb .spd b{font-size:clamp(15px,8cqi,34px)}
-#ov.ovc>.ovb .stat .v,#ov.ovc>.ovb .big,#ov.ovc>.ovb .v{font-size:clamp(14px,7cqi,26px)}
-#ov.ovc>.ovb table{font-size:clamp(10.5px,3.4cqi,13.5px)}
-#ov.ovc>.ovb .ring:not(.sm){width:clamp(52px,22cqi,84px);height:clamp(52px,22cqi,84px)}
-#ov.ovc>.ovb .ring.sm{width:clamp(34px,11cqi,46px);height:clamp(34px,11cqi,46px)}
-#ov.ovc>.ovb .ring .rv{font-size:clamp(13px,5.5cqi,21px)}
-#ov.ovc>.ovb .chip b{font-size:clamp(11px,4cqi,16px)}
-#ov.ovc>.ovb .chip .k{font-size:clamp(9.5px,3.2cqi,12.5px)}
-#ov.ovc>.ovb .stile .fv{width:clamp(28px,10cqi,40px);height:clamp(28px,10cqi,40px)}
-#ov.ovc>.ovb .btn.sm{font-size:clamp(10.5px,3.4cqi,13px)}
-#ov.ovc>.ovb .seg button{font-size:clamp(10.5px,3.6cqi,13.5px)}
-@container (max-width:300px){
-  .ovb.card{padding:12px 13px}
-  .ovb .g4{grid-template-columns:1fr}
-  .ovb.stiles,.ovb .stiles{grid-template-columns:1fr}
-  .ovb .exhero{flex-direction:column;align-items:flex-start;gap:8px}
-  .ovb .ipr{gap:4px 8px}.ovb .ipr .k{min-width:0}
-  .ovb .spd{gap:8px 14px}
-  .ovb .heat .hb{font-size:11px}
-  .ovb .qs .node{flex:1 1 100%}
-}
-@container (min-width:301px) and (max-width:520px){
-  .ovb .g4{grid-template-columns:1fr 1fr}
-  .ovb.stiles{grid-template-columns:1fr 1fr}
-}
-@container (min-width:900px){.ovb .big{font-size:32px}}
-@media (max-width:720px){
-  #ov.ovc{gap:10px}
-  #ov.ovc>.ovb.card{padding:14px 15px}
-  #ov.ovedit>.ovb{padding-top:36px!important}
-  .ovrz.e,.ovrz.w{width:22px}
-  .ovrz.s,.ovrz.n{height:22px}
-  .ovrz.se,.ovrz.sw,.ovrz.ne,.ovrz.nw{width:30px;height:30px}
-  .ovl-bar.on{bottom:calc(72px + env(safe-area-inset-bottom));flex-wrap:wrap}
-  .ovl-bar.on .mut{flex-basis:100%}
-}
-
-.ovh .ovw{border:0;background:rgba(255,255,255,.25);color:#fff;border-radius:6px;padding:2px 7px;margin-left:4px;cursor:pointer;font-size:11px;touch-action:none}
-#ov.ovc>.ovb{max-width:none!important}
-#ov.ovfree>.ovb{width:calc(var(--ovs,12)/12*100% - 10px)!important;min-width:min(160px,calc(100% - 10px))}
-
-/* 字体随卡片宽高明显缩放（--ovfs 由布局 JS 按列宽/固定高度计算） */
-#ov.ovc>.ovb{font-size:calc(14px*var(--ovfs,1))}
-#ov.ovc>.ovb h3{font-size:calc(16px*var(--ovfs,1))}
-#ov.ovc>.ovb .mut,#ov.ovc>.ovb .small,#ov.ovc>.ovb table,#ov.ovc>.ovb .btn.sm,#ov.ovc>.ovb .seg button{font-size:calc(12.5px*var(--ovfs,1))}
-#ov.ovc>.ovb .spd b{font-size:calc(26px*var(--ovfs,1))}
-#ov.ovc>.ovb .stat .v,#ov.ovc>.ovb .big,#ov.ovc>.ovb .v{font-size:calc(22px*var(--ovfs,1))}
-#ov.ovc>.ovb .chip b{font-size:calc(14px*var(--ovfs,1))}
-#ov.ovc>.ovb .chip .k{font-size:calc(11px*var(--ovfs,1))}
-#ov.ovc>.ovb .ntp-b b{font-size:calc(13px*var(--ovfs,1))}
-#ov.ovc>.ovb .ntp-b span{font-size:calc(11px*var(--ovfs,1))}
-#ov.ovc>.ovb .node .n,#ov.ovc>.ovb .heat .hb{font-size:calc(13px*var(--ovfs,1))}
-
-#ov.ovfree{position:relative;display:block;margin-bottom:8px}
-#ov.ovfree>.ovl-bar{position:absolute;left:0;right:0;bottom:0;margin:0}
-#ov.ovfree>.ovb{margin:0!important}
-#ov.ovedit>.ovb.ovdrag{opacity:.85;box-shadow:0 12px 32px rgba(0,0,0,.35)}
-
-/* 拓扑卡限高内部滚动，不再纵向拉长占满屏 */
+/* 拓扑卡默认布局限高内部滚动（非自定义布局时） */
 #ovtp-body{max-height:460px;overflow:auto}
 @media (max-width:720px){#ovtp-body{max-height:380px}}
-
-/* v9.4.28 概览紧凑：调整后卡片空隙太大，网格/内边距/行距全面收紧 */
-#ov.ovc{gap:8px}
-#ov .ovpair,#ov .ovcol,#ov .ovdash{gap:8px;margin-bottom:8px}
-#ov .sysbar{margin-bottom:8px}
-#ov.ovc>.ovb.card,#ov .ovpair>.card,#ov .ovcol>.card{padding:11px 12px;line-height:1.35}
-#ov.ovc>.ovb h3,#ov .card h3{margin:0 0 7px}
-#ov.ovc>.ovb .mt{margin-top:6px}#ov.ovc>.ovb .mb{margin-bottom:6px}
-#ov.ovc>.ovb .ngrid,#ov.ovc>.ovb .stiles,#ov.ovc>.ovb .g4{gap:6px}
-#ov.ovc>.ovb .node{padding:7px 9px}
-#ov.ovc>.ovb .stile{padding:9px 11px}
-#ov.ovc>.ovb .heat .hr{padding:3px 5px}
-#ov.ovc>.ovb .exhero{margin-top:8px;gap:10px}
-#ov.ovc>.ovb .route{margin:9px 0 3px;padding:9px 6px 8px}
-#ov.ovc>.ovb .iplist{margin-top:7px;padding-top:7px;gap:4px}
-#ov.ovc>.ovb .otp{margin-top:6px}
-#ovtp-body .ntp-r{margin:0 0 6px}
-@media (max-width:720px){
-  #ov.ovc{gap:6px}
-  #ov .card,#ov .g4{margin:0 0 6px}
-  #ov.ovc>.ovb.card{padding:10px 11px}
-  #ov.ovedit>.ovb{padding-top:32px!important}
-  #ov .sysbar{margin-bottom:6px}
-}
-
-/* v9.4.29 修调整模式卡死/重叠：固定高度卡片内容不得被 flex 压缩溢出（延迟卡柱状图溢出根因） */
-#ov.ovc>.ovb.ovfix>*{flex-shrink:0}
-#ov.ovc>.ovb.ovfix #heat,#ov.ovc>.ovb.ovfix #qs,#ov.ovc>.ovb.ovfix #ovtp-body,
-#ov.ovc>.ovb.ovfix #ovdns-body,#ov.ovc>.ovb.ovfix #wd-events{flex-shrink:1}
-#ov.ovc>.ovb.stiles.ovfix{display:grid;overflow:auto;align-content:start}
-#ov.ovc>.ovb .stile{min-height:min-content}
-#ov.ovc>.ovb .stile .sb{overflow:hidden;max-height:40px}
-@media (max-width:720px){#ov.ovc>.ovb .stile .sb{height:26px;max-height:26px}}
-
-/* v9.4.47 概览卡片自适应+间距收紧（用户实报：调整大小后内容不随卡片适应、间距太大）。
-   根因：① --ovfs 字号规则在 cqi 规则之后，手机上 span6→12 只差 0.925→1.05，内容几乎不变；
-   ② @container 只作用于容器后代，写给卡片自身的 .ovb.stiles/.ovb.card 不生效（o5 窄卡仍两列挤）；
-   ③ ≤720px 的 align-self:stretch 把同行矮卡撑到行高，底部大片空白。
-   修法：字号/间距/图表尺寸改回 cqi 连续缩放并覆盖全部卡片组件，卡片自身列数用 auto-fit，
-   矮卡不再拉伸；只作用于自定义布局（#ov.ovc），默认布局不变。 */
-#ov.ovc{gap:6px}
-#ov.ovc>.ovb{align-self:start}
-#ov.ovfree>.ovb{width:calc(var(--ovs,12)/12*100% - 6px)!important}
-#ov.ovc>.ovb.card{padding:10px 11px}
-#ov.ovc>.o3,#ov.ovc>.o5{margin:0!important}
-#ov.ovc>.o5.stiles{display:grid;gap:6px;grid-template-columns:repeat(auto-fit,minmax(min(165px,100%),1fr))}
-#ov.ovc>.o3.g4{display:grid;gap:6px;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr))}
-#ov.ovc>.o4.hstats{display:flex;flex-wrap:wrap;gap:5px;margin:0}
-#ov.ovc>.o4 .chip{flex:1 1 28%;min-width:0;padding:5px 8px}
-#ov.ovc>.ovb{font-size:clamp(11.5px,3.8cqi,14px);line-height:1.35}
-#ov.ovc>.ovb h3{font-size:clamp(12.5px,4.4cqi,16px);overflow-wrap:anywhere}
-#ov.ovc>.ovb .mut,#ov.ovc>.ovb .small,#ov.ovc>.ovb table,#ov.ovc>.ovb .btn.sm,#ov.ovc>.ovb .seg button{font-size:clamp(10.5px,3.4cqi,12.5px)}
-#ov.ovc>.ovb .spd b{font-size:clamp(15px,7.1cqi,30px)}
-#ov.ovc>.ovb .stat .v,#ov.ovc>.ovb .big,#ov.ovc>.ovb .v{font-size:clamp(14px,6cqi,24px)}
-#ov.ovc>.ovb .chip b{font-size:clamp(11px,3.8cqi,15px)}
-#ov.ovc>.ovb .chip .k{font-size:clamp(9.5px,3cqi,11.5px)}
-#ov.ovc>.ovb .node .n,#ov.ovc>.ovb .heat .hn,#ov.ovc>.ovb .heat .hb{font-size:clamp(11px,3.6cqi,13px)}
-#ov.ovc>.ovb .ntp-b b{font-size:clamp(11px,3.6cqi,13px)}
-#ov.ovc>.ovb .ntp-b span,#ov.ovc>.ovb .otp-n{font-size:clamp(10px,3.2cqi,12px)}
-#ov.ovc>.ovb .dq .dqi{font-size:clamp(11px,3.6cqi,13px)}
-#ov.ovc>.ovb .stile .sv{font-size:clamp(15px,6cqi,22px)}
-#ov.ovc>.ovb .stile .sn{font-size:clamp(10.5px,3.4cqi,12.5px);max-width:100%}
-#ov.ovc>.ovb .exn b{font-size:clamp(13px,4.6cqi,18px);overflow-wrap:anywhere}
-#ov.ovc>.ovb .ipr{font-size:clamp(11px,3.6cqi,13.5px)}
-#ov.ovc>.ovb .row{gap:6px}
-#ov.ovc>.ovb .spd{gap:4px clamp(8px,4cqi,18px);margin-top:4px}
-#ov.ovc>.ovb .spd>span{display:inline-flex;align-items:baseline;gap:4px;white-space:nowrap}
-#ov.ovc>.ovb .spd .k{white-space:nowrap;margin-right:0}
-#ov.ovc>.o1 .chartw{min-height:clamp(64px,34cqi,150px);margin-top:6px}
-#ov.ovc>.o1.ovfix .chartw{min-height:44px}
-#ov.ovc>.ovb .exhero{gap:clamp(8px,4cqi,16px);margin-top:8px}
-#ov.ovc>.ovb .route{gap:4px;margin:8px 0 2px;padding:10px 4px 8px}
-#ov.ovc>.ovb .iplist{gap:4px;margin-top:6px;padding-top:6px}
-#ov.ovc>.ovb .ipr{gap:4px 8px}
-#ov.ovc>.ovb .ipr .k{min-width:52px}
-#ov.ovc>.ovb .dq{gap:clamp(8px,4cqi,16px);margin-top:8px}
-#ov.ovc>.ovb .dq svg{width:clamp(62px,27cqi,104px);height:clamp(62px,27cqi,104px)}
-#ov.ovc>.ovb .dq .dql{min-width:0;flex:1 1 120px;gap:5px}
-#ov.ovc>.ovb .mc-conn .dq{flex-wrap:wrap;gap:clamp(6px,3cqi,14px)}
-#ov.ovc>.ovb .mc-conn .dq svg{width:clamp(54px,24cqi,96px);height:clamp(54px,24cqi,96px)}
-#ov.ovc>.ovb .mc-conn .dq .dql{flex:1 1 110px;min-width:0}
-#ov.ovc>.ovb .stat.modeconn{gap:8px;padding:10px 11px;flex-wrap:wrap}
-#ov.ovc>.ovb .heat{margin-top:8px}
-#ov.ovc>.ovb .heat .hr{grid-template-columns:minmax(50px,27%) minmax(0,1fr) 50px;gap:6px;padding:3px 4px}
-#ov.ovc>.ovb .heat .hc{gap:3px}
-#ov.ovc>.ovb .heat .hc i{width:clamp(10px,4.6cqi,16px);height:clamp(10px,4.6cqi,16px)}
-#ov.ovc>.ovb .qs{gap:6px;margin-top:8px}
-#ov.ovc>.ovb .qs .node{flex:1 1 clamp(118px,32cqi,175px);min-width:0;max-width:none;padding:7px 9px}
-#ov.ovc>.ovb .qs-tabs{margin-top:8px}
-#ov.ovc>.ovb .stile{padding:8px 10px;gap:8px}
-#ov.ovc>.ovb .stile .sb{height:clamp(24px,11cqi,40px)}
-#ov.ovc>.ovb .stile .si{min-width:0}
-#ov.ovc>.ovb .otp{gap:clamp(12px,9cqi,44px);margin-top:6px}
-#ov.ovc>.ovb .otp-hub{width:clamp(62px,25cqi,96px);height:clamp(62px,25cqi,96px)}
-#ov.ovc>.ovb .ntp{gap:6px;margin-top:8px}
-#ov.ovc>.ovb .ntp-b{flex:1 1 clamp(76px,26cqi,120px);padding:6px 8px}
-#ov.ovc>.ovb.ovfix .dq{flex:1 1 auto;align-content:center}
-#ov.ovc>.ovb.ovfix .exhero{flex:1 1 auto}
-@container (max-width:300px){
-  .ovb .row>h3.sp{flex:1 1 55%}
-  .ovb #ov-tot{flex:1 1 100%;text-align:right;margin-left:0!important}
-  .ovb .mc-conn{margin-left:0;width:100%}
-  .ovb .exhero{flex-direction:row;align-items:center}
-  .ovb .ring:not(.sm){width:56px;height:56px}
-  .ovb .qs .node{flex:1 1 100%}
-  .ovb .heat .hr{grid-template-columns:minmax(46px,30%) minmax(0,1fr) 46px}
-}
-@media (max-width:720px){
-  #ov.ovc{gap:5px}
-  #ov.ovfree>.ovb{width:calc(var(--ovs,12)/12*100% - 5px)!important}
-  #ov.ovc>.ovb.card{padding:9px 10px}
-  #ov.ovedit>.ovb{padding-top:30px!important}
-}
-@container (max-width:300px){
-  .ovb .stile{flex-wrap:nowrap;padding:6px 8px;gap:6px}
-  .ovb .stile .fv{width:28px;height:28px;border-radius:9px;font-size:13px}
-  .ovb .stile .fv img{width:18px;height:18px}
-  .ovb .stile .sb{height:24px;max-height:24px}
-  .ovb .stile .sv{font-size:15px}
-  .ovb.o1 h3 .mut{display:none}
-  .ovb.o1 .lg{font-size:11px}
-}
-@container (max-width:300px){.ovb .stile .sb{order:0;flex:1 1 auto}.ovb .stile .si{flex:none}}
-@container (max-width:300px){.ovb.o1 .lg{display:none}}
-#ov.ovc>.o1{overflow:hidden}
-
-/* v9.4.48 真机截图残留修复（用户更新 9.4.47 后实报）。
-   根因：.ovfix 的 flex-direction:column 污染了本身是横向布局的卡（o4 系统状态条被压成
-   左窄列+右大空白、文字被裁）；固定高度与内容不匹配（o3 环形图裁半、o9 底部大空白、
-   o10 底部文字裁切）；o7 组标签 flex 压缩互相压字；o2 窄卡链路标签截断。
-   修法：固定高度改「内容高为上限自适应收紧」（height:auto + max-height:保存高，
-   内容驱动的 o9/o10 不封顶）；o4 改横向 flex 铺开；o3 宽卡模式/环形图并排不换行；
-   o7 标签换行；o2 链路图标字号缩小。只作用于自定义布局（#ov.ovc），默认布局不变。 */
-#ov.ovc>.ovb.ovfix{height:auto;max-height:var(--ovhgt)}
-#ov.ovc>.o9.ovfix,#ov.ovc>.o10.ovfix{max-height:none}
-#ov.ovc>.o4.hstats{display:flex;flex-direction:row;flex-wrap:wrap;gap:5px;align-content:start}
-#ov.ovc>.o4 .chip{flex:1 1 max(84px,30%);min-width:0;padding:6px 9px}
-#ov.ovc>.o4 .chip .k{white-space:normal;overflow-wrap:anywhere}
-#ov.ovc>.o4 .chip b{white-space:normal;overflow-wrap:anywhere}
-#ov.ovc>.o3.g4{grid-template-rows:minmax(0,1fr)}
-#ov.ovc>.o3 .modeconn{height:100%;min-height:0;align-content:center}
-#ov.ovc>.o3 .mc-conn .dq svg{width:clamp(54px,18cqi,76px);height:clamp(54px,18cqi,76px);flex:none}
-#ov.ovc>.o3 .mc-conn .dq .dql{flex:1 1 96px}
-@container (min-width:301px){
-  #ov.ovc>.ovb .stat.modeconn{flex-wrap:nowrap}
-  #ov.ovc>.ovb .mc-mode{flex:0 1 auto;min-width:0}
-  #ov.ovc>.ovb .mc-conn{flex:1 1 auto;min-width:0;margin-left:auto;width:auto}
-  #ov.ovc>.ovb .mc-conn .dq{flex-wrap:nowrap}
-  #ov.ovc>.ovb .modeconn .seg button{padding:5px 8px}
-}
-#ov.ovc>.ovb .qs-tabs{display:flex;flex-wrap:wrap;overflow:visible;gap:2px}
-#ov.ovc>.ovb .qs-tabs button{flex:0 1 auto;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;padding:4px 8px}
-#ov.ovc>.o2 .route{grid-template-columns:repeat(4,minmax(0,1fr));gap:3px;padding:8px 2px 6px}
-#ov.ovc>.o2 .rt-i{width:28px;height:28px;border-radius:9px;margin-bottom:2px}
-#ov.ovc>.o2 .rt-n b{font-size:10.5px}
-#ov.ovc>.o2 .rt-n small{font-size:9.5px}
-#ov.ovc>.o2 .ipr{flex-wrap:wrap}
-#ov.ovc>.o2 .ipr b{min-width:0;overflow:hidden;text-overflow:ellipsis}
-#ov.ovc>.o9 #ovtp-body{max-height:none}
-#ov.ovc>.o9 .ntp{gap:6px}
-#ov.ovc>.o10 #wd-events{overflow:visible;padding-bottom:2px}
-@container (max-width:300px){
-  #ov.ovc>.o2 .route{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 3px}
-  #ov.ovc>.o2 .rt-n b{font-size:11px}
-  #ov.ovc>.o2 .rt-n small{font-size:10px}
-}
-#ov.ovc>.o2 .ipr b{flex:1 1 auto;font-size:clamp(11px,3.4cqi,13px);letter-spacing:0}
-
-/* v9.4.49 逐卡自适应审计（用户实报：调整大小后里面信息还是没有自适应；
-   状态卡拉宽内容只占左边、系统状态条宽卡下半空白且 v 被左裁）。
-   宽卡铺开填满、窄卡紧凑不挤爆；固定高度上限不再裁 o1/o3/o4/o5 内容。
-   只作用于自定义布局（#ov.ovc），默认布局不变。 */
-#ov.ovedit>.ovb{padding-top:42px!important}
-#ov.ovc>.o1.ovfix,#ov.ovc>.o3.ovfix,#ov.ovc>.o4.ovfix,#ov.ovc>.o5.ovfix{max-height:none}
-/* o4 系统状态条：芯片均分整行、v 不左裁、高度随内容 */
-#ov.ovc>.o4 .chip{overflow:visible}
-#ov.ovc>.o4 .chip .k,#ov.ovc>.o4 .chip b{overflow:visible;text-overflow:clip;line-height:1.45}
-#ov.ovc>.o4 .vchips{display:flex;flex:1 1 100%;gap:5px;min-width:0}
-#ov.ovc>.o4 .vchips .chip{flex:1 1 0}
-#ov.ovc>.o4 .vchip{padding-left:10px}
-@container (min-width:301px){
-  #ov.ovc>.o4 .chip{flex:1 1 0;padding:7px 10px}
-  #ov.ovc>.o4 .chip b{font-size:15px}
-  #ov.ovc>.o4 .chip .k{font-size:11.5px}
-}
-/* o3 状态卡宽卡：两端分布铺满，环形图/字号放大 */
-@container (min-width:301px){
-  #ov.ovc>.o3 .stat.modeconn{justify-content:space-between;gap:16px;width:100%}
-  #ov.ovc>.o3 .mc-mode{flex:1 1 auto}
-  #ov.ovc>.o3 .mc-mode .seg{display:flex;max-width:300px}
-  #ov.ovc>.o3 .mc-mode .seg button{flex:1;padding:7px 10px;font-size:13.5px}
-  #ov.ovc>.o3 .mc-conn{flex:1 1 auto;justify-content:flex-end}
-  #ov.ovc>.o3 .mc-conn .dq{justify-content:flex-end;width:100%}
-  #ov.ovc>.o3 .mc-conn .dq svg{width:clamp(72px,24cqi,96px);height:clamp(72px,24cqi,96px)}
-  #ov.ovc>.o3 .mc-conn .dq .dql{flex:0 1 220px;min-width:150px}
-  #ov.ovc>.o3 .mc-conn .dq .dqi{font-size:13px}
-}
-/* o3 窄卡：上下排，不压字 */
-@container (max-width:300px){
-  #ov.ovc>.o3 .stat.modeconn{flex-direction:column;align-items:stretch;gap:8px;padding:9px 10px}
-  #ov.ovc>.o3 .mc-mode{width:100%}
-  #ov.ovc>.o3 .mc-mode .seg{display:flex;width:100%}
-  #ov.ovc>.o3 .mc-mode .seg button{flex:1;padding:5px 4px;font-size:12px}
-  #ov.ovc>.o3 .mc-conn{margin-left:0;width:100%}
-  #ov.ovc>.o3 .mc-conn .dq{flex-wrap:nowrap;gap:8px;width:100%}
-  #ov.ovc>.o3 .mc-conn .dq svg{width:58px;height:58px;flex:none}
-  #ov.ovc>.o3 .mc-conn .dq .dql{flex:1 1 auto;min-width:0;gap:3px}
-  #ov.ovc>.o3 .mc-conn .dq .dqi{font-size:11.5px;gap:4px}
-}
-/* 窄卡通用紧凑：字号/间距下调，标题不被手柄压 */
-@container (max-width:300px){
-  #ov.ovc>.ovb{font-size:12px;line-height:1.4}
-  #ov.ovc>.ovb h3{font-size:13.5px;margin-bottom:5px}
-  #ov.ovc>.ovb .mut,#ov.ovc>.ovb .small{font-size:11px}
-  #ov.ovc>.ovb.card{padding:8px 9px}
-  #ov.ovc>.ovb .btn.sm{font-size:11px;padding:4px 8px}
-  /* o1 流量：数字换行、刻度不贴边 */
-  #ov.ovc>.o1 .spd{flex-wrap:wrap;gap:4px 10px}
-  #ov.ovc>.o1 .spd b{font-size:19px}
-  #ov.ovc>.o1 .chartw{margin:6px 5px 4px;min-height:76px}
-  /* o4 窄卡两列紧凑 */
-  #ov.ovc>.o4 .chip{flex:1 1 42%;padding:5px 8px}
-  #ov.ovc>.o4 .chip b{font-size:13px}
-  #ov.ovc>.o4 .chip .k{font-size:10.5px}
-  /* o5 网站延迟：瓷砖紧凑 */
-  #ov.ovc>.o5 .stile{padding:7px 9px;gap:7px}
-  #ov.ovc>.o5 .stile .fv{width:28px;height:28px}
-  #ov.ovc>.o5 .stile .sv{font-size:17px}
-  #ov.ovc>.o5 .stile .sb{height:20px;max-height:20px}
-  /* o2 当前出口 */
-  #ov.ovc>.o2 .ring:not(.sm){width:54px;height:54px}
-  #ov.ovc>.o2 .exn b{font-size:15px}
-  #ov.ovc>.o2 .rt-i{width:24px;height:24px}
-  #ov.ovc>.o2 .ipr{font-size:11.5px}
-  /* o6 热力图：格子缩小一行排开 */
-  #ov.ovc>.o6 .heat .hr{grid-template-columns:52px minmax(0,1fr) 44px;gap:5px}
-  #ov.ovc>.o6 .heat .hc i{width:11px;height:11px}
-  #ov.ovc>.o6 .heat .hl{font-size:10.5px;gap:2px}
-  /* o7 节点选择 */
-  #ov.ovc>.o7 .qs{gap:5px}
-  #ov.ovc>.o7 .qs .node{padding:6px 8px}
-  #ov.ovc>.o7 .qs-tabs button{padding:3px 6px;font-size:11px}
-  /* o9 拓扑：2 列网格，箭头隐藏，不再纵向爆炸 */
-  #ov.ovc>.o9 .ntp-r{display:grid;grid-template-columns:1fr 1fr;gap:5px}
-  #ov.ovc>.o9 .ntp-a{display:none}
-  #ov.ovc>.o9 .ntp-b{padding:6px 8px}
-  #ov.ovc>.o9 .ntp-b b{font-size:11.5px}
-  #ov.ovc>.o9 .ntp-b span{font-size:10.5px;overflow-wrap:anywhere}
-  /* o10 看门狗 / o11 DNS */
-  #ov.ovc>.o10 #wd-events{font-size:11px;overflow-wrap:anywhere}
-  #ov.ovc>.o11 .dq{gap:10px}
-  #ov.ovc>.o11 .dq svg{width:64px;height:64px}
-  #ov.ovc>.o11 .dq .dqi{font-size:11.5px}
-}
-/* 宽卡铺开：o5/o7 多列、o9 一行、o1 图表拉高 */
-@container (min-width:301px){
-  #ov.ovc>.o5.stiles{grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr))}
-  #ov.ovc>.o5 .stile{padding:9px 11px}
-  #ov.ovc>.o5 .stile .sb{height:26px;max-height:26px}
-  #ov.ovc>.o7 .qs .node{flex:1 1 clamp(140px,42cqi,200px)}
-  #ov.ovc>.o9 .ntp-r{flex-wrap:nowrap}
-  #ov.ovc>.o9 .ntp-b{flex:1 1 0}
-  #ov.ovc>.o1 .chartw{min-height:clamp(90px,36cqi,160px);margin:8px 5px 4px}
-  #ov.ovc>.o11 .dq svg{width:clamp(76px,26cqi,104px);height:clamp(76px,26cqi,104px)}
-  #ov.ovc>.o6 .heat .hc i{width:15px;height:15px}
-}
-/* v9.4.49 复验修正：宽卡环形图不压模式区、编辑手柄不裁 v、窄卡图例/拓扑不省略 */
-#ov.ovedit>.ovb{padding-bottom:16px!important}
-#ov.ovc>.o4 .vchip{padding-left:16px}
-@container (min-width:301px){
-  #ov.ovc>.o3 .mc-mode{flex:0 1 240px}
-  #ov.ovc>.o3 .mc-conn .dq svg{width:72px;height:72px}
-  #ov.ovc>.o3 .mc-conn .dq .dql{flex:0 1 180px;min-width:140px}
-}
-@container (max-width:300px){
-  #ov.ovc>.o3 .mc-conn .dq .dqi .cqn{flex:1;min-width:0;max-width:none}
-  #ov.ovc>.o9 .ntp-b span{white-space:normal;overflow:visible;text-overflow:clip}
-  #ov.ovc>.o1 .spd{max-width:100%}
-  #ov.ovc>.o1 .row{max-width:100%}
-}
-/* v9.4.49 复验修正2：o3 宽卡三段不重叠、o5 窄卡藏柱状图紧凑 */
-#ov.ovc>.o3 .dq{display:flex;align-items:center}
-#ov.ovc>.o3 .dq svg{flex:0 0 auto}
-@container (min-width:301px){
-  #ov.ovc>.o3 .mc-mode{flex:0 1 150px}
-  #ov.ovc>.o3 .mc-mode .seg{max-width:150px}
-  #ov.ovc>.o3 .mc-mode .seg button{padding:6px 4px;font-size:12.5px}
-  #ov.ovc>.o3 .mc-conn .dq svg{width:64px;height:64px}
-  #ov.ovc>.o3 .mc-conn .dq .dql{flex:1 1 130px;min-width:120px}
-}
-@container (max-width:300px){
-  #ov.ovc>.o5 .stile .sb{display:none}
-  #ov.ovc>.o5 .stile{flex-wrap:nowrap}
-}
-/* v9.4.49 复验修正3：导航与首排卡间距收紧、流量数字不裁底 */
-main:has(#ov.ovc){padding-top:6px}
-#ov.ovc{margin-top:0}
-#ov.ovc>.o1{overflow:visible}
-#ov.ovc>.o1 .spd{line-height:1.3;overflow:visible;padding-bottom:2px}
-#ov.ovc>.o1 .spd b{line-height:1.25}
 </style>
 </head>
 <body><div id="bgimg"></div><div id="bgdim"></div>
@@ -2437,7 +2167,9 @@ function renderHeat(px){const el=$('#heat');if(!el)return;
     <span class="hn">${esc(r.g.slice(0,-2))}</span><span class="hc">${r.ds.map(([n,d])=>`<i class="${heatCls(d)}" title="${esc(n)}：${dtxt(d)}"></i>`).join('')}</span><span class="hb ${dcls(r.best)}">${r.best!==undefined?r.best+' ms':r.dead?'超时':'--'}</span></div>`).join('')
     +`<div class="hl"><span>快</span><i class="h1"></i><i class="h2"></i><i class="h3"></i><i class="h4"></i><i class="h5"></i><span>慢</span><i class="h6"></i><span>超时</span><i class="h0"></i><span>未测</span></div>`}
 function heatGo(g){NF.r=g;NF.q='';const q=$('#nf-q');if(q)q.value='';go('节点')}
-// 概览卡片自定义布局：点「调整布局」后拖卡片左上角标签自由拖动，松手自动对齐补空、拖右下角调整宽度（按 12 列吸附）和高度。
+// 概览卡片自定义布局（v9.4.50 重做）：拖左上角标签换位置（松手自动对齐补空），拖四边/四角调大小。
+// 宽度按 12 列吸附；高度默认跟内容走，上下拖动只设最小高度——内容更高时自动长高不裁切，
+// 拖回内容高度以下即恢复自动高度（双击手柄也可恢复）。旧版保存的死高度在迁移时清掉。
 // 布局只存在本浏览器（localStorage shunt_ov_layout），换设备、清缓存互不影响；「恢复默认」回到原始排版。
 // 手机（≤720px）同样 12 列可调宽高；首次在手机开启时默认全宽（和旧单列观感一致），拖左右边缩小后其他卡片自动补空
 const OVL_KEY='shunt_ov_layout',OVL_IDS=['o1','o2','o3','o4','o5','o6','o7','o9','o10','o11'],
@@ -2446,11 +2178,12 @@ const OVL_KEY='shunt_ov_layout',OVL_IDS=['o1','o2','o3','o4','o5','o6','o7','o9'
 let OVL={on:false,edit:false,home:null,cfg:null};
 function ovlMinSp(){return innerWidth<=720?6:3}
 function ovlSanitize(c){if(!c||!Array.isArray(c.order))return null;
-  if(c.v!==2){delete c.pos;delete c.z;delete c.h; /* 9.4.25 旧布局：pos 是崩坏时捕获的，全部清掉回到网格流式排版 */
-    if(innerWidth<=720){c.w={};OVL_IDS.forEach(id=>c.w[id]=12);c.mw=1} /* 手机默认全宽堆叠 */
-    c.v=2}
+  if(c.v!==3){if(c.v!==2){delete c.pos;delete c.z; /* 9.4.25 旧布局：pos 是崩坏时捕获的，清掉回到网格流式 */
+      if(innerWidth<=720){c.w={};OVL_IDS.forEach(id=>c.w[id]=12);c.mw=1}}
+    delete c.h; /* v2 的 h 是死高度/上限，内容矮时留大片空白且上下拖不动，迁移清掉 */
+    c.v=3;OVL.migrated=true}
   c.w=c.w||{};OVL_IDS.forEach(id=>{const w=c.w[id];if(w!=null&&(!Number.isFinite(w)||w<ovlMinSp()||w>12))c.w[id]=innerWidth<=720?12:Math.max(3,Math.min(12,Math.round(w)||OVL_W[id]))});
-  if(c.h)OVL_IDS.forEach(id=>{const h=c.h[id];if(h!=null&&(!Number.isFinite(h)||h<80||h>1600))delete c.h[id]});
+  if(c.h)OVL_IDS.forEach(id=>{const h=c.h[id];if(h!=null&&(!Number.isFinite(h)||h<40||h>900))delete c.h[id]});
   if(c.pos){let ok=false;OVL_IDS.forEach(id=>{const q=c.pos[id];if(q&&Number.isFinite(q.x)&&Number.isFinite(q.y)){q.x=Math.max(0,Math.min(100,q.x));q.y=Math.max(0,Math.min(20000,q.y));ok=true}else if(q)delete c.pos[id]});if(!ok)delete c.pos}
   return c}
 function ovlLoad(){try{const c=ovlSanitize(JSON.parse(localStorage.getItem(OVL_KEY)||'null'));if(c){try{localStorage.setItem(OVL_KEY,JSON.stringify(c))}catch(e){}return c}}catch(e){}return null}
@@ -2461,26 +2194,36 @@ function ovlFlatten(){const ov=$('#ov');if(!ov||OVL.on)return;
   const c=OVL.cfg,order=c.order.filter(id=>OVL_IDS.includes(id));OVL_IDS.forEach(id=>{if(!order.includes(id))order.push(id)});c.order=order;
   order.forEach(id=>{const b=ovlBlock(id);if(!b)return;b.classList.add('ovb');b.dataset.ovk=id;ov.appendChild(b)});
   if(innerWidth<=720&&!c.mw&&!Object.keys(c.w||{}).length){c.w={};OVL_IDS.forEach(id=>c.w[id]=12);c.mw=1;ovlSave()}
-  ov.classList.add('ovc');OVL.on=true;
+  ov.classList.add('ovc');OVL.on=true;ovlObserve();
   if(c.pos&&Object.keys(c.pos).length)ov.classList.add('ovfree'); /* 只有用户真拖过的卡片才绝对定位，默认网格流式 */
-  ovlApply()}
+  ovlApply();if(OVL.migrated&&c.pos)requestAnimationFrame(()=>ovlAlign()) /* 迁移后卡变矮，旧坐标空带自动对齐补空 */}
 function ovlApply(){const c=OVL.cfg;if(!c)return;
-  OVL_IDS.forEach(id=>{const b=ovlBlock(id);if(!b)return;const sp=Math.max(ovlMinSp(),Math.min(12,c.w?.[id]||OVL_W[id]));b.style.setProperty('--ovs',sp);b.style.gridColumn='span '+sp;b.style.width='auto';b.style.maxWidth='none';b.style.setProperty('--ovfs',(Math.min(innerWidth<=720?1.05:1.3,0.55+sp*0.0625)*((c.h?.[id])?Math.max(.8,Math.min(1.25,c.h[id]/300)):1)).toFixed(3));
-    const h=c.h?.[id];if(h)b.style.setProperty('--ovhgt',h+'px');else b.style.removeProperty('--ovhgt');b.classList.toggle('ovfix',!!h);
+  OVL_IDS.forEach(id=>{const b=ovlBlock(id);if(!b)return;const sp=Math.max(ovlMinSp(),Math.min(12,c.w?.[id]||OVL_W[id]));b.style.setProperty('--ovs',sp);b.style.gridColumn='span '+sp;b.style.width='auto';b.style.maxWidth='none';
+    const h=c.h?.[id];if(h)b.style.setProperty('--ovmin',h+'px');else b.style.removeProperty('--ovmin');
     const pos=c.pos?.[id];if(pos){const wp=sp/12*100;pos.x=Math.max(0,Math.min(100-wp,pos.x||0));pos.y=Math.max(0,pos.y||0);
-      b.style.position='absolute';b.style.left=pos.x+'%';b.style.top=pos.y+'px';b.style.width=''; /* 宽度由 CSS 按 --ovs 计算，内联会被 width:auto!important 盖掉（9.4.25 崩坏根因） */b.style.zIndex=pos.z||1}});
+      b.style.position='absolute';b.style.left=pos.x+'%';b.style.top=pos.y+'px';b.style.width='';b.style.zIndex=pos.z||1}
+    ovlMeasure(b)});
   ovlHeight()}
-function ovlHeight(){const ov=$('#ov');if(!ov||!OVL.cfg?.pos)return;requestAnimationFrame(()=>{let mx=0;OVL_IDS.forEach(id=>{const b=ovlBlock(id),pos=OVL.cfg.pos[id];if(b&&pos)mx=Math.max(mx,pos.y+b.offsetHeight)});ov.style.height=(mx+64)+'px'})}
+/* 卡片实际像素宽写入 --ovw / data-ovw，内部字号列数按它适应（不用 @container 写自身） */
+function ovlMeasure(b){const w=b.offsetWidth;if(!w)return;
+  if(Math.abs((b._ovw||0)-w)>1){b._ovw=w;b.style.setProperty('--ovw',w+'px');b.dataset.ovw=w<300?'narrow':'wide'}}
+let OVL_RO=null;
+function ovlObserve(){if(OVL_RO||typeof ResizeObserver==='undefined')return;
+  OVL_RO=new ResizeObserver(es=>{es.forEach(e=>ovlMeasure(e.target));ovlHeight();
+    /* 数据加载后卡高变了，自由定位的旧坐标会留空带：防抖重新紧凑对齐（拖动中不打断） */
+    if(OVL.cfg?.pos&&!OVL.dragging){clearTimeout(OVL.at);OVL.at=setTimeout(()=>{if(!OVL.dragging)ovlAlign()},350)}});
+  OVL_IDS.forEach(id=>{const b=ovlBlock(id);if(b)OVL_RO.observe(b)})}
+function ovlHeight(){const ov=$('#ov');if(!ov||!OVL.cfg?.pos)return;requestAnimationFrame(()=>{let mx=0;OVL_IDS.forEach(id=>{const b=ovlBlock(id),pos=OVL.cfg.pos[id];if(b&&pos)mx=Math.max(mx,pos.y+b.offsetHeight)});ov.style.height=(mx+(OVL.edit?56:8))+'px'})}
 function ovlRestore(){if(!OVL.on)return;
   for(let i=OVL.home.length-1;i>=0;i--){const {b,p,n}=OVL.home[i];if(n&&n.parentNode===p)p.insertBefore(b,n);else p.appendChild(b)}
-  OVL.home.forEach(({b})=>{b.classList.remove('ovb','ovfix');b.style.removeProperty('--ovs');b.style.removeProperty('--ovhgt');b.style.gridColumn='';b.style.width='';b.style.maxWidth='';b.style.position='';b.style.left='';b.style.top='';b.style.zIndex='';delete b.dataset.ovk});
+  OVL.home.forEach(({b})=>{b.classList.remove('ovb');b.style.removeProperty('--ovs');b.style.removeProperty('--ovmin');b.style.removeProperty('--ovw');delete b.dataset.ovw;b._ovw=0;b.style.gridColumn='';b.style.width='';b.style.maxWidth='';b.style.position='';b.style.left='';b.style.top='';b.style.zIndex='';delete b.dataset.ovk});
   const ov=$('#ov');ov.classList.remove('ovc','ovfree');ov.style.height='';OVL.on=false}
 function ovlTop(){if(typeof TAB!=='undefined'&&TAB!=='概览')go('概览');ovlEdit(!OVL.edit)}
 function ovlBar(){const ov=$('#ov');if(!ov)return;let bar=$('#ovl-bar');
   const tb=$('#ovl-btn');if(tb){tb.querySelector('.tx').textContent=OVL.edit?'完成':'调整布局';tb.classList.toggle('on',OVL.edit)}
   if(!OVL.edit){if(bar)bar.remove();ov.classList.remove('ovedit');ovlDecorateAll();return}
   if(!bar){bar=document.createElement('div');bar.id='ovl-bar';bar.className='ovl-bar';ov.append(bar)}
-  bar.classList.add('on');bar.innerHTML=`<span class="mut small sp">拖卡片左上角标签自由拖动，松手自动对齐补空<span class="ovl-rzh">，拖四边/四角调整宽度和高度，双击角恢复自动高度</span></span>
+  bar.classList.add('on');bar.innerHTML=`<span class="mut small sp">拖卡片左上角标签自由拖动，松手自动对齐补空<span class="ovl-rzh">，拖四边/四角调整大小，双击恢复自动高度</span></span>
       <button class="btn g sm" onclick="ovlReset()">恢复默认</button><button class="btn sm" onclick="ovlEdit(false)">完成</button>`;
   ov.classList.add('ovedit');ovlDecorateAll()}
 // 给每张卡片装拖动标签+八向手柄。网站延迟卡 o5 本身就是渲染容器，testSites 定时
@@ -2504,9 +2247,7 @@ function ovlWatch(){if(OVL_OBS||typeof MutationObserver==='undefined')return;
     const need=ms.some(m=>[...m.removedNodes].some(n=>n.nodeType===1&&(n.classList?.contains('ovh')||n.classList?.contains('ovrz'))));
     if(!need)return;OVL_OBS_T=requestAnimationFrame(()=>{OVL_OBS_T=0;if(OVL.edit)ovlDecorateAll()})});
   const ov=$('#ov');if(ov)OVL_OBS.observe(ov,{childList:true,subtree:true})}
-function ovlEdit(on){if(on){if(!OVL.cfg)OVL.cfg={v:2,order:OVL_IDS.slice(),w:{},h:{}};ovlFlatten();ovlSave()}OVL.edit=!!on;ovlBar();
-  /* 进调整模式每张卡多 32px 顶部内边距，自由定位的旧坐标会互相重叠：按当前高度重新对齐一次 */
-  if(OVL.cfg?.pos)requestAnimationFrame(()=>ovlAlign());ovlRedraw()}
+function ovlEdit(on){if(on){if(!OVL.cfg)OVL.cfg={v:3,order:OVL_IDS.slice(),w:{},h:{}};ovlFlatten();ovlSave()}OVL.edit=!!on;ovlBar();ovlRedraw()}
 function ovlReset(){OVL.edit=false;OVL.cfg=null;try{localStorage.removeItem(OVL_KEY)}catch(e){}ovlRestore();ovlBar();ovlRedraw();toast('已恢复默认布局')}
 function ovlRedraw(){clearTimeout(OVL.t);OVL.t=setTimeout(()=>dispatchEvent(new Event('resize')),60)}
 function ovlOrder(){OVL.cfg.order=[...$('#ov').children].map(x=>x.dataset?.ovk).filter(Boolean);ovlSave()}
@@ -2518,38 +2259,46 @@ function ovlCapturePos(){const ov=$('#ov'),c=OVL.cfg,or=ov.getBoundingClientRect
 
 // 调整后自动对齐：x 吸附 12 列网格、y 吸附 6px 并与邻卡边缘对齐，再向上紧凑补空（不重叠）
 function ovlAlign(){const ov=$('#ov'),c=OVL.cfg;if(!ov||!c?.pos)return;
-  const gap=innerWidth<=720?6:8,items=OVL_IDS.filter(id=>c.pos[id]&&ovlBlock(id)).map(id=>{
+  const gap=innerWidth<=720?4:6,items=OVL_IDS.filter(id=>c.pos[id]&&ovlBlock(id)).map(id=>{
     const b=ovlBlock(id),sp=Math.max(ovlMinSp(),Math.min(12,c.w?.[id]||OVL_W[id])),p=c.pos[id];
     p.x=Math.max(0,Math.min(12-sp,Math.round(p.x/100*12)))/12*100; /* 列吸附=左右边缘对齐 */
-    p.y=Math.max(0,Math.round((p.y||0)/6)*6);
-    if(c.h?.[id])c.h[id]=Math.max(80,Math.round(c.h[id]/6)*6);
-    return{id,p,sp,h:b.offsetHeight||120}}).sort((a,b)=>a.p.y-b.p.y||a.p.x-b.p.x);
+    p.y=Math.max(0,Math.round((p.y||0)/2)*2);
+    return{id,p,sp,h:b.offsetHeight}}).sort((a,b)=>a.p.y-b.p.y||a.p.x-b.p.x);
+  if(items.some(it=>!it.h)){requestAnimationFrame(()=>ovlAlign());return} /* 卡还没渲染出高度时别按假高度排，下一帧再对齐 */
   const placed=[];
   items.forEach(it=>{let y=0; /* 紧凑补空：放到不与已排卡片重叠的最小 y */
     /* y 必须严格递增：旧版 Math.round 吸附可能把 y 舍回原值（如阈值 97 舍成 96），
        hit 条件永远成立 → 死循环，点完成/◀▶/松手就整页卡死（9.4.28 真机） */
     for(let guard=0;guard<500;guard++){const hit=placed.find(q=>it.p.x<q.p.x+q.sp/12*100&&q.p.x<it.p.x+it.sp/12*100&&y<q.p.y+q.h+gap&&q.p.y<y+it.h+gap);
-      if(!hit)break;y=Math.max(y+gap,Math.ceil((hit.p.y+hit.h+gap)/6)*6)}
+      if(!hit)break;y=Math.max(y+gap,Math.ceil((hit.p.y+hit.h+gap)/2)*2)}
     it.p.y=y;placed.push(it)});
   ovlApply();ovlSave()}
 function ovlDrag(ev,b){ev.preventDefault();try{ev.target.setPointerCapture(ev.pointerId)}catch(e){}
   const ov=$('#ov'),id=b.dataset.ovk,c=OVL.cfg;if(!c.pos||!c.pos[id])ovlCapturePos();const p0={...(c.pos[id]||{x:0,y:0})},x0=ev.clientX,y0=ev.clientY,sp=c.w?.[id]||OVL_W[id];
-  c.pos[id]={...p0,z:(c.z=(c.z||10)+1)};b.classList.add('ovdrag');
+  c.pos[id]={...p0,z:(c.z=(c.z||10)+1)};OVL.dragging=true;b.classList.add('ovdrag');
   const mv=e=>{c.pos[id].x=Math.max(0,Math.min(100-sp/12*100,p0.x+(e.clientX-x0)/Math.max(1,ov.clientWidth)*100));
       c.pos[id].y=Math.max(0,p0.y+e.clientY-y0);ovlApply()},
-    up=()=>{removeEventListener('pointermove',mv);removeEventListener('pointerup',up);removeEventListener('pointercancel',up);b.classList.remove('ovdrag');ovlAlign();ovlRedraw()};
+    up=()=>{removeEventListener('pointermove',mv);removeEventListener('pointerup',up);removeEventListener('pointercancel',up);b.classList.remove('ovdrag');OVL.dragging=false;ovlAlign();ovlRedraw()};
   addEventListener('pointermove',mv);addEventListener('pointerup',up);addEventListener('pointercancel',up)}
-// 调大小：宽度按 12 列吸附（最少 3 列），高度按像素（最少 80px）
+// 调大小：宽度按 12 列吸附；高度只设最小高度（内容更高自动长高，拖回内容高以下恢复自动）
 function ovlResize(ev,b,dir='se'){ev.preventDefault();ev.stopPropagation();try{ev.target.setPointerCapture(ev.pointerId)}catch(e){}const ov=$('#ov'),id=b.dataset.ovk,r0=b.getBoundingClientRect(),
-    gap=parseFloat(getComputedStyle(ov).columnGap)||16,col=(ov.clientWidth-gap*11)/12,x0=ev.clientX,y0=ev.clientY;
-  OVL.cfg.w=OVL.cfg.w||{};OVL.cfg.h=OVL.cfg.h||{};b.classList.add('ovdrag');
+    gap=parseFloat(getComputedStyle(ov).columnGap)||6,col=(ov.clientWidth-gap*11)/12,x0=ev.clientX,y0=ev.clientY;
+  OVL.cfg.w=OVL.cfg.w||{};OVL.cfg.h=OVL.cfg.h||{};OVL.dragging=true;b.classList.add('ovdrag');
+  let prevW=r0.width,prevH=r0.height;
   const mv=e=>{const dx=e.clientX-x0,dy=e.clientY-y0;
-      if(dir.includes('e')||dir.includes('w')){const w=r0.width+(dir.includes('e')?dx:-dx),s=Math.max(ovlMinSp(),Math.min(12,Math.round((w+gap)/(col+gap))));
-        if(dir.includes('w')&&OVL.cfg.pos?.[id])OVL.cfg.pos[id].x=Math.max(0,(OVL.cfg.pos[id].x||0)-((s-(OVL.cfg.w[id]||OVL_W[id]))/12*100));OVL.cfg.w[id]=s}
-      if((dir.includes('s')||dir.includes('n'))&&Math.abs(dy)>4){const nh=Math.max(80,Math.round(r0.height+(dir.includes('s')?dy:-dy)));
-        if(dir.includes('n')&&OVL.cfg.pos?.[id])OVL.cfg.pos[id].y=Math.max(0,(OVL.cfg.pos[id].y||0)-(nh-(OVL.cfg.h[id]||r0.height)));OVL.cfg.h[id]=nh}
-      ovlApply();ovlRedraw()},
-    up=()=>{removeEventListener('pointermove',mv);removeEventListener('pointerup',up);removeEventListener('pointercancel',up);b.classList.remove('ovdrag');ovlAlign();ovlSave();ovlRedraw()};
+      if(dir.includes('e')||dir.includes('w')){const w=r0.width+(dir.includes('e')?dx:-dx),sp=Math.max(ovlMinSp(),Math.min(12,Math.round((w+gap)/(col+gap))));
+        OVL.cfg.w[id]=sp;ovlApply();
+        if(dir.includes('w')&&OVL.cfg.pos?.[id]){OVL.cfg.pos[id].x=Math.max(0,(OVL.cfg.pos[id].x||0)-(b.offsetWidth-prevW)/Math.max(1,ov.clientWidth)*100);ovlApply()}
+        prevW=b.offsetWidth}
+      if(dir.includes('s')||dir.includes('n')){const nh=Math.max(40,Math.min(900,Math.round(r0.height+(dir.includes('s')?dy:-dy))));
+        OVL.cfg.h[id]=nh;ovlApply();
+        if(dir.includes('n')&&OVL.cfg.pos?.[id]){OVL.cfg.pos[id].y=Math.max(0,(OVL.cfg.pos[id].y||0)-(b.offsetHeight-prevH));ovlApply()}
+        prevH=b.offsetHeight}
+      ovlRedraw()},
+    up=()=>{removeEventListener('pointermove',mv);removeEventListener('pointerup',up);removeEventListener('pointercancel',up);b.classList.remove('ovdrag');OVL.dragging=false;
+      /* 最小高度低于内容自然高 = 自动高度，清掉保存值，免得以后内容变矮还撑着 */
+      if(OVL.cfg.h?.[id]&&b.offsetHeight>OVL.cfg.h[id]+2){delete OVL.cfg.h[id];ovlApply()}
+      ovlAlign();ovlSave();ovlRedraw()};
   addEventListener('pointermove',mv);addEventListener('pointerup',up);addEventListener('pointercancel',up)}
 (function(){OVL.cfg=ovlLoad();if(OVL.cfg)ovlFlatten();ovlBar();ovlWatch()})();
 addEventListener('resize',()=>{if(OVL.on)ovlApply()});
