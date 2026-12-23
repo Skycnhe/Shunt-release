@@ -1290,6 +1290,8 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
       <input id="cg-ssearch" placeholder="搜索订阅节点，点击勾选 / 取消" style="width:100%;margin-top:8px" oninput="renderCGSPick()">
       <div class="pickbox"><div id="cg-spick"></div></div>
       <div class="lbl">按正则筛选全部节点（可选，匹配的节点追加在成员之后）</div>
+      <div class="lbl">动态组关键词（可选，逗号分隔；名字命中的节点自动进组，订阅更新后自动增减，与手动成员取并集）</div>
+      <div class="row"><input id="cg-keywords" placeholder="如 日本,JP" class="sp" oninput="previewCG()"><select id="cg-kwmode" onchange="previewCG()" title="多个关键词的匹配方式"><option value="any">命中任一</option><option value="all">全部命中</option></select></div>
       <div class="row"><input id="cg-filter" placeholder="如 (?i)美国|US|日本" class="sp" oninput="previewCG()"><label class="row mut small" style="gap:4px"><input type="checkbox" id="cg-subs" onchange="previewCG()"> 包含订阅节点</label></div>
       <div id="cg-prev" class="mut small" style="margin-top:4px"></div>
       <div class="opt mt"><div class="sp"><div class="t">加入分流组候选</div><div class="dsc">出现在 YouTube / Google / Telegram / AI / Netflix / 漏网之鱼 的下拉里；开启时不能再引用这些分流组（会循环），但可以引用「🚀 节点选择」</div></div><label class="sw sm"><input type="checkbox" id="cg-expose"><span></span></label></div>
@@ -2353,14 +2355,14 @@ function renderCGList(){const ix=snIndex();$('#cg-list').innerHTML=(GI.custom||[
     const mem=[g.proxies.slice(0,3).map(esc).join('、')+(g.proxies.length>3?` 等 ${g.proxies.length} 项`:''),sn.length?`订阅节点 ${sn.length} 个`+(bad?` <span class="bad">（${bad} 个已失效）</span>`:''):''].filter(Boolean).join('<br>');
     const ex=GI.meta[g.name];return `<tr><td class="w" style="min-width:120px"><b style="font-weight:600">${g.icon?`<img class="gico" style="width:18px;height:18px;vertical-align:-4px;margin-right:4px" src="${esc(g.icon)}" onerror="this.remove()">`:''}${esc(g.name)}</b>${g.expose?'':'<div class="mut small">不加入分流组候选</div>'}</td>
     <td><span class="tag ${TYC[g.type]}">${TYN[g.type]}</span>${g.type==='load-balance'?`<div class="mut small">${LBS[g.strategy]||''}</div>`:''}${ex&&ex.sb_from?`<div class="warn small">${ex.sb_from==='load-balance'?'官方 sing-box 下按自动测速（换魔改版内核可聚合）':'sing-box 下按自动测速（编辑勾选「主备优先」可按顺序主备切换）'}</div>`:''}${g.type==='fallback'&&g.priority?`<div class="mut small">主备优先：按成员顺序${ex&&ex.sb_failover?'（sing-box：面板探活切换）':''}</div>`:''}</td>
-    <td class="w small" style="max-width:260px">${mem||''}${g.filter?`${mem?'<br>':''}<span class="mut">正则：</span><code>${esc(g.filter)}</code>${g.subs?'':' <span class="mut">（仅手动节点）</span>'}`:''}${ex?'':'<div class="warn small">未生效</div>'}</td>
+    <td class="w small" style="max-width:260px">${mem||''}${g.keywords?`${mem?'<br>':''}<span class="mut">动态关键词${g.kw_mode==='all'?'（全部命中）':''}：</span><code>${esc(g.keywords)}</code> <span class="mut">当前命中 ${(GI.meta[g.name]||{}).kw_count??'-'} 个</span>${g.subs?'':' <span class="mut">（仅手动节点）</span>'}`:''}${g.filter?`${mem||g.keywords?'<br>':''}<span class="mut">正则：</span><code>${esc(g.filter)}</code>${g.subs?'':' <span class="mut">（仅手动节点）</span>'}`:''}${ex?'':'<div class="warn small">未生效</div>'}</td>
     <td>${cgRefs(g.name)}</td><td style="text-align:right;white-space:nowrap"><button class="btn g sm" onclick="editCG(${i})">编辑</button> <button class="btn r sm" onclick="delCG(${i})">删除</button></td></tr>`}).join('')
     ||'<tr><td colspan="5" class="mut">还没有自定义策略组。例如：把美国和日本节点合成一个「🎯 美日均衡」负载均衡组，或建一个「🎮 游戏」组给规则引用</td></tr>'}
-function newCG(){CGF={orig:'',name:'',icon:'',type:'select',proxies:[],sub_nodes:[],filter:'',subs:true,expose:true,strategy:'consistent-hashing',interval:'',tolerance:'',priority:true};openCG('新建策略组')}
+function newCG(){CGF={orig:'',name:'',icon:'',type:'select',proxies:[],sub_nodes:[],filter:'',keywords:'',kw_mode:'any',subs:true,expose:true,strategy:'consistent-hashing',interval:'',tolerance:'',priority:true};openCG('新建策略组')}
 function editCG(i){const g=GI.custom[i];CGF=JSON.parse(JSON.stringify(Object.assign({strategy:'consistent-hashing',interval:'',tolerance:''},g,{orig:g.name})));
   if(!Array.isArray(CGF.sub_nodes))CGF.sub_nodes=[];if(!CGF.interval)CGF.interval='';if(CGF.tolerance==null)CGF.tolerance='';openCG('编辑策略组：'+g.name)}
 function openCG(t){$('#cg-title').textContent=t;$('#cg-form').classList.remove('hide');$('#cg-name').value=CGF.name;$('#cg-icon').value=CGF.icon||'';
-  $('#cg-filter').value=CGF.filter||'';$('#cg-subs').checked=CGF.subs!==false;$('#cg-expose').checked=CGF.expose!==false;$('#cg-search').value='';$('#cg-ssearch').value='';
+  $('#cg-filter').value=CGF.filter||'';$('#cg-keywords').value=CGF.keywords||'';$('#cg-kwmode').value=CGF.kw_mode==='all'?'all':'any';$('#cg-subs').checked=CGF.subs!==false;$('#cg-expose').checked=CGF.expose!==false;$('#cg-search').value='';$('#cg-ssearch').value='';
   $('#cg-st').value=CGF.strategy==='round-robin'?'round-robin':'consistent-hashing';$('#cg-int').value=CGF.interval||'';$('#cg-tol').value=CGF.tolerance==null?'':CGF.tolerance;
   cgType();renderCGChosen();renderCGSChosen();previewCG();$('#cg-form').scrollIntoView({behavior:'smooth',block:'start'})}
 function cgType(){segv('#cg-type',CGF.type,v=>{CGF.type=v;cgType()});const t=CGF.type;$('#cg-adv').classList.toggle('hide',t==='select');
@@ -2390,11 +2392,11 @@ function cgSDel(i){CGF.sub_nodes.splice(i,1);renderCGSChosen()}
 function cgAdd(n){if(!CGF.proxies.includes(n))CGF.proxies.push(n);renderCGChosen()}
 function cgDel(i){CGF.proxies.splice(i,1);renderCGChosen()}
 function cgMove(i){const a=CGF.proxies;[a[i-1],a[i]]=[a[i],a[i-1]];renderCGChosen()}
-function previewCG(){clearTimeout(_pv);_pv=setTimeout(async()=>{const f=$('#cg-filter').value.trim();if(!f){$('#cg-prev').textContent='';return}
-  try{const r=await api('/api/groups/preview','POST',{filter:f,subs:$('#cg-subs').checked});
+function previewCG(){clearTimeout(_pv);_pv=setTimeout(async()=>{const f=$('#cg-filter').value.trim(),kw=$('#cg-keywords').value.trim();if(!f&&!kw){$('#cg-prev').textContent='';return}
+  try{const r=await api('/api/groups/preview','POST',{filter:f,keywords:kw,kw_mode:$('#cg-kwmode').value,subs:$('#cg-subs').checked});
     $('#cg-prev').innerHTML=`匹配 <b>${r.total}</b> / ${r.of} 个节点`+(r.matched.length?'：'+r.matched.slice(0,12).map(esc).join('、')+(r.total>12?' …':''):'')}
   catch(e){$('#cg-prev').innerHTML=`<span class="bad">${esc(e.message)}</span>`}},300)}
-async function saveCG(){const b=Object.assign({},CGF,{name:$('#cg-name').value.trim(),icon:$('#cg-icon').value.trim(),filter:$('#cg-filter').value.trim(),
+async function saveCG(){const b=Object.assign({},CGF,{name:$('#cg-name').value.trim(),icon:$('#cg-icon').value.trim(),filter:$('#cg-filter').value.trim(),keywords:$('#cg-keywords').value.trim(),kw_mode:$('#cg-kwmode').value,
     subs:$('#cg-subs').checked,expose:$('#cg-expose').checked,strategy:$('#cg-st').value,interval:+$('#cg-int').value||0,tolerance:$('#cg-tol').value===''?null:+$('#cg-tol').value,priority:CGF.type==='fallback'&&$('#cg-prio').checked});
   if(!b.name)return toast('请填写名称');const btn=$('#cg-save');btn.disabled=true;
   try{toast('正在校验并应用…');const j=await api('/api/groups','POST',b);toast(j.message);closeCG();await loadGroupsPage()}catch(e){toast(e.message)}btn.disabled=false}
