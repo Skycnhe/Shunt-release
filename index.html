@@ -1431,6 +1431,48 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
 @container (max-width:300px){.ovb .stile .sb{order:0;flex:1 1 auto}.ovb .stile .si{flex:none}}
 @container (max-width:300px){.ovb.o1 .lg{display:none}}
 #ov.ovc>.o1{overflow:hidden}
+
+/* v9.4.48 真机截图残留修复（用户更新 9.4.47 后实报）。
+   根因：.ovfix 的 flex-direction:column 污染了本身是横向布局的卡（o4 系统状态条被压成
+   左窄列+右大空白、文字被裁）；固定高度与内容不匹配（o3 环形图裁半、o9 底部大空白、
+   o10 底部文字裁切）；o7 组标签 flex 压缩互相压字；o2 窄卡链路标签截断。
+   修法：固定高度改「内容高为上限自适应收紧」（height:auto + max-height:保存高，
+   内容驱动的 o9/o10 不封顶）；o4 改横向 flex 铺开；o3 宽卡模式/环形图并排不换行；
+   o7 标签换行；o2 链路图标字号缩小。只作用于自定义布局（#ov.ovc），默认布局不变。 */
+#ov.ovc>.ovb.ovfix{height:auto;max-height:var(--ovhgt)}
+#ov.ovc>.o9.ovfix,#ov.ovc>.o10.ovfix{max-height:none}
+#ov.ovc>.o4.hstats{display:flex;flex-direction:row;flex-wrap:wrap;gap:5px;align-content:start}
+#ov.ovc>.o4 .chip{flex:1 1 max(84px,30%);min-width:0;padding:6px 9px}
+#ov.ovc>.o4 .chip .k{white-space:normal;overflow-wrap:anywhere}
+#ov.ovc>.o4 .chip b{white-space:normal;overflow-wrap:anywhere}
+#ov.ovc>.o3.g4{grid-template-rows:minmax(0,1fr)}
+#ov.ovc>.o3 .modeconn{height:100%;min-height:0;align-content:center}
+#ov.ovc>.o3 .mc-conn .dq svg{width:clamp(54px,18cqi,76px);height:clamp(54px,18cqi,76px);flex:none}
+#ov.ovc>.o3 .mc-conn .dq .dql{flex:1 1 96px}
+@container (min-width:301px){
+  #ov.ovc>.ovb .stat.modeconn{flex-wrap:nowrap}
+  #ov.ovc>.ovb .mc-mode{flex:0 1 auto;min-width:0}
+  #ov.ovc>.ovb .mc-conn{flex:1 1 auto;min-width:0;margin-left:auto;width:auto}
+  #ov.ovc>.ovb .mc-conn .dq{flex-wrap:nowrap}
+  #ov.ovc>.ovb .modeconn .seg button{padding:5px 8px}
+}
+#ov.ovc>.ovb .qs-tabs{display:flex;flex-wrap:wrap;overflow:visible;gap:2px}
+#ov.ovc>.ovb .qs-tabs button{flex:0 1 auto;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;padding:4px 8px}
+#ov.ovc>.o2 .route{grid-template-columns:repeat(4,minmax(0,1fr));gap:3px;padding:8px 2px 6px}
+#ov.ovc>.o2 .rt-i{width:28px;height:28px;border-radius:9px;margin-bottom:2px}
+#ov.ovc>.o2 .rt-n b{font-size:10.5px}
+#ov.ovc>.o2 .rt-n small{font-size:9.5px}
+#ov.ovc>.o2 .ipr{flex-wrap:wrap}
+#ov.ovc>.o2 .ipr b{min-width:0;overflow:hidden;text-overflow:ellipsis}
+#ov.ovc>.o9 #ovtp-body{max-height:none}
+#ov.ovc>.o9 .ntp{gap:6px}
+#ov.ovc>.o10 #wd-events{overflow:visible;padding-bottom:2px}
+@container (max-width:300px){
+  #ov.ovc>.o2 .route{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 3px}
+  #ov.ovc>.o2 .rt-n b{font-size:11px}
+  #ov.ovc>.o2 .rt-n small{font-size:10px}
+}
+#ov.ovc>.o2 .ipr b{flex:1 1 auto;font-size:clamp(11px,3.4cqi,13px);letter-spacing:0}
 </style>
 </head>
 <body><div id="bgimg"></div><div id="bgdim"></div>
