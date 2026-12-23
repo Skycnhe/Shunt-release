@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.4.43"
+PANEL_VERSION = "9.4.44"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -402,7 +402,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.4.43"
+PANEL_VERSION = "9.4.44"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -15432,7 +15432,7 @@ class NodesAPI:
         devs = {(x.get("metadata") or {}).get("sourceIP") for x in conns}
         devs.discard(None)
         devs.discard("")
-        return self.send(200, {"count": len(conns), "devices": len(devs)})
+        return self.send(200, {"count": len(conns), "devices": len(devs), "by": conn_segments(conns)})
 
     @api_route("/api/live", "GET")
     def api_live_get(self, m, p, b, q):
@@ -15481,6 +15481,23 @@ class NodesAPI:
     def api_ipinfo_get(self, m, p, b, q):
         from .ipinfo import get_ipinfo
         return self.send(200, get_ipinfo())
+
+
+def conn_segments(conns, top=4):
+    """活动连接按出站分段（概览环形图）：连接 chains 第一个是实际拨号的节点、最后一个是规则命中的分流组
+    （honk Clash 兼容 /connections，已翻译成面板组名）。节点是 DIRECT / REJECT 的归「直连」「拦截」，
+    其余按分流组计；前 top 个组单列，剩下合成「其他」。返回 [[名称, 数量], ...]，按数量从多到少"""
+    cnt = {}
+    for x in conns:
+        ch = [c for c in (x.get("chains") or []) if isinstance(c, str) and c]
+        leaf = ch[0] if ch else ""
+        key = "直连" if leaf in ("DIRECT", "direct") else "拦截" if leaf in ("REJECT", "block") else (ch[-1] if ch else "其他")
+        cnt[key] = cnt.get(key, 0) + 1
+    other = cnt.pop("其他", 0)
+    rows = sorted(cnt.items(), key=lambda kv: -kv[1])
+    other += sum(v for _, v in rows[top:])
+    rows = rows[:top] + ([("其他", other)] if other else [])
+    return [[k, v] for k, v in rows]
 '''
 _SRC['shunt.webapi_subs'] = '''"""HTTP 接口：订阅增删、更新、订阅节点移除 / 恢复（类 H 的一部分，由 webapi.H 继承）"""
 import re

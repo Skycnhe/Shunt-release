@@ -1008,6 +1008,16 @@ header::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:1px
 .mc-conn .k,.mc-conn .s{white-space:nowrap}.mc-conn .v{margin:0}.mc-conn .s{margin:0}
 .mc-conn .ring.sm{position:static;transform:none;flex:none}
 @media (max-width:720px){#ov .g4 .stat.modeconn{gap:8px;padding:10px 12px}.mc-conn{gap:6px}.mc-conn .ring.sm{width:36px;height:36px}}
+/* v9.4.44 活动连接环形图（同 DNS 查询结果卡）：桌面在代理模式卡右侧，手机换行到模式下方占满一行 */
+.mc-conn .dq{margin:0;gap:16px;flex-wrap:nowrap}
+.mc-conn .dq svg{width:96px;height:96px}
+.mc-conn .dq .dql{flex:none;min-width:200px;gap:5px}
+.mc-conn .dq .dqi{font-size:12.5px;gap:6px}
+.mc-conn .dq .dqi .cqn{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:10em;min-width:0}
+.mc-conn .dq .dqi span.mut{min-width:34px}
+@media (max-width:720px){#ov .g4 .stat.modeconn{flex-wrap:wrap;grid-column:1/-1}.mc-conn{margin-left:0;width:100%}
+  .mc-conn .dq .dqi .cqn{flex:1;max-width:none}
+  .mc-conn .dq{gap:12px;width:100%}.mc-conn .dq svg{width:84px;height:84px}.mc-conn .dq .dql{flex:1;min-width:0}}
 /* 当前出口：延迟环 + 节点名，下面是「设备 → 分流组 → 节点 → 出口 IP」链路 */
 .exhero{display:flex;align-items:center;gap:16px;margin-top:14px;min-width:0}
 .exmain{flex:1;min-width:0}.exhero .exn{margin-top:0;flex-wrap:wrap;row-gap:4px}.exhero .exn b{max-width:100%}.exhero .exd{flex:0 1 auto;min-width:0}
@@ -1378,7 +1388,7 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
         </div></div>
     </div>
     <div class="o3 grid g4" style="margin-bottom:16px">
-      <div class="card stat modeconn" style="margin:0"><div class="mc-mode"><div class="k kpz">代理模式<button class="pzb" id="pause-btn" onclick="togglePause()" title="所有设备临时直连排障，核心不停、不断网；恢复时回到原来的模式">暂停代理</button></div><div class="seg" id="mode" style="margin-top:8px"><button data-m="rule">规则</button><button data-m="global">全局</button><button data-m="direct">直连</button></div></div><div class="mc-conn"><div class="k">活动连接</div><div class="v" id="s-conn">-</div><div class="s" id="s-devs"></div></div></div>
+      <div class="card stat modeconn" style="margin:0"><div class="mc-mode"><div class="k kpz">代理模式<button class="pzb" id="pause-btn" onclick="togglePause()" title="所有设备临时直连排障，核心不停、不断网；恢复时回到原来的模式">暂停代理</button></div><div class="seg" id="mode" style="margin-top:8px"><button data-m="rule">规则</button><button data-m="global">全局</button><button data-m="direct">直连</button></div></div><div class="mc-conn" id="mc-conn"><div class="dq dqc"><svg viewBox="0 0 132 132" id="cq-svg"><circle r="52" cx="66" cy="66" fill="none" stroke="var(--line)" stroke-width="16"/><text x="66" y="62" text-anchor="middle" font-size="22" font-weight="700" fill="currentColor" id="s-conn">-</text><text x="66" y="82" text-anchor="middle" font-size="11" fill="currentColor" opacity=".6">条连接</text></svg><div class="dql" id="cq-leg"><div class="mut small" id="s-devs"></div></div></div></div></div>
     </div>
         <div class="o4 hstats sysbar" aria-label="系统信息">
       <div class="chip up dup" title="当前上传速率"><span class="k"><i>↑</i> 上传</span><b id="h-up">-</b></div>
@@ -2290,8 +2300,19 @@ async function tickOnce(){
     try{const c=await api('/api/conns');CONNS=c.connections||[];showConnStat(CONNS.length,new Set(CONNS.map(x=>x.metadata?.sourceIP).filter(Boolean)).size);
       renderConns(CONNS)}catch(e){$('#s-conn').textContent='-'}}
   else if(TAB==='概览'&&_cn%3===0){ // 概览只要两个数字：走轻量的 /api/conns/stats，不再拉完整连接列表
-    try{const s=await api('/api/conns/stats');showConnStat(s.count,s.devices)}catch(e){$('#s-conn').textContent='-'}}}
-function showConnStat(n,d){setNum($('#s-conn'),String(n));$('#s-devs').textContent=d+' 台设备';ringConns(n);if(TAB==='概览')renderRoute()}
+    try{const s=await api('/api/conns/stats');showConnStat(s.count,s.devices,s.by)}catch(e){$('#s-conn').textContent='-'}}}
+function showConnStat(n,d,by){const c=$('#s-conn');if(c)c.textContent=String(n);$('#s-devs').textContent=d+' 台设备';if(by)renderConnRing(n,by);if(TAB==='概览')renderRoute()}
+// 概览「活动连接」环形图（与 DNS 查询结果同款）：外圈按出站分段——实际走直连 / 被拦截的单独算，其余按规则命中的分流组（后端 /api/conns/stats 的 by）
+const CQ_COL=['#2f6fed','#af52de','#ff9f0a','#14b8a6','#8e8e93'];
+function renderConnRing(n,by){const svg=$('#cq-svg'),leg=$('#cq-leg');if(!svg||!leg)return;const T=by.reduce((a,x)=>a+x[1],0);let k=0;
+  const parts=by.map(([name,v])=>[name,v,name==='直连'?cssv('--ok'):name==='拦截'?cssv('--bad'):name==='其他'?'#8e8e93':CQ_COL[k++%4]]);
+  const R=52,C=2*Math.PI*R,g=parts.length>1?2:0;let off=0;
+  svg.querySelectorAll('.cq-a').forEach(x=>x.remove());
+  if(T)parts.forEach(([,v,col])=>{const l=v/T*C,a=document.createElementNS('http://www.w3.org/2000/svg','circle');
+    [['class','cq-a'],['r',R],['cx',66],['cy',66],['fill','none'],['stroke',col],['stroke-width',16],['stroke-dasharray',Math.max(l-g,0.1).toFixed(2)+' '+C.toFixed(2)],['stroke-dashoffset',(-off).toFixed(2)],['transform','rotate(-90 66 66)']].forEach(([a1,v1])=>a.setAttribute(a1,v1));
+    svg.insertBefore(a,svg.querySelector('text'));off+=l});
+  const devs=$('#s-devs').outerHTML;
+  leg.innerHTML=(T?parts.map(([name,v,col])=>`<div class="dqi" title="${esc(name==='直连'?'实际直连出去的连接（含规则直连、组内回落直连）':name==='拦截'?'被拦截（block）的连接':name==='其他'?'其余分流组合计':'规则命中「'+name+'」、经节点出去的连接')}"><i style="background:${col}"></i><span class="cqn">${esc(name)}</span><b>${v}</b><span class="mut">${(v/T*100).toFixed(0)}%</span></div>`).join(''):'<div class="mut small">当前没有活动连接</div>')+devs}
 // 站点延迟：每个站点一张卡片，图标 + 最近 30 次延迟柱状图 + 当前值；柱高按 max(300ms, 近期最大值) 缩放，超时为满高红柱
 const SITE_SVG='<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.8 3.2 2.8 14.8 0 18M12 3c-2.8 3.2-2.8 14.8 0 18"/></svg>';
 function favFail(im){const p=im.parentNode;p.classList.add('nf');p.innerHTML=esc(p.dataset.l)||SITE_SVG}
