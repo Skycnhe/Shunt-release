@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.4.41"
+PANEL_VERSION = "9.4.42"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -398,7 +398,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.4.41"
+PANEL_VERSION = "9.4.42"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -11674,6 +11674,8 @@ class AdStats:
     RX = re.compile(r"([a-z0-9_\\-]+(?:\\.[a-z0-9_\\-]+)+).*?\\b(?:block|reject)\\b", re.I)
     RX_ALL = re.compile(r"\\b(?:match|routing|outbound|dial)\\b", re.I)
     RX_ROUTE = re.compile(r"DNS request route selected qtype=(\\d+) action=(\\w+)")
+    RX_OUTCOME = re.compile(r"DNS resolution outcome status=(\\w+) class=(\\w+) provenance=(\\w+)")
+    PEND_MAX = 64  # 等结果的查询最多记这么多（结果行丢了也不会无限增长）
     REQ_BATCH = 100  # req 计数攒批：攒够这么多行或持锁时一次性合并，减少逐行加锁
 
     def __init__(self):
@@ -11683,8 +11685,11 @@ class AdStats:
         self.data.setdefault("hours", {})
         self.data.setdefault("dns5", {})
         self.dns_recent = deque(self.data.get("dns_recent") or [], maxlen=60)  # 最近 60 次原始耗时，刚启动时画曲线用
-        # 最近 100 条 DNS 查询结果：c 缓存命中 / u 上游应答 / n 查无此名 / f 其他失败
-        self.dnsq = deque(str(self.data.get("dnsq") or "")[-100:], maxlen=100)
+        # 最近 100 条 DNS 查询结果：c 缓存命中 / u 上游应答 / n 上游真实 NXDOMAIN / b 规则拦截（去广告、自定义 REJECT）/
+        # a IPv6 关闭不解析 AAAA（qtype(aaaa) -> reject）/ f 查询失败。v9.4.42 前的 n 其实是全部 Reject（含 AAAA），
+        # 语义不同，旧记录丢弃重新统计（dnsq_v）
+        self.dnsq = deque(str(self.data.get("dnsq") or "")[-100:] if self.data.get("dnsq_v") == 2 else "", maxlen=100)
+        self._dnsq_pend = []  # 还在等结果的上游查询在 dnsq 里距末尾的位置（1 = 最后一条），按先后顺序配对结果行
         self.saved = time.time()
         self._req_batch = 0  # 未持锁攒批的 req 增量（sink 系单线程调用，无竞争）
 
@@ -11694,6 +11699,7 @@ class AdStats:
             self._merge_req_locked()
             self.data["dns_recent"] = list(self.dns_recent)
             self.data["dnsq"] = "".join(self.dnsq)
+            self.data["dnsq_v"] = 2
             try:
                 write_json(AB_STATS_FILE, self.data)
             except OSError:
@@ -11720,6 +11726,22 @@ class AdStats:
         if self._req_batch:
             self.hour()["req"] += self._req_batch
             self._req_batch = 0
+
+    def _dnsq_push(self, code, pending=False):
+        """调用方已持锁：记一条查询；pending 的先记 u，等结果行改成 c / n / f"""
+        self.dnsq.append(code)
+        self._dnsq_pend = [x + 1 for x in self._dnsq_pend if x < len(self.dnsq)]
+        if pending:
+            self._dnsq_pend.append(1)
+            del self._dnsq_pend[:-self.PEND_MAX]
+
+    def _dnsq_resolve(self, code):
+        """调用方已持锁：最早一条还在等结果的查询定为 code（u 不用改）"""
+        if not self._dnsq_pend:
+            return
+        off = self._dnsq_pend.pop(0)
+        if code != "u" and 0 < off <= len(self.dnsq):
+            self.dnsq[-off] = code
 
     def hit(self, host, prov):
         if host.startswith("["):
@@ -11758,21 +11780,24 @@ class AdStats:
                 with self.lock:
                     self._merge_req_locked()
             with self.lock:
-                if action == "Reject":
-                    self.dnsq.append("n")
-                else:
-                    self.dnsq.append("u")
+                # 规则拒绝在请求路由阶段就定了（核心回 NODATA，不是 NXDOMAIN）：AAAA 单独算「IPv6 不解析」
+                self._dnsq_push("a" if action == "Reject" and qtype == 28 else "b" if action == "Reject" else "u",
+                                pending=action != "Reject")
             # qtype=28(AAAA) 的 Reject 是「IPv6 关闭不返回 AAAA」规则，不是广告拦截，不计数
             if action == "Reject" and qtype != 28:
                 self.hit_total()
-        elif "DNS cache lookup result=hit" in msg:
+        elif "DNS resolution outcome" in msg:
+            # 实测 beta.7 / debug.2026.12.21.1：每条查询一行「status=Accepted class=Positive|Nodata|Nxdomain
+            # provenance=Upstream|Cache…」；Rejected 已在路由行记过
+            mo = self.RX_OUTCOME.search(msg)
+            if mo and mo.group(1) != "Rejected":
+                st, cls, prov = mo.groups()
+                code = "f" if st != "Accepted" else "c" if prov not in ("Upstream", "Fresh") else "n" if cls == "Nxdomain" else "u"
+                with self.lock:
+                    self._dnsq_resolve(code)
+        elif "DNS resolution failed" in msg:  # 上游失败（回 SERVFAIL），没有 outcome 行
             with self.lock:
-                if self.dnsq and self.dnsq[-1] == "u":
-                    self.dnsq[-1] = "c"
-        elif "DNS resolution failed" in msg:
-            with self.lock:
-                if self.dnsq and self.dnsq[-1] == "u":
-                    self.dnsq[-1] = "f"
+                self._dnsq_resolve("f")
         elif self.RX_ALL.search(msg):
             self._req_batch += 1
             if self._req_batch >= self.REQ_BATCH:
@@ -11856,7 +11881,7 @@ class AdStats:
                     "dns": dns,
                     # 前端概览「DNS 查询结果」要的对象格式（以前返回字符串，前端 q.total 永远 0、卡片空白）
                     "dnsq": {"total": len(q), "cached": q.count("c"), "upstream": q.count("u"),
-                             "nx": q.count("n"), "fail": q.count("f")}}
+                             "nx": q.count("n"), "blocked": q.count("b"), "aaaa": q.count("a"), "fail": q.count("f")}}
 
     def loop(self):
         while True:

@@ -2132,15 +2132,20 @@ async function loadIpInfo(){let j;try{j=await api('/api/ipinfo')}catch(e){IP_FAI
   $('#ipmask-btn').textContent=IPMASK?'显示 IP':'隐藏 IP';renderRoute()}
 function toggleIpMask(){IPMASK=!IPMASK;localStorage.setItem('ipmask',IPMASK?'1':'0');loadIpInfo()}
 
-// 概览「DNS 查询结果」：最近 100 条查询里缓存命中 / 上游应答 / 查无此名的占比（核心日志统计）
+// 概览「DNS 查询结果」：最近 100 条查询里缓存命中 / 上游应答 / 规则拦截 / 查无此名 / IPv6 不解析 / 失败的占比（核心 debug 日志统计）
 function renderDnsQ(q){q=q||{};const el=$('#ovdns-body');if(!el)return;const T=q.total||0;
   if(!T){el.innerHTML='<div class="mut small" style="margin-top:12px">还没有 DNS 查询记录（核心运行后自动统计）</div>';return}
   $('#ovdns-sub').textContent=`最近 ${T} 条查询`;
-  const parts=[['缓存命中',q.cached,cssv('--ok')],['上游应答',q.upstream,cssv('--pri')],['查无此名',q.nx,'#ff9f0a']].concat(q.fail?[['查询失败',q.fail,cssv('--bad')]]:[]);
+  // 规则拦截（去广告 / 自定义 REJECT）与 IPv6 不解析（IPv6 关闭时拒 AAAA）都是核心按规则回空应答，不是上游 NXDOMAIN（v9.4.42 拆开）
+  const parts=[['缓存命中',q.cached||0,cssv('--ok'),'核心 DNS 缓存直接应答'],['上游应答',q.upstream||0,cssv('--pri'),'上游 DNS 正常返回'],
+    ['规则拦截',q.blocked||0,'#af52de','去广告列表或自定义拒绝规则命中，核心直接回空应答'],
+    ['查无此名',q.nx||0,'#ff9f0a','上游返回 NXDOMAIN：域名不存在，多是局域网主机名（.lan / wpad）、搜索后缀或拼错的域名']]
+    .concat(q.aaaa?[['IPv6 不解析',q.aaaa,'#8e8e93','面板 IPv6 关闭时不返回 IPv6 地址（AAAA），避免设备绕开旁路由']]:[])
+    .concat(q.fail?[['查询失败',q.fail,cssv('--bad'),'上游超时或连不上']]:[]);
   const R=52,C=2*Math.PI*R;let off=0;
   const arcs=parts.filter(p=>p[1]).map(([,v,c])=>{const l=v/T*C,g=parts.filter(p=>p[1]).length>1?2:0,a=`<circle r="${R}" cx="66" cy="66" fill="none" stroke="${c}" stroke-width="16" stroke-dasharray="${Math.max(l-g,0.1).toFixed(2)} ${C.toFixed(2)}" stroke-dashoffset="${(-off).toFixed(2)}" transform="rotate(-90 66 66)"/>`;off+=l;return a}).join('');
   el.innerHTML=`<div class="dq"><svg viewBox="0 0 132 132"><circle r="${R}" cx="66" cy="66" fill="none" stroke="var(--line)" stroke-width="16"/>${arcs}<text x="66" y="62" text-anchor="middle" font-size="22" font-weight="700" fill="currentColor">${T}</text><text x="66" y="82" text-anchor="middle" font-size="11" fill="currentColor" opacity=".6">条查询</text></svg>
-    <div class="dql">${parts.map(([k,v,c])=>`<div class="dqi"><i style="background:${c}"></i>${k}<b>${v}</b><span class="mut">${(v/T*100).toFixed(1)}%</span></div>`).join('')}</div></div>`}
+    <div class="dql">${parts.map(([k,v,c,t])=>`<div class="dqi" title="${t}"><i style="background:${c}"></i>${k}<b>${v}</b><span class="mut">${(v/T*100).toFixed(1)}%</span></div>`).join('')}</div></div>`}
 
 // 概览「地区延迟」热力格：每个地区竞技组一行，成员节点一格（最近一次延迟着色），行尾是该地区最快的延迟；数据来自 /api/px（与节点页同一份）
 const heatCls=d=>d===undefined?'h0':d<=0?'h6':d<120?'h1':d<200?'h2':d<300?'h3':d<500?'h4':'h5';
