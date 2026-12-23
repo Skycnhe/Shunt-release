@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.4.45"
+PANEL_VERSION = "9.4.46"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -402,7 +402,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.4.45"
+PANEL_VERSION = "9.4.46"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -3157,6 +3157,53 @@ def pick_plan(d, cg, orig=None):
 
 
 
+KW_MAX = 20       # 动态组关键词最多几个
+KW_LEN_MAX = 40   # 单个关键词最长
+
+
+def clean_keywords(v):
+    """动态组关键词规范化：字符串（逗号 / 中文逗号 / 顿号 / 分号分隔）或列表 → 逗号分隔字符串。
+    去空白、去重（大小写不敏感，保留先出现的写法）；空 = 不启用动态组"""
+    if v is None:
+        return ""
+    if isinstance(v, list):
+        parts = [str(x) for x in v]
+    elif isinstance(v, str):
+        parts = re.split(r"[,，、;；]", v)
+    else:
+        raise ValueError("动态组关键词应为文本（逗号分隔）")
+    out, seen = [], set()
+    for x in parts:
+        x = x.strip()
+        if not x:
+            continue
+        if len(x) > KW_LEN_MAX or "\\n" in x or "\\r" in x:
+            raise ValueError(f"动态组关键词「{x[:20]}」过长（单个最多 {KW_LEN_MAX} 字）")
+        k = x.casefold()
+        if k not in seen:
+            seen.add(k)
+            out.append(x)
+    if len(out) > KW_MAX:
+        raise ValueError(f"动态组关键词过多（最多 {KW_MAX} 个）")
+    return ",".join(out)
+
+
+def kw_list(keywords):
+    """已规范化的关键词字符串 → 列表（空字符串 → []）"""
+    return [x for x in str(keywords or "").split(",") if x]
+
+
+def kw_match(name, keywords, mode="any"):
+    """节点名是否命中动态组关键词：子串匹配、大小写不敏感；any=命中任一，all=全部命中。
+    关键词为空时不命中（动态组未启用）"""
+    ks = kw_list(keywords)
+    if not ks:
+        return False
+    n = str(name or "").casefold()
+    hits = [k.casefold() in n for k in ks]
+    return all(hits) if mode == "all" else any(hits)
+
+
 def clean_custom_group(b):
     """校验并规范化一个自定义策略组（不含引用检查）"""
     name = str(b.get("name") or "").strip()
@@ -3174,13 +3221,18 @@ def clean_custom_group(b):
     if flt and rx(flt) is None:
         raise ValueError(f"筛选正则无效：{flt}")
     sub_nodes = clean_sub_nodes(b.get("sub_nodes"))
-    if not members and not flt and not sub_nodes:
-        raise ValueError("请至少选择一个成员（策略组 / 手动节点 / 订阅节点），或填写筛选正则")
+    keywords = clean_keywords(b.get("keywords"))
+    kw_mode = b.get("kw_mode") or "any"
+    if kw_mode not in ("any", "all"):
+        raise ValueError("动态组关键词匹配方式只能是 any（命中任一）/ all（全部命中）")
+    if not members and not flt and not sub_nodes and not keywords:
+        raise ValueError("请至少选择一个成员（策略组 / 手动节点 / 订阅节点），或填写筛选正则 / 动态组关键词")
     icon = str(b.get("icon") or "").strip()
     if icon and not re.match(r"^https?://\\S{4,500}$", icon):
         raise ValueError("图标必须是 http(s) 图片地址")
     g = {"name": name, "type": t, "proxies": members, "filter": flt, "subs": bool(b.get("subs", True)),
-         "expose": bool(b.get("expose", True)), "icon": icon, "sub_nodes": sub_nodes}
+         "expose": bool(b.get("expose", True)), "icon": icon, "sub_nodes": sub_nodes,
+         "keywords": keywords, "kw_mode": kw_mode}
     if t != "select":
         try:
             iv = int(b.get("interval") or 0)
@@ -3231,9 +3283,17 @@ def honk_groups(d):
             meta[n] = {"kind": "service", "type": {"selector": "select", "urltest": "url-test",
                        "fallback": "fallback", "loadbalance": "load-balance"}[_pol],
                        "filter": "", "subs": True, "icon": "", "tag": _tag, "policy": _pol}
+    kw_names = None
     for g in customs:
-        meta[g["name"]] = {"kind": "custom", "type": g.get("type") or "select", "filter": g.get("filter", ""),
-                           "subs": bool(g.get("subs", True)), "icon": g.get("icon", "")}
+        m = {"kind": "custom", "type": g.get("type") or "select", "filter": g.get("filter", ""),
+             "subs": bool(g.get("subs", True)), "icon": g.get("icon", ""),
+             "keywords": g.get("keywords", ""), "kw_mode": g.get("kw_mode") or "any"}
+        if m["keywords"]:  # 动态组当前命中数（与 build_honk 同口径：含订阅节点时数全部，否则只数手动节点）
+            if kw_names is None:
+                kw_names = all_node_names(d)
+            pool = kw_names if m["subs"] else names
+            m["kw_count"] = sum(1 for n in pool if kw_match(n, m["keywords"], m["kw_mode"]))
+        meta[g["name"]] = m
     return groups, meta
 
 
@@ -4067,7 +4127,7 @@ from urllib.parse import parse_qsl, quote, unquote, urlsplit
 from .base import AB_DIR, AB_VIDEO_ALLOW, CN_APP_DOMAINS, CTRL_PORT, DOH_DOMAINS, DOH_IPS, DATA_FILE, G_AI, G_AUTO, G_DIRECT, G_FINAL, G_GG, G_MANUAL, G_NF, G_OTHER, G_SEL, G_TG, G_YT, PANEL_DIR, PORT, REGIONS, TOL_DEFAULT
 from .data import auto_name, lb_dropped_names, lb_names, lb_old_name, region_label
 from .errlog import log_err
-from .groups import clean_custom_group, gcfg, rx, sub_outbounds
+from .groups import clean_custom_group, gcfg, kw_match, rx, sub_outbounds
 
 HONK_BIN = os.environ.get("HONK_BIN", "/usr/local/bin/honk-core")
 HONK_DIR = os.environ.get("HONK_DIR", "/etc/honk")
@@ -5309,7 +5369,18 @@ def build_honk(d, repick=False):
                 marker = marker or sub_marker
             else:
                 unknown_members.add(m)
-        if cg["subs"]:
+        if cg.get("keywords"):
+            # 动态组：关键词命中的节点动态加入（订阅更新后新节点自动进组、消失自动出组），
+            # 与手动勾选成员取并集（手动加的不会被动态踢掉）；同时填了筛选正则时取交集。
+            # 「包含订阅节点」关时只匹配手动节点；开时手动 + 订阅都匹配
+            pool = [n for n in nodes if cg["subs"] or n["sub"] is None]
+            if cg["filter"]:
+                r = rx(cg["filter"])
+                pool = [n for n in pool if r and r.search(n["orig"])]
+            _add([n["tag"] for n in pool
+                  if any(kw_match(x, cg["keywords"], cg.get("kw_mode") or "any")
+                         for x in [n["name"], n["orig"]] + list(n.get("aliases") or []))])
+        elif cg["subs"]:
             pool = [n for n in nodes if n["sub"] is not None]
             if cg["filter"]:
                 r = rx(cg["filter"])
@@ -15223,7 +15294,7 @@ from . import stats
 from .base import GROUP_TYPES, G_AUTO, G_MANUAL, G_SEL, PRIMARY_REGIONS, REGIONS
 from .data import auto_name, lb_names, load, update
 from .links import add_links
-from .groups import all_node_names, clean_custom_group, gcfg, honk_groups, region_plan, rx
+from .groups import all_node_names, clean_custom_group, clean_keywords, gcfg, honk_groups, kw_match, region_plan, rx
 from .core import conns_snapshot, refresh_regions, reload_core
 from .latency import RETEST, proxies_merged, px_slim
 from .stats import arp_table
@@ -15428,15 +15499,23 @@ class NodesAPI:
     @api_route("/api/groups/preview", "POST")
     def api_groups_preview_post(self, m, p, b, q):
         flt = str(b.get("filter") or "").strip()
-        if not flt:
+        try:
+            keywords = clean_keywords(b.get("keywords"))
+        except ValueError as e:
+            return self.send(400, {"message": str(e)})
+        kw_mode = b.get("kw_mode") or "any"
+        if kw_mode not in ("any", "all"):
+            return self.send(400, {"message": "动态组关键词匹配方式只能是 any / all"})
+        if not flt and not keywords:
             return self.send(200, {"matched": [], "total": 0})
-        r = rx(flt)
-        if r is None:
+        r = rx(flt) if flt else None
+        if flt and r is None:
             return self.send(400, {"message": "正则无效"})
         d = load()
         manual = [n["proxy"]["name"] for n in d["nodes"]]
         allnodes = all_node_names(d) if b.get("subs", True) else manual
-        hit = [n for n in allnodes if r.search(n)]
+        hit = [n for n in allnodes
+               if (r is None or r.search(n)) and (not keywords or kw_match(n, keywords, kw_mode))]
         return self.send(200, {"matched": hit[:200], "total": len(hit), "of": len(allnodes)})
 
     @api_route("/api/groups/refresh", "POST")
