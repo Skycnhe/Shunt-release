@@ -1339,6 +1339,98 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
 #ov.ovc>.ovb .stile{min-height:min-content}
 #ov.ovc>.ovb .stile .sb{overflow:hidden;max-height:40px}
 @media (max-width:720px){#ov.ovc>.ovb .stile .sb{height:26px;max-height:26px}}
+
+/* v9.4.47 概览卡片自适应+间距收紧（用户实报：调整大小后内容不随卡片适应、间距太大）。
+   根因：① --ovfs 字号规则在 cqi 规则之后，手机上 span6→12 只差 0.925→1.05，内容几乎不变；
+   ② @container 只作用于容器后代，写给卡片自身的 .ovb.stiles/.ovb.card 不生效（o5 窄卡仍两列挤）；
+   ③ ≤720px 的 align-self:stretch 把同行矮卡撑到行高，底部大片空白。
+   修法：字号/间距/图表尺寸改回 cqi 连续缩放并覆盖全部卡片组件，卡片自身列数用 auto-fit，
+   矮卡不再拉伸；只作用于自定义布局（#ov.ovc），默认布局不变。 */
+#ov.ovc{gap:6px}
+#ov.ovc>.ovb{align-self:start}
+#ov.ovfree>.ovb{width:calc(var(--ovs,12)/12*100% - 6px)!important}
+#ov.ovc>.ovb.card{padding:10px 11px}
+#ov.ovc>.o3,#ov.ovc>.o5{margin:0!important}
+#ov.ovc>.o5.stiles{display:grid;gap:6px;grid-template-columns:repeat(auto-fit,minmax(min(165px,100%),1fr))}
+#ov.ovc>.o3.g4{display:grid;gap:6px;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr))}
+#ov.ovc>.o4.hstats{display:flex;flex-wrap:wrap;gap:5px;margin:0}
+#ov.ovc>.o4 .chip{flex:1 1 28%;min-width:0;padding:5px 8px}
+#ov.ovc>.ovb{font-size:clamp(11.5px,3.8cqi,14px);line-height:1.35}
+#ov.ovc>.ovb h3{font-size:clamp(12.5px,4.4cqi,16px);overflow-wrap:anywhere}
+#ov.ovc>.ovb .mut,#ov.ovc>.ovb .small,#ov.ovc>.ovb table,#ov.ovc>.ovb .btn.sm,#ov.ovc>.ovb .seg button{font-size:clamp(10.5px,3.4cqi,12.5px)}
+#ov.ovc>.ovb .spd b{font-size:clamp(15px,7.1cqi,30px)}
+#ov.ovc>.ovb .stat .v,#ov.ovc>.ovb .big,#ov.ovc>.ovb .v{font-size:clamp(14px,6cqi,24px)}
+#ov.ovc>.ovb .chip b{font-size:clamp(11px,3.8cqi,15px)}
+#ov.ovc>.ovb .chip .k{font-size:clamp(9.5px,3cqi,11.5px)}
+#ov.ovc>.ovb .node .n,#ov.ovc>.ovb .heat .hn,#ov.ovc>.ovb .heat .hb{font-size:clamp(11px,3.6cqi,13px)}
+#ov.ovc>.ovb .ntp-b b{font-size:clamp(11px,3.6cqi,13px)}
+#ov.ovc>.ovb .ntp-b span,#ov.ovc>.ovb .otp-n{font-size:clamp(10px,3.2cqi,12px)}
+#ov.ovc>.ovb .dq .dqi{font-size:clamp(11px,3.6cqi,13px)}
+#ov.ovc>.ovb .stile .sv{font-size:clamp(15px,6cqi,22px)}
+#ov.ovc>.ovb .stile .sn{font-size:clamp(10.5px,3.4cqi,12.5px);max-width:100%}
+#ov.ovc>.ovb .exn b{font-size:clamp(13px,4.6cqi,18px);overflow-wrap:anywhere}
+#ov.ovc>.ovb .ipr{font-size:clamp(11px,3.6cqi,13.5px)}
+#ov.ovc>.ovb .row{gap:6px}
+#ov.ovc>.ovb .spd{gap:4px clamp(8px,4cqi,18px);margin-top:4px}
+#ov.ovc>.ovb .spd>span{display:inline-flex;align-items:baseline;gap:4px;white-space:nowrap}
+#ov.ovc>.ovb .spd .k{white-space:nowrap;margin-right:0}
+#ov.ovc>.o1 .chartw{min-height:clamp(64px,34cqi,150px);margin-top:6px}
+#ov.ovc>.o1.ovfix .chartw{min-height:44px}
+#ov.ovc>.ovb .exhero{gap:clamp(8px,4cqi,16px);margin-top:8px}
+#ov.ovc>.ovb .route{gap:4px;margin:8px 0 2px;padding:10px 4px 8px}
+#ov.ovc>.ovb .iplist{gap:4px;margin-top:6px;padding-top:6px}
+#ov.ovc>.ovb .ipr{gap:4px 8px}
+#ov.ovc>.ovb .ipr .k{min-width:52px}
+#ov.ovc>.ovb .dq{gap:clamp(8px,4cqi,16px);margin-top:8px}
+#ov.ovc>.ovb .dq svg{width:clamp(62px,27cqi,104px);height:clamp(62px,27cqi,104px)}
+#ov.ovc>.ovb .dq .dql{min-width:0;flex:1 1 120px;gap:5px}
+#ov.ovc>.ovb .mc-conn .dq{flex-wrap:wrap;gap:clamp(6px,3cqi,14px)}
+#ov.ovc>.ovb .mc-conn .dq svg{width:clamp(54px,24cqi,96px);height:clamp(54px,24cqi,96px)}
+#ov.ovc>.ovb .mc-conn .dq .dql{flex:1 1 110px;min-width:0}
+#ov.ovc>.ovb .stat.modeconn{gap:8px;padding:10px 11px;flex-wrap:wrap}
+#ov.ovc>.ovb .heat{margin-top:8px}
+#ov.ovc>.ovb .heat .hr{grid-template-columns:minmax(50px,27%) minmax(0,1fr) 50px;gap:6px;padding:3px 4px}
+#ov.ovc>.ovb .heat .hc{gap:3px}
+#ov.ovc>.ovb .heat .hc i{width:clamp(10px,4.6cqi,16px);height:clamp(10px,4.6cqi,16px)}
+#ov.ovc>.ovb .qs{gap:6px;margin-top:8px}
+#ov.ovc>.ovb .qs .node{flex:1 1 clamp(118px,32cqi,175px);min-width:0;max-width:none;padding:7px 9px}
+#ov.ovc>.ovb .qs-tabs{margin-top:8px}
+#ov.ovc>.ovb .stile{padding:8px 10px;gap:8px}
+#ov.ovc>.ovb .stile .sb{height:clamp(24px,11cqi,40px)}
+#ov.ovc>.ovb .stile .si{min-width:0}
+#ov.ovc>.ovb .otp{gap:clamp(12px,9cqi,44px);margin-top:6px}
+#ov.ovc>.ovb .otp-hub{width:clamp(62px,25cqi,96px);height:clamp(62px,25cqi,96px)}
+#ov.ovc>.ovb .ntp{gap:6px;margin-top:8px}
+#ov.ovc>.ovb .ntp-b{flex:1 1 clamp(76px,26cqi,120px);padding:6px 8px}
+#ov.ovc>.ovb.ovfix .dq{flex:1 1 auto;align-content:center}
+#ov.ovc>.ovb.ovfix .exhero{flex:1 1 auto}
+@container (max-width:300px){
+  .ovb .row>h3.sp{flex:1 1 55%}
+  .ovb #ov-tot{flex:1 1 100%;text-align:right;margin-left:0!important}
+  .ovb .mc-conn{margin-left:0;width:100%}
+  .ovb .exhero{flex-direction:row;align-items:center}
+  .ovb .ring:not(.sm){width:56px;height:56px}
+  .ovb .qs .node{flex:1 1 100%}
+  .ovb .heat .hr{grid-template-columns:minmax(46px,30%) minmax(0,1fr) 46px}
+}
+@media (max-width:720px){
+  #ov.ovc{gap:5px}
+  #ov.ovfree>.ovb{width:calc(var(--ovs,12)/12*100% - 5px)!important}
+  #ov.ovc>.ovb.card{padding:9px 10px}
+  #ov.ovedit>.ovb{padding-top:30px!important}
+}
+@container (max-width:300px){
+  .ovb .stile{flex-wrap:nowrap;padding:6px 8px;gap:6px}
+  .ovb .stile .fv{width:28px;height:28px;border-radius:9px;font-size:13px}
+  .ovb .stile .fv img{width:18px;height:18px}
+  .ovb .stile .sb{height:24px;max-height:24px}
+  .ovb .stile .sv{font-size:15px}
+  .ovb.o1 h3 .mut{display:none}
+  .ovb.o1 .lg{font-size:11px}
+}
+@container (max-width:300px){.ovb .stile .sb{order:0;flex:1 1 auto}.ovb .stile .si{flex:none}}
+@container (max-width:300px){.ovb.o1 .lg{display:none}}
+#ov.ovc>.o1{overflow:hidden}
 </style>
 </head>
 <body><div id="bgimg"></div><div id="bgdim"></div>
