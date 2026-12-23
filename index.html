@@ -1473,6 +1473,139 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
   #ov.ovc>.o2 .rt-n small{font-size:10px}
 }
 #ov.ovc>.o2 .ipr b{flex:1 1 auto;font-size:clamp(11px,3.4cqi,13px);letter-spacing:0}
+
+/* v9.4.49 逐卡自适应审计（用户实报：调整大小后里面信息还是没有自适应；
+   状态卡拉宽内容只占左边、系统状态条宽卡下半空白且 v 被左裁）。
+   宽卡铺开填满、窄卡紧凑不挤爆；固定高度上限不再裁 o1/o3/o4/o5 内容。
+   只作用于自定义布局（#ov.ovc），默认布局不变。 */
+#ov.ovedit>.ovb{padding-top:42px!important}
+#ov.ovc>.o1.ovfix,#ov.ovc>.o3.ovfix,#ov.ovc>.o4.ovfix,#ov.ovc>.o5.ovfix{max-height:none}
+/* o4 系统状态条：芯片均分整行、v 不左裁、高度随内容 */
+#ov.ovc>.o4 .chip{overflow:visible}
+#ov.ovc>.o4 .chip .k,#ov.ovc>.o4 .chip b{overflow:visible;text-overflow:clip;line-height:1.45}
+#ov.ovc>.o4 .vchips{display:flex;flex:1 1 100%;gap:5px;min-width:0}
+#ov.ovc>.o4 .vchips .chip{flex:1 1 0}
+#ov.ovc>.o4 .vchip{padding-left:10px}
+@container (min-width:301px){
+  #ov.ovc>.o4 .chip{flex:1 1 0;padding:7px 10px}
+  #ov.ovc>.o4 .chip b{font-size:15px}
+  #ov.ovc>.o4 .chip .k{font-size:11.5px}
+}
+/* o3 状态卡宽卡：两端分布铺满，环形图/字号放大 */
+@container (min-width:301px){
+  #ov.ovc>.o3 .stat.modeconn{justify-content:space-between;gap:16px;width:100%}
+  #ov.ovc>.o3 .mc-mode{flex:1 1 auto}
+  #ov.ovc>.o3 .mc-mode .seg{display:flex;max-width:300px}
+  #ov.ovc>.o3 .mc-mode .seg button{flex:1;padding:7px 10px;font-size:13.5px}
+  #ov.ovc>.o3 .mc-conn{flex:1 1 auto;justify-content:flex-end}
+  #ov.ovc>.o3 .mc-conn .dq{justify-content:flex-end;width:100%}
+  #ov.ovc>.o3 .mc-conn .dq svg{width:clamp(72px,24cqi,96px);height:clamp(72px,24cqi,96px)}
+  #ov.ovc>.o3 .mc-conn .dq .dql{flex:0 1 220px;min-width:150px}
+  #ov.ovc>.o3 .mc-conn .dq .dqi{font-size:13px}
+}
+/* o3 窄卡：上下排，不压字 */
+@container (max-width:300px){
+  #ov.ovc>.o3 .stat.modeconn{flex-direction:column;align-items:stretch;gap:8px;padding:9px 10px}
+  #ov.ovc>.o3 .mc-mode{width:100%}
+  #ov.ovc>.o3 .mc-mode .seg{display:flex;width:100%}
+  #ov.ovc>.o3 .mc-mode .seg button{flex:1;padding:5px 4px;font-size:12px}
+  #ov.ovc>.o3 .mc-conn{margin-left:0;width:100%}
+  #ov.ovc>.o3 .mc-conn .dq{flex-wrap:nowrap;gap:8px;width:100%}
+  #ov.ovc>.o3 .mc-conn .dq svg{width:58px;height:58px;flex:none}
+  #ov.ovc>.o3 .mc-conn .dq .dql{flex:1 1 auto;min-width:0;gap:3px}
+  #ov.ovc>.o3 .mc-conn .dq .dqi{font-size:11.5px;gap:4px}
+}
+/* 窄卡通用紧凑：字号/间距下调，标题不被手柄压 */
+@container (max-width:300px){
+  #ov.ovc>.ovb{font-size:12px;line-height:1.4}
+  #ov.ovc>.ovb h3{font-size:13.5px;margin-bottom:5px}
+  #ov.ovc>.ovb .mut,#ov.ovc>.ovb .small{font-size:11px}
+  #ov.ovc>.ovb.card{padding:8px 9px}
+  #ov.ovc>.ovb .btn.sm{font-size:11px;padding:4px 8px}
+  /* o1 流量：数字换行、刻度不贴边 */
+  #ov.ovc>.o1 .spd{flex-wrap:wrap;gap:4px 10px}
+  #ov.ovc>.o1 .spd b{font-size:19px}
+  #ov.ovc>.o1 .chartw{margin:6px 5px 4px;min-height:76px}
+  /* o4 窄卡两列紧凑 */
+  #ov.ovc>.o4 .chip{flex:1 1 42%;padding:5px 8px}
+  #ov.ovc>.o4 .chip b{font-size:13px}
+  #ov.ovc>.o4 .chip .k{font-size:10.5px}
+  /* o5 网站延迟：瓷砖紧凑 */
+  #ov.ovc>.o5 .stile{padding:7px 9px;gap:7px}
+  #ov.ovc>.o5 .stile .fv{width:28px;height:28px}
+  #ov.ovc>.o5 .stile .sv{font-size:17px}
+  #ov.ovc>.o5 .stile .sb{height:20px;max-height:20px}
+  /* o2 当前出口 */
+  #ov.ovc>.o2 .ring:not(.sm){width:54px;height:54px}
+  #ov.ovc>.o2 .exn b{font-size:15px}
+  #ov.ovc>.o2 .rt-i{width:24px;height:24px}
+  #ov.ovc>.o2 .ipr{font-size:11.5px}
+  /* o6 热力图：格子缩小一行排开 */
+  #ov.ovc>.o6 .heat .hr{grid-template-columns:52px minmax(0,1fr) 44px;gap:5px}
+  #ov.ovc>.o6 .heat .hc i{width:11px;height:11px}
+  #ov.ovc>.o6 .heat .hl{font-size:10.5px;gap:2px}
+  /* o7 节点选择 */
+  #ov.ovc>.o7 .qs{gap:5px}
+  #ov.ovc>.o7 .qs .node{padding:6px 8px}
+  #ov.ovc>.o7 .qs-tabs button{padding:3px 6px;font-size:11px}
+  /* o9 拓扑：2 列网格，箭头隐藏，不再纵向爆炸 */
+  #ov.ovc>.o9 .ntp-r{display:grid;grid-template-columns:1fr 1fr;gap:5px}
+  #ov.ovc>.o9 .ntp-a{display:none}
+  #ov.ovc>.o9 .ntp-b{padding:6px 8px}
+  #ov.ovc>.o9 .ntp-b b{font-size:11.5px}
+  #ov.ovc>.o9 .ntp-b span{font-size:10.5px;overflow-wrap:anywhere}
+  /* o10 看门狗 / o11 DNS */
+  #ov.ovc>.o10 #wd-events{font-size:11px;overflow-wrap:anywhere}
+  #ov.ovc>.o11 .dq{gap:10px}
+  #ov.ovc>.o11 .dq svg{width:64px;height:64px}
+  #ov.ovc>.o11 .dq .dqi{font-size:11.5px}
+}
+/* 宽卡铺开：o5/o7 多列、o9 一行、o1 图表拉高 */
+@container (min-width:301px){
+  #ov.ovc>.o5.stiles{grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr))}
+  #ov.ovc>.o5 .stile{padding:9px 11px}
+  #ov.ovc>.o5 .stile .sb{height:26px;max-height:26px}
+  #ov.ovc>.o7 .qs .node{flex:1 1 clamp(140px,42cqi,200px)}
+  #ov.ovc>.o9 .ntp-r{flex-wrap:nowrap}
+  #ov.ovc>.o9 .ntp-b{flex:1 1 0}
+  #ov.ovc>.o1 .chartw{min-height:clamp(90px,36cqi,160px);margin:8px 5px 4px}
+  #ov.ovc>.o11 .dq svg{width:clamp(76px,26cqi,104px);height:clamp(76px,26cqi,104px)}
+  #ov.ovc>.o6 .heat .hc i{width:15px;height:15px}
+}
+/* v9.4.49 复验修正：宽卡环形图不压模式区、编辑手柄不裁 v、窄卡图例/拓扑不省略 */
+#ov.ovedit>.ovb{padding-bottom:16px!important}
+#ov.ovc>.o4 .vchip{padding-left:16px}
+@container (min-width:301px){
+  #ov.ovc>.o3 .mc-mode{flex:0 1 240px}
+  #ov.ovc>.o3 .mc-conn .dq svg{width:72px;height:72px}
+  #ov.ovc>.o3 .mc-conn .dq .dql{flex:0 1 180px;min-width:140px}
+}
+@container (max-width:300px){
+  #ov.ovc>.o3 .mc-conn .dq .dqi .cqn{flex:1;min-width:0;max-width:none}
+  #ov.ovc>.o9 .ntp-b span{white-space:normal;overflow:visible;text-overflow:clip}
+  #ov.ovc>.o1 .spd{max-width:100%}
+  #ov.ovc>.o1 .row{max-width:100%}
+}
+/* v9.4.49 复验修正2：o3 宽卡三段不重叠、o5 窄卡藏柱状图紧凑 */
+#ov.ovc>.o3 .dq{display:flex;align-items:center}
+#ov.ovc>.o3 .dq svg{flex:0 0 auto}
+@container (min-width:301px){
+  #ov.ovc>.o3 .mc-mode{flex:0 1 150px}
+  #ov.ovc>.o3 .mc-mode .seg{max-width:150px}
+  #ov.ovc>.o3 .mc-mode .seg button{padding:6px 4px;font-size:12.5px}
+  #ov.ovc>.o3 .mc-conn .dq svg{width:64px;height:64px}
+  #ov.ovc>.o3 .mc-conn .dq .dql{flex:1 1 130px;min-width:120px}
+}
+@container (max-width:300px){
+  #ov.ovc>.o5 .stile .sb{display:none}
+  #ov.ovc>.o5 .stile{flex-wrap:nowrap}
+}
+/* v9.4.49 复验修正3：导航与首排卡间距收紧、流量数字不裁底 */
+main:has(#ov.ovc){padding-top:6px}
+#ov.ovc{margin-top:0}
+#ov.ovc>.o1{overflow:visible}
+#ov.ovc>.o1 .spd{line-height:1.3;overflow:visible;padding-bottom:2px}
+#ov.ovc>.o1 .spd b{line-height:1.25}
 </style>
 </head>
 <body><div id="bgimg"></div><div id="bgdim"></div>
