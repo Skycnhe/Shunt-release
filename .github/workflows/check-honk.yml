@@ -1,0 +1,63 @@
+# shunt-honk 发布分支 CI：推送即验，防止「推上去才发现坏了」。
+# 1) 发布清单：SHA256SUMS 必须覆盖 update-files.txt 的全部部署文件 + update-files.txt 本身，且哈希与文件一致
+#    （面板在线更新在 GitHub API 不可用时靠 SHA256SUMS 校验，缺条目会退回内置清单甚至校验失败，见 v9.4.32）；
+# 2) 版本一致：server.py 的 PANEL_VERSION 必须与 CHANGELOG 最新一条版本一致；
+# 3) selftest：下载固定版本 honk-core，用真二进制 --mock-ebpf 校验面板生成的 config.dae。
+name: Check (shunt-honk)
+
+on:
+  push:
+    branches: [shunt-honk]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release-check:
+    if: github.repository == 'Skycnhe/Shunt-release'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: SHA256SUMS 哈希与文件一致
+        run: sha256sum -c SHA256SUMS
+      - name: SHA256SUMS 覆盖全部部署文件
+        run: |
+          fail=0
+          for f in $(grep -v '^[[:space:]]*#' update-files.txt | sed '/^[[:space:]]*$/d') update-files.txt; do
+            [ -f "$f" ] || { echo "部署清单文件不存在: $f"; fail=1; continue; }
+            grep -q "  $f\$" SHA256SUMS || { echo "SHA256SUMS 缺少条目: $f"; fail=1; }
+          done
+          [ "$fail" = 0 ] || exit 1
+          echo "SHA256SUMS 条目完整"
+      - name: PANEL_VERSION 与 CHANGELOG 最新版本一致
+        run: |
+          V=$(sed -n 's/^PANEL_VERSION = "\(.*\)"/\1/p' server.py | head -n 1)
+          C=$(sed -n 's/^## v\([0-9][0-9.]*\).*/\1/p' CHANGELOG.md | head -n 1)
+          echo "PANEL_VERSION=$V CHANGELOG=$C"
+          [ -n "$V" ] && [ "$V" = "$C" ] || { echo "版本不一致"; exit 1; }
+
+  selftest:
+    if: github.repository == 'Skycnhe/Shunt-release'
+    runs-on: ubuntu-24.04
+    env:
+      HONK_VERSION: v0.1.0-beta.7
+    steps:
+      - uses: actions/checkout@v4
+      - name: 下载 honk-core 与 geo 数据
+        run: |
+          mkdir -p "$RUNNER_TEMP/honk/geo"
+          curl -fsSL --retry 5 --retry-delay 3 \
+            "https://github.com/daeuniverse/honk/releases/download/$HONK_VERSION/honk-core-$HONK_VERSION-x86_64-unknown-linux-musl-full.tar.gz" \
+            | tar xz -C "$RUNNER_TEMP/honk"
+          HK=$(find "$RUNNER_TEMP/honk" -name honk-core -type f | head -n 1)
+          [ -n "$HK" ] || { echo "解包后找不到 honk-core"; exit 1; }
+          chmod +x "$HK"
+          echo "HONK_BIN=$HK" >> "$GITHUB_ENV"
+          for f in geoip.dat geosite.dat; do
+            curl -fsSL --retry 5 --retry-delay 3 -o "$RUNNER_TEMP/honk/geo/$f" \
+              "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/$f"
+          done
+          echo "GEO_DIR=$RUNNER_TEMP/honk/geo" >> "$GITHUB_ENV"
+      - name: selftest（真 honk-core --mock-ebpf 校验生成配置）
+        run: sh selftest.sh
