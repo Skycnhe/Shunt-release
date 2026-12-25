@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.5.0"
+PANEL_VERSION = "9.5.1"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -402,7 +402,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.5.0"
+PANEL_VERSION = "9.5.1"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -6617,7 +6617,10 @@ def conns_snapshot(timeout=5, ttl=2):
 # 累计口径：后台线程每 60 秒采样活动连接，按连接 id 记录已计字节，只把增量记入
 # geo-history.json 的小时桶（留 48h）与天桶（留 90 天）；新连接首见只建基线不计数，
 # 面板/核心重启后连接 id 变化同样只建基线，避免把连接全程流量重复计入。
-# 直连/代理按 chains[0]=='DIRECT' 判定；国家按目标 IP 查 ip-api（缓存），内网归本地。
+# v9.5.1 口径改按节点出口：直连/代理按 chains[0]=='DIRECT' 判定；代理按 chains[0] 节点名解析地区记账
+# （国旗/中文名/城市/英文名/代码 token，解析不到归未知地区不乱猜），直连记中国。不再查目标 IP 归属地。
+# geo-history.json 带 mode=2 标记，旧口径（按目标）数据直接清空重记，新旧不混算。
+# 已知缺陷：honk eBPF 直连流量基本不进 /connections 计数，直连累计只有极少部分，卡片上如实标注。
 _GEO_CACHE={}
 _GEO_HIST_FILE=os.path.join(PANEL_DIR,"geo-history.json")
 _GEO_LOCK=threading.Lock()
@@ -6649,6 +6652,41 @@ def _geo_info(ip):
     return info
 def _geo_country(ip):
     return _geo_info(ip)["name"]
+
+_GEO_MODE=2
+_GEO_COORD={"CN":(35,105),"HK":(22.3,114.2),"MO":(22.2,113.5),"TW":(23.7,121),"JP":(37,138),"KR":(37,128),"SG":(1.35,103.8),"US":(39,-98),"CA":(57,-102),"MX":(23,-102),"BR":(-10,-52),"AR":(-35,-65),"CL":(-33,-71),"CO":(4,-73),"PE":(-9,-75),"GB":(54,-2),"IE":(53,-8),"FR":(47,2),"DE":(51,10),"NL":(52.2,5.3),"BE":(50.5,4.5),"LU":(49.8,6.1),"CH":(47,8),"AT":(47.5,14),"IT":(42.8,12.8),"ES":(40,-4),"PT":(39.5,-8),"SE":(62,15),"NO":(62,10),"DK":(56,10),"FI":(64,26),"IS":(65,-19),"PL":(52,19),"CZ":(49.8,15.5),"HU":(47,19.5),"RO":(46,25),"BG":(43,25.5),"GR":(39,22),"TR":(39,35),"UA":(49,32),"RU":(60,90),"IN":(21,78),"ID":(-2,118),"MY":(4,102),"TH":(15.5,101),"VN":(16,108),"PH":(13,122),"AU":(-25,134),"NZ":(-42,173),"AE":(24,54),"SA":(24,45),"IL":(31,35),"ZA":(-29,25),"EG":(27,30),"NG":(9,8),"KE":(1,38)}
+_GEO_CITY={"东京":"JP","大阪":"JP","名古屋":"JP","福冈":"JP","首尔":"KR","釜山":"KR","洛杉矶":"US","纽约":"US","硅谷":"US","圣何塞":"US","西雅图":"US","芝加哥":"US","达拉斯":"US","凤凰城":"US","丹佛":"US","亚特兰大":"US","迈阿密":"US","波特兰":"US","拉斯维加斯":"US","夏威夷":"US","伦敦":"GB","法兰克福":"DE","慕尼黑":"DE","柏林":"DE","阿姆斯特丹":"NL","巴黎":"FR","马赛":"FR","苏黎世":"CH","斯德哥尔摩":"SE","多伦多":"CA","温哥华":"CA","蒙特利尔":"CA","悉尼":"AU","墨尔本":"AU","布里斯班":"AU","珀斯":"AU","奥克兰":"NZ","孟买":"IN","新德里":"IN","班加罗尔":"IN","圣保罗":"BR","莫斯科":"RU","圣彼得堡":"RU","曼谷":"TH","胡志明":"VN","河内":"VN","吉隆坡":"MY","雅加达":"ID","马尼拉":"PH","伊斯坦布尔":"TR","华沙":"PL","维也纳":"AT","布鲁塞尔":"BE","都柏林":"IE","里斯本":"PT","布拉格":"CZ","布达佩斯":"HU","布加勒斯特":"RO","基辅":"UA","迪拜":"AE","约翰内斯堡":"ZA","墨西哥城":"MX","利马":"PE","雷克雅未克":"IS","哥本哈根":"DK","赫尔辛基":"FI","奥斯陆":"NO","雅典":"GR","马德里":"ES","米兰":"IT","罗马":"IT","北京":"CN","上海":"CN","广州":"CN","深圳":"CN","成都":"CN","重庆":"CN","澳洲":"AU","印尼":"ID","英国伦敦":"GB"}
+_GEO_CODE_ALIAS={"UK":"GB"}
+def _geo_node_info(name):
+    """按节点名解析出口地区；解析不到归未知地区（不乱猜）。返回 {name,code,lat,lon}。"""
+    n=str(name or "")
+    code=""
+    m=re.search(r"([\\U0001F1E6-\\U0001F1FF])([\\U0001F1E6-\\U0001F1FF])",n)
+    if m: code=chr(ord(m.group(1))-0x1F1A5)+chr(ord(m.group(2))-0x1F1A5)
+    if not code:
+        for cn,c in sorted(_GEO_CITY.items(),key=lambda x:-len(x[0])):
+            if cn in n: code=c;break
+    if not code:
+        for cn,c in sorted(((v,k) for k,v in _GEO_CN.items()),key=lambda x:-len(x[0])):
+            if cn in n: code=c;break
+    if not code:
+        low=n.lower()
+        for en,cn in sorted(_GEO_EN_CN.items(),key=lambda x:-len(x[0])):
+            if en.lower() in low: code=[k for k,v in _GEO_CN.items() if v==cn][0];break
+    if not code:
+        for tok in re.split(r"[^A-Za-z0-9]+",n):
+            mm=re.fullmatch(r"([A-Za-z]{2})\\d*",tok or "")
+            if mm:
+                c=_GEO_CODE_ALIAS.get(mm.group(1).upper(),mm.group(1).upper())
+                if c in _GEO_COORD or c in ("CN","HK","MO","TW"): code=c;break
+    if not code or code not in _GEO_CN:
+        return {"name":"未知地区","code":"","lat":None,"lon":None}
+    lat,lon=_GEO_COORD.get(code,(None,None))
+    return {"name":_GEO_CN[code],"code":code,"lat":lat,"lon":lon}
+def _geo_exit_info(chain0):
+    if not chain0 or str(chain0).upper()=="DIRECT":
+        return {"name":"中国","code":"CN","lat":35,"lon":105}
+    return _geo_node_info(chain0)
 def _geo_bucket(hist,kind,key):
     return hist.setdefault(kind,{}).setdefault(key,{"countries":{},"domains":{},"direct":0,"proxy":0})
 def _geo_sample():
@@ -6658,6 +6696,7 @@ def _geo_sample():
     hk=time.strftime("%Y-%m-%dT%H",now); dk=time.strftime("%Y-%m-%d",now)
     with _GEO_LOCK:
         hist=read_json(_GEO_HIST_FILE,{}) or {}
+        if hist.get("mode")!=_GEO_MODE: hist={"mode":_GEO_MODE}  # 旧口径清空重记
         seen=set(); changed=False
         for c in conns:
             cid=str(c.get("id") or "")
@@ -6670,7 +6709,7 @@ def _geo_sample():
             delta=total-prev; changed=True
             meta=c.get("metadata") or {}
             direct=(c.get("chains") or ["DIRECT"])[0]=="DIRECT"
-            info=_geo_info(meta.get("destinationIP") or meta.get("destination_ip") or "")
+            info=_geo_exit_info((c.get("chains") or ["DIRECT"])[0])
             host=(meta.get("host") or "").strip().lower()
             for kind,key in (("hours",hk),("days",dk)):
                 b=_geo_bucket(hist,kind,key)
@@ -6687,7 +6726,7 @@ def _geo_sample():
         cur={}
         for c in conns:
             meta=c.get("metadata") or {}
-            nm=_geo_country(meta.get("destinationIP") or meta.get("destination_ip") or "")
+            nm=_geo_exit_info((c.get("chains") or ["DIRECT"])[0])["name"]
             cur[nm]=cur.get(nm,0)+1
         hist["cur_conns"]=cur; hist["updated"]=int(time.time())
         # 清理过期桶
@@ -6716,6 +6755,7 @@ def _geo_ensure_thread():
 def geo_traffic(range_="24h"):
     _geo_ensure_thread()
     hist=read_json(_GEO_HIST_FILE,{}) or {}
+    if hist.get("mode")!=_GEO_MODE: hist={}  # 旧口径不混算，等采样清空重记
     now=time.time()
     if range_=="24h":
         keys=[time.strftime("%Y-%m-%dT%H",time.localtime(now-i*3600)) for i in range(24)]
@@ -6743,8 +6783,9 @@ def geo_traffic(range_="24h"):
     for c in countries:
         c["bytes"]=c["direct"]+c["proxy"]; c["conns"]=cur.get(c["name"],0)
     domains=sorted(dom.values(),key=lambda x:-x["bytes"])[:20]
-    return {"range":range_,"countries":countries[:30],"domains":domains,
-            "totals":{"direct":td,"proxy":tp},"updated":hist.get("updated") or 0}
+    return {"range":range_,"mode":"exit","countries":countries[:30],"domains":domains,
+            "totals":{"direct":td,"proxy":tp},"updated":hist.get("updated") or 0,
+            "direct_note":"直连流量 honk 不进连接计数，直连累计只有极少部分"}
 def _traffic_agg(keyfn):
     snap=conns_snapshot() or {}
     agg={}
