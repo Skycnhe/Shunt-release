@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.4.53"
+PANEL_VERSION = "9.5.0"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -402,7 +402,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.4.53"
+PANEL_VERSION = "9.5.0"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -6613,23 +6613,138 @@ def conns_snapshot(timeout=5, ttl=2):
     return c
 
 
-# v9.4.52: 流量归属地 / 设备排行 / 延迟走势 / UI 布局备份
+# v9.4.52 流量归属地 / 设备排行 / 延迟走势；v9.5.0 归属地历史累计+热门域名
+# 累计口径：后台线程每 60 秒采样活动连接，按连接 id 记录已计字节，只把增量记入
+# geo-history.json 的小时桶（留 48h）与天桶（留 90 天）；新连接首见只建基线不计数，
+# 面板/核心重启后连接 id 变化同样只建基线，避免把连接全程流量重复计入。
+# 直连/代理按 chains[0]=='DIRECT' 判定；国家按目标 IP 查 ip-api（缓存），内网归本地。
 _GEO_CACHE={}
-def _geo_country(ip):
-    if not ip or ip.startswith(("10.","192.168.","172.16.","172.17.","172.18.","172.19.","172.2","172.30.","172.31.","127.")):
-        return "本地/内网"
+_GEO_HIST_FILE=os.path.join(PANEL_DIR,"geo-history.json")
+_GEO_LOCK=threading.Lock()
+_GEO_SEEN={}   # conn id -> 已计字节
+_GEO_THREAD=[False]
+# 国家代码 -> 中文名（ip-api 返回英文名，面板统一显示中文；查不到回退英文原名）
+_GEO_CN={"CN":"中国","HK":"香港","MO":"澳门","TW":"台湾","US":"美国","JP":"日本","SG":"新加坡","DE":"德国","GB":"英国","NL":"荷兰","KR":"韩国","AU":"澳大利亚","CA":"加拿大","FR":"法国","IN":"印度","BR":"巴西","RU":"俄罗斯","IT":"意大利","ES":"西班牙","CH":"瑞士","SE":"瑞典","NO":"挪威","DK":"丹麦","FI":"芬兰","PL":"波兰","AT":"奥地利","BE":"比利时","IE":"爱尔兰","PT":"葡萄牙","CZ":"捷克","HU":"匈牙利","RO":"罗马尼亚","BG":"保加利亚","GR":"希腊","TR":"土耳其","UA":"乌克兰","ID":"印度尼西亚","MY":"马来西亚","TH":"泰国","VN":"越南","PH":"菲律宾","MM":"缅甸","KH":"柬埔寨","LA":"老挝","BN":"文莱","NZ":"新西兰","AE":"阿联酋","SA":"沙特阿拉伯","IL":"以色列","QA":"卡塔尔","KW":"科威特","OM":"阿曼","BH":"巴林","JO":"约旦","LB":"黎巴嫩","IR":"伊朗","IQ":"伊拉克","PK":"巴基斯坦","BD":"孟加拉国","LK":"斯里兰卡","NP":"尼泊尔","KZ":"哈萨克斯坦","UZ":"乌兹别克斯坦","MN":"蒙古","KP":"朝鲜","ZA":"南非","EG":"埃及","NG":"尼日利亚","KE":"肯尼亚","MA":"摩洛哥","DZ":"阿尔及利亚","TN":"突尼斯","GH":"加纳","ET":"埃塞俄比亚","MX":"墨西哥","AR":"阿根廷","CL":"智利","CO":"哥伦比亚","PE":"秘鲁","VE":"委内瑞拉","UY":"乌拉圭","PY":"巴拉圭","BO":"玻利维亚","EC":"厄瓜多尔","CR":"哥斯达黎加","PA":"巴拿马","GT":"危地马拉","CU":"古巴","DO":"多米尼加","JM":"牙买加","PR":"波多黎各","IS":"冰岛","LU":"卢森堡","MT":"马耳他","CY":"塞浦路斯","EE":"爱沙尼亚","LV":"拉脱维亚","LT":"立陶宛","SK":"斯洛伐克","SI":"斯洛文尼亚","HR":"克罗地亚","RS":"塞尔维亚","BA":"波黑","ME":"黑山","MK":"北马其顿","AL":"阿尔巴尼亚","MD":"摩尔多瓦","BY":"白俄罗斯","GE":"格鲁吉亚","AM":"亚美尼亚","AZ":"阿塞拜疆","KG":"吉尔吉斯斯坦","TJ":"塔吉克斯坦","TM":"土库曼斯坦","AF":"阿富汗","BT":"不丹","MV":"马尔代夫","FJ":"斐济","PG":"巴布亚新几内亚","GU":"关岛","PF":"法属波利尼西亚","NC":"新喀里多尼亚","AQ":"南极洲","AD":"安道尔","AO":"安哥拉","AG":"安提瓜和巴布达","AW":"阿鲁巴","BS":"巴哈马","BB":"巴巴多斯","BZ":"伯利兹","BJ":"贝宁","BM":"百慕大","BW":"博茨瓦纳","BF":"布基纳法索","BI":"布隆迪","CV":"佛得角","KY":"开曼群岛","CF":"中非","TD":"乍得","KM":"科摩罗","CG":"刚果（布）","CD":"刚果（金）","DJ":"吉布提","DM":"多米尼克","GQ":"赤道几内亚","ER":"厄立特里亚","SZ":"斯威士兰","GA":"加蓬","GM":"冈比亚","GD":"格林纳达","GL":"格陵兰","GY":"圭亚那","HT":"海地","HN":"洪都拉斯","KI":"基里巴斯","LS":"莱索托","LR":"利比里亚","LY":"利比亚","LI":"列支敦士登","MG":"马达加斯加","MW":"马拉维","ML":"马里","MH":"马绍尔群岛","MR":"毛里塔尼亚","MU":"毛里求斯","FM":"密克罗尼西亚","MC":"摩纳哥","MZ":"莫桑比克","NA":"纳米比亚","NR":"瑙鲁","NI":"尼加拉瓜","NE":"尼日尔","PW":"帕劳","PS":"巴勒斯坦","RW":"卢旺达","WS":"萨摩亚","SM":"圣马力诺","ST":"圣多美和普林西比","SN":"塞内加尔","SC":"塞舌尔","SL":"塞拉利昂","SB":"所罗门群岛","SO":"索马里","SS":"南苏丹","SD":"苏丹","SR":"苏里南","SY":"叙利亚","TZ":"坦桑尼亚","TL":"东帝汶","TG":"多哥","TO":"汤加","TT":"特立尼达和多巴哥","TV":"图瓦卢","UG":"乌干达","VU":"瓦努阿图","VA":"梵蒂冈","YE":"也门","ZM":"赞比亚","ZW":"津巴布韦","FO":"法罗群岛","GI":"直布罗陀","IM":"马恩岛","JE":"泽西岛","GG":"根西岛","RE":"留尼汪","YT":"马约特","GP":"瓜德罗普","MQ":"马提尼克","GF":"法属圭亚那","AW":"阿鲁巴","CW":"库拉索","SX":"荷属圣马丁","VI":"美属维尔京群岛","AS":"美属萨摩亚","MP":"北马里亚纳群岛","IO":"英属印度洋领地","SH":"圣赫勒拿","FK":"福克兰群岛","AX":"奥兰群岛","SJ":"斯瓦尔巴和扬马延","UM":"美国本土外小岛屿","BV":"布韦岛","HM":"赫德岛和麦克唐纳群岛","GS":"南乔治亚和南桑威奇群岛","TF":"法属南部领地","CC":"科科斯群岛","CX":"圣诞岛","NF":"诺福克岛","NU":"纽埃","TK":"托克劳","WF":"瓦利斯和富图纳","BL":"圣巴泰勒米","MF":"法属圣马丁","PM":"圣皮埃尔和密克隆","TC":"特克斯和凯科斯群岛","VG":"英属维尔京群岛","AI":"安圭拉","MS":"蒙特塞拉特","KN":"圣基茨和尼维斯","LC":"圣卢西亚","VC":"圣文森特和格林纳丁斯","BQ":"荷兰加勒比区","EH":"西撒哈拉","XK":"科索沃"}
+# 旧历史桶里存的英文名 -> 中文名（无代码时兜底合并/显示）
+_GEO_EN_CN={"China":"中国","Hong Kong":"香港","Macao":"澳门","Macau":"澳门","Taiwan":"台湾","United States":"美国","Japan":"日本","Singapore":"新加坡","Germany":"德国","United Kingdom":"英国","The Netherlands":"荷兰","Netherlands":"荷兰","South Korea":"韩国","Korea":"韩国","Australia":"澳大利亚","Canada":"加拿大","France":"法国","India":"印度","Brazil":"巴西","Russia":"俄罗斯","Italy":"意大利","Spain":"西班牙","Switzerland":"瑞士","Sweden":"瑞典","Norway":"挪威","Denmark":"丹麦","Finland":"芬兰","Poland":"波兰","Austria":"奥地利","Belgium":"比利时","Ireland":"爱尔兰","Portugal":"葡萄牙","Czechia":"捷克","Czech Republic":"捷克","Hungary":"匈牙利","Romania":"罗马尼亚","Bulgaria":"保加利亚","Greece":"希腊","Turkey":"土耳其","Türkiye":"土耳其","Ukraine":"乌克兰","Indonesia":"印度尼西亚","Malaysia":"马来西亚","Thailand":"泰国","Vietnam":"越南","Philippines":"菲律宾","Myanmar":"缅甸","Cambodia":"柬埔寨","Laos":"老挝","Brunei":"文莱","New Zealand":"新西兰","United Arab Emirates":"阿联酋","Saudi Arabia":"沙特阿拉伯","Israel":"以色列","Qatar":"卡塔尔","Kuwait":"科威特","Oman":"阿曼","Bahrain":"巴林","Jordan":"约旦","Lebanon":"黎巴嫩","Iran":"伊朗","Iraq":"伊拉克","Pakistan":"巴基斯坦","Bangladesh":"孟加拉国","Sri Lanka":"斯里兰卡","Nepal":"尼泊尔","Kazakhstan":"哈萨克斯坦","Uzbekistan":"乌兹别克斯坦","Mongolia":"蒙古","North Korea":"朝鲜","South Africa":"南非","Egypt":"埃及","Nigeria":"尼日利亚","Kenya":"肯尼亚","Morocco":"摩洛哥","Algeria":"阿尔及利亚","Tunisia":"突尼斯","Ghana":"加纳","Ethiopia":"埃塞俄比亚","Mexico":"墨西哥","Argentina":"阿根廷","Chile":"智利","Colombia":"哥伦比亚","Peru":"秘鲁","Venezuela":"委内瑞拉","Uruguay":"乌拉圭","Iceland":"冰岛","Luxembourg":"卢森堡","Malta":"马耳他","Cyprus":"塞浦路斯","Estonia":"爱沙尼亚","Latvia":"拉脱维亚","Lithuania":"立陶宛","Slovakia":"斯洛伐克","Slovenia":"斯洛文尼亚","Croatia":"克罗地亚","Serbia":"塞尔维亚","Belarus":"白俄罗斯","Georgia":"格鲁吉亚","Armenia":"亚美尼亚","Azerbaijan":"阿塞拜疆","Afghanistan":"阿富汗","Fiji":"斐济","Guam":"关岛"}
+def _geo_cn_name(code,name):
+    return _GEO_CN.get((code or "").upper()) or _GEO_EN_CN.get(name) or name or "未知"
+def _geo_info(ip):
+    if not ip or ip.startswith(("10.","192.168.","127.","::1")) or re.match(r"172\\.(1[6-9]|2\\d|3[01])\\.",ip):
+        return {"name":"本地/内网","code":"","lat":35.0,"lon":105.0}
     if ip in _GEO_CACHE: return _GEO_CACHE[ip]
-    name="未知"
+    info={"name":"未知","code":"","lat":None,"lon":None}
     try:
         import urllib.request as _u
-        req=_u.Request("http://ip-api.com/json/%s?fields=country" % ip, headers={"User-Agent":"shunt-panel"})
+        req=_u.Request("http://ip-api.com/json/%s?fields=country,countryCode,lat,lon" % ip, headers={"User-Agent":"shunt-panel"})
         with _u.urlopen(req, timeout=3) as r:
-            name=json.loads(r.read().decode()).get("country") or "未知"
+            d=json.loads(r.read().decode())
+            if d.get("country"):
+                code=d.get("countryCode") or ""
+                info={"name":_geo_cn_name(code,d["country"]),"code":code,"lat":d.get("lat"),"lon":d.get("lon")}
     except Exception:
         pass
-    _GEO_CACHE[ip]=name
-    return name
-
+    if len(_GEO_CACHE)>2000: _GEO_CACHE.clear()
+    _GEO_CACHE[ip]=info
+    return info
+def _geo_country(ip):
+    return _geo_info(ip)["name"]
+def _geo_bucket(hist,kind,key):
+    return hist.setdefault(kind,{}).setdefault(key,{"countries":{},"domains":{},"direct":0,"proxy":0})
+def _geo_sample():
+    snap=conns_snapshot() or {}
+    conns=snap.get("connections") or []
+    now=time.localtime()
+    hk=time.strftime("%Y-%m-%dT%H",now); dk=time.strftime("%Y-%m-%d",now)
+    with _GEO_LOCK:
+        hist=read_json(_GEO_HIST_FILE,{}) or {}
+        seen=set(); changed=False
+        for c in conns:
+            cid=str(c.get("id") or "")
+            total=int(c.get("upload") or 0)+int(c.get("download") or 0)
+            if not cid: continue
+            seen.add(cid)
+            prev=_GEO_SEEN.get(cid)
+            _GEO_SEEN[cid]=total
+            if prev is None or total<=prev: continue
+            delta=total-prev; changed=True
+            meta=c.get("metadata") or {}
+            direct=(c.get("chains") or ["DIRECT"])[0]=="DIRECT"
+            info=_geo_info(meta.get("destinationIP") or meta.get("destination_ip") or "")
+            host=(meta.get("host") or "").strip().lower()
+            for kind,key in (("hours",hk),("days",dk)):
+                b=_geo_bucket(hist,kind,key)
+                b["direct" if direct else "proxy"]+=delta
+                co=b["countries"].setdefault(info["name"],{"name":info["name"],"code":info["code"],"lat":info["lat"],"lon":info["lon"],"direct":0,"proxy":0,"conns":0})
+                co["direct" if direct else "proxy"]+=delta
+                if info["lat"] is not None: co["lat"],co["lon"],co["code"]=info["lat"],info["lon"],info["code"]
+                if host:
+                    dm=b["domains"].setdefault(host,{"name":host,"direct":0,"proxy":0,"bytes":0})
+                    dm["direct" if direct else "proxy"]+=delta; dm["bytes"]+=delta
+        for cid in list(_GEO_SEEN):
+            if cid not in seen: del _GEO_SEEN[cid]
+        # 连接数快照（当前活动，按国家）单独存，不进历史累计
+        cur={}
+        for c in conns:
+            meta=c.get("metadata") or {}
+            nm=_geo_country(meta.get("destinationIP") or meta.get("destination_ip") or "")
+            cur[nm]=cur.get(nm,0)+1
+        hist["cur_conns"]=cur; hist["updated"]=int(time.time())
+        # 清理过期桶
+        for kind,keep in (("hours",48),("days",92)):
+            ks=sorted(hist.get(kind) or {})
+            for k in ks[:-keep] if len(ks)>keep else []:
+                del hist[kind][k]
+        if changed or True:
+            try:
+                from .data import write_json
+                write_json(_GEO_HIST_FILE,hist)
+            except Exception:
+                pass
+    return hist
+def _geo_sampler():
+    while True:
+        try: _geo_sample()
+        except Exception: pass
+        time.sleep(60)
+def _geo_ensure_thread():
+    with _GEO_LOCK:
+        if _GEO_THREAD[0]: return
+        _GEO_THREAD[0]=True
+    t=threading.Thread(target=_geo_sampler,daemon=True,name="geo-history")
+    t.start()
+def geo_traffic(range_="24h"):
+    _geo_ensure_thread()
+    hist=read_json(_GEO_HIST_FILE,{}) or {}
+    now=time.time()
+    if range_=="24h":
+        keys=[time.strftime("%Y-%m-%dT%H",time.localtime(now-i*3600)) for i in range(24)]
+        buckets=[(hist.get("hours") or {}).get(k) for k in keys]
+    else:
+        nd={"7d":7,"30d":30,"90d":90}.get(range_,7)
+        keys=[time.strftime("%Y-%m-%d",time.localtime(now-i*86400)) for i in range(nd)]
+        buckets=[(hist.get("days") or {}).get(k) for k in keys]
+    agg={}; dom={}; td=tp=0
+    for b in buckets:
+        if not b: continue
+        td+=b.get("direct") or 0; tp+=b.get("proxy") or 0
+        for nm,co in (b.get("countries") or {}).items():
+            nm=_geo_cn_name(co.get("code"),nm)  # 旧桶英文名与新桶中文名合并显示
+            a=agg.setdefault(nm,{"name":nm,"code":co.get("code") or "","lat":co.get("lat"),"lon":co.get("lon"),"direct":0,"proxy":0})
+            a["direct"]+=co.get("direct") or 0; a["proxy"]+=co.get("proxy") or 0
+            if co.get("lat") is not None: a["lat"],a["lon"],a["code"]=co["lat"],co["lon"],co.get("code") or a["code"]
+        for hn,dm in (b.get("domains") or {}).items():
+            a=dom.setdefault(hn,{"name":hn,"direct":0,"proxy":0,"bytes":0})
+            a["direct"]+=dm.get("direct") or 0; a["proxy"]+=dm.get("proxy") or 0; a["bytes"]+=dm.get("bytes") or 0
+    cur={}
+    for k,v in (hist.get("cur_conns") or {}).items():
+        k=_geo_cn_name("",k); cur[k]=cur.get(k,0)+(v or 0)
+    countries=sorted(agg.values(),key=lambda x:-(x["direct"]+x["proxy"]))
+    for c in countries:
+        c["bytes"]=c["direct"]+c["proxy"]; c["conns"]=cur.get(c["name"],0)
+    domains=sorted(dom.values(),key=lambda x:-x["bytes"])[:20]
+    return {"range":range_,"countries":countries[:30],"domains":domains,
+            "totals":{"direct":td,"proxy":tp},"updated":hist.get("updated") or 0}
 def _traffic_agg(keyfn):
     snap=conns_snapshot() or {}
     agg={}
@@ -6641,13 +6756,8 @@ def _traffic_agg(keyfn):
         a["bytes"]+=int(c.get("upload") or 0)+int(c.get("download") or 0)
         a["conns"]+=1
     return sorted(agg.values(), key=lambda x:-x["bytes"])[:20]
-
-def geo_traffic():
-    return {"countries":_traffic_agg(lambda m:_geo_country(m.get("destinationIP") or m.get("destination_ip") or ""))}
-
 def device_traffic():
     return {"devices":_traffic_agg(lambda m:m.get("sourceIP") or m.get("source_ip") or "")}
-
 def delay_history():
     raw=read_json(os.path.join(PANEL_DIR,"delays.json"),{}) or {}
     out=[]
@@ -6659,7 +6769,6 @@ def delay_history():
         if len(h)>=2: out.append({"name":name,"history":h[-12:]})
     out.sort(key=lambda n:n["history"][-1])
     return {"nodes":out[:12]}
-
 UI_LAYOUT_FILE=os.path.join(PANEL_DIR,"ui-layout.json")
 
 def reload_core(prev=None, force=False):
@@ -8942,6 +9051,7 @@ KEEP_N = 10
 # 打包进备份的文件（相对于 BASE / DATA_FILE 所在目录）
 _FILES = [
     ("data", "ui-layout.json"),
+    ("data", "geo-history.json"),
     ("base", "server.py"),
     ("base", "index.html"),
     ("base", "CHANGELOG.md"),
@@ -9124,12 +9234,13 @@ def restore(name, check_data=None, apply_data=None):
                         shutil.copyfile(src, dst + ".new")
                         os.chmod(dst + ".new", 0o644)
                         os.replace(dst + ".new", dst)
-                src_ui = os.path.join(tmpd, "ui-layout.json")
-                if os.path.isfile(src_ui):
-                    dst_ui = os.path.join(PANEL_DIR, "ui-layout.json")
-                    shutil.copyfile(src_ui, dst_ui + ".new")
-                    os.chmod(dst_ui + ".new", 0o600)
-                    os.replace(dst_ui + ".new", dst_ui)
+                for rel in ("ui-layout.json", "geo-history.json"):
+                    src_ui = os.path.join(tmpd, rel)
+                    if os.path.isfile(src_ui):
+                        dst_ui = os.path.join(PANEL_DIR, rel)
+                        shutil.copyfile(src_ui, dst_ui + ".new")
+                        os.chmod(dst_ui + ".new", 0o600)
+                        os.replace(dst_ui + ".new", dst_ui)
                 if new_data is not None and apply_data is not None:
                     apply_data(new_data)
                 elif os.path.isfile(src_data):
@@ -16650,7 +16761,7 @@ class SysAPI:
 
     @api_route("/api/geo-traffic", "GET")
     def api_geo_traffic(self, m, p, b, q):
-        return self.send(200, geo_traffic())
+        return self.send(200, geo_traffic((parse_qs(q or "").get("range") or ["24h"])[0]))
 
     @api_route("/api/device-traffic", "GET")
     def api_device_traffic(self, m, p, b, q):
