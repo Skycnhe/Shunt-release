@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.4.51"
+PANEL_VERSION = "9.4.52"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -402,7 +402,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.4.51"
+PANEL_VERSION = "9.4.52"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -6548,12 +6548,12 @@ def honk_deadman(d=None):
     threading.Thread(target=_run, daemon=True, name="honk-deadman").start()
 '''
 _SRC['shunt.core'] = '''"""核心交互（honk 专用版）：写 config.dae → honk-core 校验 → 热重载核心（失败回退重启），失败回滚 data.json。"""
-import itertools, os, re, signal, threading, time
+import itertools, json, os, re, signal, threading, time
 
-from .base import CORE_LOG, LOCK, wd_hold
+from .base import CORE_LOG, LOCK, PANEL_DIR, wd_hold
 from .errlog import log_err
 from .corehttp import core_json
-from .data import config_version, load, save
+from .data import config_version, load, read_json, save
 from .groups import provider_nodes
 from .honk import FAST_LAST, HONK_CONF, build_honk, fast_save, check_honk_config, honk_deadman, honk_geo_sync, honk_snapshot, write_honk_config
 from .sysopt import core_procs, svc_restart
@@ -6612,6 +6612,55 @@ def conns_snapshot(timeout=5, ttl=2):
         _conn_gc_arm(CONN_SNAP_KEEP)
     return c
 
+
+# v9.4.52: 流量归属地 / 设备排行 / 延迟走势 / UI 布局备份
+_GEO_CACHE={}
+def _geo_country(ip):
+    if not ip or ip.startswith(("10.","192.168.","172.16.","172.17.","172.18.","172.19.","172.2","172.30.","172.31.","127.")):
+        return "本地/内网"
+    if ip in _GEO_CACHE: return _GEO_CACHE[ip]
+    name="未知"
+    try:
+        import urllib.request as _u
+        req=_u.Request("http://ip-api.com/json/%s?fields=country" % ip, headers={"User-Agent":"shunt-panel"})
+        with _u.urlopen(req, timeout=3) as r:
+            name=json.loads(r.read().decode()).get("country") or "未知"
+    except Exception:
+        pass
+    _GEO_CACHE[ip]=name
+    return name
+
+def _traffic_agg(keyfn):
+    snap=conns_snapshot() or {}
+    agg={}
+    for c in snap.get("connections") or []:
+        meta=c.get("metadata") or {}
+        k=keyfn(meta)
+        if not k: continue
+        a=agg.setdefault(k,{"name":k,"bytes":0,"conns":0})
+        a["bytes"]+=int(c.get("upload") or 0)+int(c.get("download") or 0)
+        a["conns"]+=1
+    return sorted(agg.values(), key=lambda x:-x["bytes"])[:20]
+
+def geo_traffic():
+    return {"countries":_traffic_agg(lambda m:_geo_country(m.get("destinationIP") or m.get("destination_ip") or ""))}
+
+def device_traffic():
+    return {"devices":_traffic_agg(lambda m:m.get("sourceIP") or m.get("source_ip") or "")}
+
+def delay_history():
+    raw=read_json(os.path.join(PANEL_DIR,"delays.json"),{}) or {}
+    out=[]
+    for name,v in raw.items():
+        h=[]
+        if isinstance(v,dict):
+            h=[int(x[0]) for x in (v.get("h") or []) if isinstance(x,(list,tuple)) and x]
+            if not h and v.get("d"): h=[int(v["d"])]
+        if len(h)>=2: out.append({"name":name,"history":h[-12:]})
+    out.sort(key=lambda n:n["history"][-1])
+    return {"nodes":out[:12]}
+
+UI_LAYOUT_FILE=os.path.join(PANEL_DIR,"ui-layout.json")
 
 def reload_core(prev=None, force=False):
     """生成 honk 配置 → 校验 → 替换正式配置 → 重启核心。
@@ -8883,7 +8932,7 @@ import shutil
 import tempfile
 import time
 
-from .base import BASE, DATA_FILE, PANEL_VERSION
+from .base import BASE, DATA_FILE, PANEL_DIR, PANEL_VERSION
 
 # 备份目录：跟 data.json 同级
 BACKUP_DIR = os.path.join(os.path.dirname(os.path.abspath(DATA_FILE)), "backups")
@@ -8892,6 +8941,7 @@ KEEP_N = 10
 
 # 打包进备份的文件（相对于 BASE / DATA_FILE 所在目录）
 _FILES = [
+    ("data", "ui-layout.json"),
     ("base", "server.py"),
     ("base", "index.html"),
     ("base", "CHANGELOG.md"),
@@ -8951,7 +9001,7 @@ def create(version=None, auto=False, keep=None):
             import tarfile  # 按需导入：只有备份 / 恢复用到
             with os.fdopen(fd, "wb") as fo, tarfile.open(fileobj=fo, mode="w:gz") as tf:
                 for kind, rel in _FILES:
-                    src = os.path.join(BASE, rel) if kind == "base" else rel
+                    src = os.path.join(BASE if kind == "base" else PANEL_DIR, rel)
                     if os.path.isfile(src):
                         tf.add(src, arcname=rel)
                 if os.path.isfile(DATA_FILE):
@@ -9074,6 +9124,12 @@ def restore(name, check_data=None, apply_data=None):
                         shutil.copyfile(src, dst + ".new")
                         os.chmod(dst + ".new", 0o644)
                         os.replace(dst + ".new", dst)
+                src_ui = os.path.join(tmpd, "ui-layout.json")
+                if os.path.isfile(src_ui):
+                    dst_ui = os.path.join(PANEL_DIR, "ui-layout.json")
+                    shutil.copyfile(src_ui, dst_ui + ".new")
+                    os.chmod(dst_ui + ".new", 0o600)
+                    os.replace(dst_ui + ".new", dst_ui)
                 if new_data is not None and apply_data is not None:
                     apply_data(new_data)
                 elif os.path.isfile(src_data):
@@ -16125,11 +16181,11 @@ from .base import (
     CERT, DEFAULT_EXCLUDE, DNS_DEFAULT, KEY, PANEL_VERSION, UPD_STATE, upd_begin,
     upd_busy_msg, WD_HOLD, WD_INTERVAL
 )
-from .data import config_version, load, migrate_names, normalize, update
+from .data import config_version, load, migrate_names, normalize, read_json, update, write_json
 from .links import RISK_TEXT, node_risk
 from .groups import provider_rev
 from .dnsutil import dns_cfg
-from .core import reload_core
+from .core import UI_LAYOUT_FILE, delay_history, device_traffic, geo_traffic, reload_core
 from .core_common import core_conf_path
 from .panel_update import CHANNELS, self_rollback, self_update
 from .core_update import CORE_UPD, core_upd_status
@@ -16590,6 +16646,30 @@ class SysAPI:
             # 没填 Token / Chat ID 是请求的问题，不是服务端出错：回 400（以前经 reply 回 500）
             return self.send(400, {"message": "未配置 Telegram：请先填写 Bot Token 和 Chat ID"})
         return self.reply(*tg_send("✅ 测试消息：通知已配置成功", d))
+
+
+    @api_route("/api/geo-traffic", "GET")
+    def api_geo_traffic(self, m, p, b, q):
+        return self.send(200, geo_traffic())
+
+    @api_route("/api/device-traffic", "GET")
+    def api_device_traffic(self, m, p, b, q):
+        return self.send(200, device_traffic())
+
+    @api_route("/api/delay-history", "GET")
+    def api_delay_history(self, m, p, b, q):
+        return self.send(200, delay_history())
+
+    @api_route("/api/ui-layout", "GET")
+    def api_ui_layout_get(self, m, p, b, q):
+        return self.send(200, read_json(UI_LAYOUT_FILE, {}) or {})
+
+    @api_route("/api/ui-layout", "POST")
+    def api_ui_layout_post(self, m, p, b, q):
+        if isinstance(b, dict):
+            keep={k:str(v)[:200000] for k,v in b.items() if k in ("shunt_ov_layout","mp_skin","mp_theme","mp_layout","mp_bg","shunt_ov_group")}
+            write_json(UI_LAYOUT_FILE, keep)
+        return self.send(200, {"ok": True})
 
     @api_route("/api/backup", "GET")
     def api_backup_get(self, m, p, b, q):

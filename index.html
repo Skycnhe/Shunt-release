@@ -1337,6 +1337,14 @@ main:has(#ov.ovc){padding-top:4px}
 /* 拓扑卡默认布局限高内部滚动（非自定义布局时） */
 #ovtp-body{max-height:460px;overflow:auto}
 @media (max-width:720px){#ovtp-body{max-height:380px}}
+.rank{display:flex;flex-direction:column;gap:5px;margin-top:6px}
+.rank .rr{display:grid;grid-template-columns:minmax(64px,1fr) 2fr 64px;align-items:center;gap:7px;font-size:12px}
+.rank .rb{height:8px;border-radius:4px;background:var(--line,#3333);overflow:hidden}.rank .rb i{display:block;height:100%;border-radius:4px;background:linear-gradient(90deg,#4f7cff,#22c3aa)}
+.rank .rv{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+#ov.ovc>.o12[data-ovw=narrow] .rr,#ov.ovc>.o13[data-ovw=narrow] .rr{grid-template-columns:minmax(52px,1fr) 1.2fr 52px;font-size:11px}
+.trend{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-top:6px}
+.trend .tc{padding:6px 8px;border:1px solid var(--line,#3333);border-radius:10px}
+.trend svg{width:100%;height:36px;display:block}
 </style>
 </head>
 <body><div id="bgimg"></div><div id="bgdim"></div>
@@ -1416,6 +1424,13 @@ main:has(#ov.ovc){padding-top:4px}
       <div id="wd-events"></div></div>
       <div class="o11 card" id="ovdns"><div class="row"><div class="sp"><h3 style="margin:0">DNS 查询结果</h3><div class="mut small" style="margin-top:2px" id="ovdns-sub">最近 100 条查询</div></div><a class="btn g sm" onclick="go('DNS')">DNS</a></div>
         <div id="ovdns-body"></div></div>
+    </div>
+    <div class="ovpair">
+      <div class="o12 card" id="ovgeo"><div class="row"><h3 class="sp" style="margin:0">🌍 流量归属地</h3><span class="mut small" id="ovgeo-sub">活动连接</span></div><div id="ovgeo-body" class="rank"></div></div>
+      <div class="o13 card" id="ovdev"><div class="row"><h3 class="sp" style="margin:0">📱 设备流量排行</h3><span class="mut small">活动连接</span></div><div id="ovdev-body" class="rank"></div></div>
+    </div>
+    <div class="ovpair">
+      <div class="o14 card" id="ovtrend"><div class="row"><h3 class="sp" style="margin:0">📈 节点延迟走势</h3><span class="mut small">最近 12 次测速</span></div><div id="ovtrend-body"></div></div>
     </div>
    </div>
   </section>
@@ -2168,14 +2183,35 @@ function renderHeat(px){const el=$('#heat');if(!el)return;
     <span class="hn">${esc(r.g.slice(0,-2))}</span><span class="hc">${r.ds.map(([n,d])=>`<i class="${heatCls(d)}" title="${esc(n)}：${dtxt(d)}"></i>`).join('')}</span><span class="hb ${dcls(r.best)}">${r.best!==undefined?r.best+' ms':r.dead?'超时':'--'}</span></div>`).join('')
     +`<div class="hl"><span>快</span><i class="h1"></i><i class="h2"></i><i class="h3"></i><i class="h4"></i><i class="h5"></i><span>慢</span><i class="h6"></i><span>超时</span><i class="h0"></i><span>未测</span></div>`}
 function heatGo(g){NF.r=g;NF.q='';const q=$('#nf-q');if(q)q.value='';go('节点')}
+/* v9.4.52: 流量归属地 / 设备排行 / 延迟走势 / 布局进备份 */
+function fmtB(n){n=+n||0;const u=['B','KB','MB','GB'];let i=0;while(n>=1024&&i<3){n/=1024;i++}return n.toFixed(i?1:0)+' '+u[i]}
+function rankHTML(rows){if(!rows||!rows.length)return '<div class="mut small">暂无活动连接</div>';const mx=Math.max(...rows.map(r=>r.bytes||0),1);
+ return rows.slice(0,8).map(r=>'<div class="rr"><span>'+r.name+'</span><span class="rb"><i style="width:'+Math.max(3,(r.bytes||0)/mx*100)+'%"></i></span><span class="rv">'+fmtB(r.bytes)+' · '+(r.conns||0)+'连</span></div>').join('')}
+async function loadGeoCards(){try{
+ const g=await api('/api/geo-traffic');const gb=document.querySelector('#ovgeo-body');if(gb)gb.innerHTML=rankHTML(g.countries);
+ const d=await api('/api/device-traffic');const db=document.querySelector('#ovdev-body');if(db)db.innerHTML=rankHTML(d.devices);
+ const t=await api('/api/delay-history');const tb=document.querySelector('#ovtrend-body');
+ if(tb){tb.innerHTML='<div class="trend">'+(t.nodes||[]).slice(0,6).map(n=>{const h=n.history.filter(x=>x>0);if(h.length<2)return '';
+  const mx=Math.max(...h),mn=Math.min(...h),rg=Math.max(mx-mn,1);
+  const pts=h.map((v,i)=>(i/(h.length-1)*100)+','+(32-(v-mn)/rg*28)).join(' ');
+  return '<div class="tc"><div class="row"><b class="sp">'+n.name+'</b><span class="mut small">'+h[h.length-1]+' ms</span></div><svg viewBox="0 0 100 36" preserveAspectRatio="none"><polyline points="'+pts+'" fill="none" stroke="#4f7cff" stroke-width="2"/></svg></div>'}).join('')+'</div>'}
+}catch(e){}}
+const UI_KEYS=['shunt_ov_layout','mp_skin','mp_theme','mp_layout','mp_bg','shunt_ov_group'];
+async function uiLayoutSync(){try{const o={};UI_KEYS.forEach(k=>{const v=localStorage.getItem(k);if(v!=null)o[k]=v});
+ await api('/api/ui-layout','POST',o)}catch(e){}}
+async function uiLayoutRestore(){try{const o=await api('/api/ui-layout');let ch=false;
+ UI_KEYS.forEach(k=>{if(o&&o[k]!=null&&localStorage.getItem(k)!==o[k]){localStorage.setItem(k,o[k]);ch=true}});
+ if(ch)location.reload()}catch(e){}}
+setInterval(loadGeoCards,15000);setInterval(uiLayoutSync,30000);
+document.addEventListener('DOMContentLoaded',()=>{loadGeoCards();uiLayoutSync()});
 // 概览卡片自定义布局（v9.4.50 重做）：拖左上角标签换位置（松手自动对齐补空），拖四边/四角调大小。
 // 宽度按 12 列吸附；高度默认跟内容走，上下拖动只设最小高度——内容更高时自动长高不裁切，
 // 拖回内容高度以下即恢复自动高度（双击手柄也可恢复）。旧版保存的死高度在迁移时清掉。
 // 布局只存在本浏览器（localStorage shunt_ov_layout），换设备、清缓存互不影响；「恢复默认」回到原始排版。
 // 手机（≤720px）同样 12 列可调宽高；首次在手机开启时默认全宽（和旧单列观感一致），拖左右边缩小后其他卡片自动补空
-const OVL_KEY='shunt_ov_layout',OVL_IDS=['o1','o2','o3','o4','o5','o6','o7','o9','o10','o11'],
-  OVL_W={o1:8,o2:4,o3:12,o4:12,o5:12,o6:6,o7:6,o9:12,o10:6,o11:6},
-  OVL_NAME={o1:'实时流量和内存占用',o2:'当前出口',o3:'状态卡',o4:'系统状态条',o5:'网站延迟',o6:'节点热力图',o7:'节点选择',o9:'网络拓扑图',o10:'看门狗',o11:'DNS 查询'};
+const OVL_KEY='shunt_ov_layout',OVL_IDS=['o1','o2','o3','o4','o5','o6','o7','o9','o10','o11','o12','o13','o14'],
+  OVL_W={o1:8,o2:4,o3:12,o4:12,o5:12,o6:6,o7:6,o9:12,o10:6,o11:6,o12:6,o13:6,o14:12},
+  OVL_NAME={o1:'实时流量和内存占用',o2:'当前出口',o3:'状态卡',o4:'系统状态条',o5:'网站延迟',o6:'节点热力图',o7:'节点选择',o9:'网络拓扑图',o10:'看门狗',o11:'DNS 查询',o12:'流量归属地',o13:'设备流量排行',o14:'节点延迟走势'};
 let OVL={on:false,edit:false,home:null,cfg:null};
 function ovlMinSp(){return innerWidth<=720?6:3}
 function ovlSanitize(c){if(!c||!Array.isArray(c.order))return null;
@@ -2455,7 +2491,7 @@ function renderGroups(){
         const s2=sg?`<div class="sub2">${esc(GT[PROXIES[n].type]||'')}${PROXIES[n].now?' → '+esc(PROXIES[n].now):''}</div>`:'';
         const unh=hLevel(n)==='hidden'?`<button class="btn g sm" onclick="event.stopPropagation();unhideNode(${jsq(n)})">取消隐藏</button>`:'';
         return `<div class="node ${n===p.now&&!lb&&!(K&&!K.sel)?'sel':''} ${lb?'lbm':''}" onclick="pick(${i},${j})" title="${esc(n)}">
-        <div class="n">${hIcon(n)}${sg?'📁 ':''}${esc(n)}${sg?'':riskTag(n)}</div>${s2}<div class="d"><span class="mut nt">${esc(sg?'分组':((STATE.node_meta||{})[n]?.label||PROXIES[n]?.type||''))}</span>${!sg&&(STATE.node_meta||{})[n]?.hint?` <span class="mut small" title="封装层多、握手往返多，同延迟下打开网页更慢；不自动删节点">${esc(STATE.node_meta[n].hint)}</span>`:''} ${PROXIES[n]?._score!=null?` <span class="mut small" title="综合分（0-100）：最近 12 次测速的平均延迟 40% + 抖动 30% + 成功率 30%。低延迟优选按这个分挑节点，快但抖、常失败的排后面">分 ${PROXIES[n]._score}</span>`:''} ${KA[n]!=null?` <span class="mut small" title="内核自动选择用的滑动平均延迟（每轮健康检查取（上次平均 + 本次）÷ 2，上轮健康检查的值；手动测速会让内核立即按新结果重选，这个数下一轮健康检查才刷新）。右边是面板最近一次单次测速">均 ${KA[n]}</span>`:''} <span class="${dcls(d)} nd">${dtxt(d)}</span></div>${dbar(d)}${unh}</div>`}).join('')}</div>`).join('')}</div></div>`}).join('')||(filt?'<div class="card empty"><div class="et">没有匹配的节点</div><div class="mut small">换个关键词，或清除地区筛选</div><button class="btn g sm" onclick="NF={q:\'\',r:\'\'};$(\'#nf-q\').value=\'\';renderGroups()">清除筛选</button></div>':emptyNodes());
+        <div class="n">${hIcon(n)}${sg?'📁 ':''}${esc(n)}${sg?'':riskTag(n)}</div>${s2}<div class="d"><span class="mut nt">${esc(sg?'分组':((STATE.node_meta||{})[n]?.label||PROXIES[n]?.type||''))}</span>${!sg&&(STATE.node_meta||{})[n]?.hint?` <span class="mut small" title="封装层多、握手往返多，同延迟下打开网页更慢；不自动删节点">${esc(STATE.node_meta[n].hint)}</span>`:''} ${PROXIES[n]?._score!=null?` <span class="mut small" title="综合分（0-100）：最近 12 次测速的平均延迟 40% + 抖动 30% + 成功率 30%。低延迟优选按这个分挑节点，快但抖、常失败的排后面">分 ${PROXIES[n]._score}</span>`:} ${KA[n]!=null?` <span class="mut small" title="内核自动选择用的滑动平均延迟（每轮健康检查取（上次平均 + 本次）÷ 2，上轮健康检查的值；手动测速会让内核立即按新结果重选，这个数下一轮健康检查才刷新）。右边是面板最近一次单次测速">均 ${KA[n]}</span>`:''} <span class="${dcls(d)} nd">${dtxt(d)}</span></div>${dbar(d)}${unh}</div>`}).join('')}</div>`).join('')}</div></div>`}).join('')||(filt?'<div class="card empty"><div class="et">没有匹配的节点</div><div class="mut small">换个关键词，或清除地区筛选</div><button class="btn g sm" onclick="NF={q:\'\',r:\'\'};$(\'#nf-q\').value=\'\';renderGroups()">清除筛选</button></div>':emptyNodes());
   // 按钮文字表示当前状态（以前开启后改成「显示超时」，看着像没生效）：开启时高亮并显示隐藏了多少个，再点一次恢复显示
   const hb=$('#hidedead');hb.classList.toggle('on',HIDEDEAD);hb.textContent=HIDEDEAD?`已隐藏 ${DS.size} 个超时`:`隐藏超时${DS.size?`（${DS.size}）`:''}`;
   hb.title=HIDEDEAD?'已隐藏测速超时的节点，再点一次恢复显示（当前选中的节点照常显示）':'隐藏测速超时、以及组里测过速却没有延迟（显示 --）的节点；当前选中的节点照常显示';
