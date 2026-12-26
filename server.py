@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "10.1.3"
+PANEL_VERSION = "10.2.4"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -410,7 +410,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "10.1.3"
+PANEL_VERSION = "10.2.4"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -2931,39 +2931,35 @@ SITE_HIST_N = 30  # 每个站点保留最近 30 次（约 30 分钟）
 
 
 def delay_test(force=False):
-    """多个浏览器同时打开概览时 20 秒内复用同一次结果，历史只记一次。
-    double-checked locking：缓存检查在锁内，整个多线程测速在锁外，写回前再检查一次"""
+    """概览服务测速：逐站串行建连（并发建连的 TLS 握手互相争抢 CPU，计时被拖慢），
+    每站在同一连接上计 3 次往返取中位（v10.2.4）：单次采样在代理路径分钟级抖动下必然乱跳，
+    .68 实测 YouTube 连测 256/109/852ms、Google 97ms 只是幸运样本，单次显示只会吓人。
+    结果带 samples 与 range（最小–最大），前端显示中位、悬停看范围。
+    多个浏览器同时打开概览时 20 秒内复用同一次结果，历史只记一次（中位）"""
     if not force:
         with SITE_LOCK:
             if SITE_LAST["r"] is not None and time.time() - SITE_LAST["t"] < 20:
                 return SITE_LAST["r"]
     tests = load()["tests"] or TESTS
-    out = [None] * len(tests)
-
-    conns = [None] * len(tests)
-
-    def one(i, t):
+    out = []
+    for t in tests:
+        samples = []
         try:
-            conns[i] = _rtt_open(t["url"])
-        except Exception:
-            conns[i] = None
-
-    # 建连、TLS 握手和首个请求并发进行（省时间）；计时的第二次请求逐个进行：
-    # 6 个站点同时计时，其他连接的 TLS 握手会占满路由器 CPU，把计时请求拖慢（实测百度 32 ms 显示成 128 ms）
-    ths = [threading.Thread(target=one, args=(i, t)) for i, t in enumerate(tests)]
-    [t.start() for t in ths]
-    [t.join() for t in ths]
-    for i, t in enumerate(tests):
-        ms = -1
-        if conns[i] is not None:
-            c, path, hdr, first, reuse = conns[i]
+            c, path, hdr, first, reuse = _rtt_open(t["url"])
             try:
-                ms = _rtt_second(c, path, hdr, first) if reuse else _rtt_fallback(c, first)
-            except Exception:
-                ms = -1
+                if reuse:
+                    for _ in range(3):
+                        samples.append(_rtt_second(c, path, hdr, first))
+                else:
+                    samples.append(_rtt_fallback(c, first))
             finally:
                 c.close()
-        out[i] = {"name": t["name"], "url": t["url"], "ms": ms}
+        except Exception:
+            samples = []
+        ok = sorted(v for v in samples if v and v > 0)
+        ms = ok[len(ok) // 2] if ok else -1  # 3 次取中位；偶数次取靠后一位（偏保守）
+        out.append({"name": t["name"], "url": t["url"], "ms": ms,
+                    "samples": samples, "range": [ok[0], ok[-1]] if ok else []})
     with SITE_LOCK:
         if not force and SITE_LAST["r"] is not None and time.time() - SITE_LAST["t"] < 20:
             return SITE_LAST["r"]  # 测速期间已有更新鲜的结果，直接复用，丢弃本次结果
@@ -2977,7 +2973,6 @@ def delay_test(force=False):
             o["hist"] = list(h)
         SITE_LAST.update(t=time.time(), r=out)
         return out
-
 
 # 站点图标：经代理下载 https://<host>/favicon.ico，失败再试 Google favicon 服务；缓存 7 天，失败的 1 小时内不重试
 FAV_DIR = os.path.join(PANEL_DIR, "favicons")
@@ -4662,7 +4657,7 @@ def honk_cfg(d):
            "proxy_policy": pol if pol in HONK_POLICIES else "selector",
            "proxy_scope": str(raw.get("proxy_scope") or "")[:60],
            "proxy_node": str(raw.get("proxy_node") or "")[:200],
-           "group_policies": {str(k)[:40]: v for k, v in gp.items() if v in HONK_POLICIES},
+           "group_policies": {str(k)[:40]: v for k, v in gp.items() if v in HONK_POLICIES and str(k) != "manual"},  # manual 恒 selector：存量 urltest 不认（v10.2.4）
            "group_nodes": {str(k)[:40]: str(v)[:200] for k, v in gn.items() if isinstance(v, str) and v},
            # 场景规则：优先级（routing 里按此顺序生成，先命中先生效）、AI / 流媒体出口组、各场景追加的域名
            "scenario_order": _sc_order(raw.get("scenario_order")),
@@ -5463,6 +5458,10 @@ FAST_LAST = {}  # 最近一次 build_honk 的选中结果 {组 tag: [节点 tag]
 SCORE_MIN_SAMPLES = 3  # 历史测速少于这么多次不评分，退回单次延迟逻辑
 SCORE_MARGIN = 2  # 滞回：上一轮成员综合分不比第 N 名低过这么多分就保留。原 8 分太宽：.68 实测节点分带只有 42–53 分，
 # 8 分比整个分带还宽，旧成员（45 分）永远留得住、92ms 的 50 分节点长期进不了 Top10，名单实际冻结
+SCORE_REUSE_MARGIN = 6  # 沿用门槛（v10.2.4）：周期核对时成员分只比第 N 名低 ≤6 分算小漂移、沿用旧名单不换血；
+# 2 分门槛下评分分钟级抖动就触发换成员→热重载清 history→urltest 未收敛又换，选中长期滞后组内最低（.68 实测差 32–143ms）。
+# 真明显变差（测失败 / 延迟超第 N 快两倍 / 分低过 6 分）仍立刻重挑，30 分钟定时重挑仍按 SCORE_MARGIN=2 选真前 N
+FAST_SEVERE = False  # 最近一次 build_honk 是否发现明显变差成员（周期冷却的豁免信号，core.refresh_regions 读）
 
 
 def node_score(hist):
@@ -5583,9 +5582,10 @@ def _fast_pick(tags, delays, n, prev=None, keep=(), names=None, scores=None):
 
 def _fast_reusable(prev, tags, delays, n, default="", names=None, scores=None):
     """上一轮选中的成员能否原样沿用：都还在组里、手动固定的节点在里面、至少一个没被测成失败，
-    且没有成员明显变差。明显变差 = 已测成失败 / 综合分比第 n 名低过 SCORE_MARGIN 分 /
+    且没有成员明显变差。明显变差 = 已测成失败 / 综合分比第 n 名低过 SCORE_REUSE_MARGIN 分 /
     面板延迟超过第 n 快的两倍：任一命中就立刻重挑（下一次生成配置时换血），不等 30 分钟定时任务。
-    以前只在全挂时重选，941ms 的成员能占着 Top10 名额等满半小时（.68 实测）"""
+    以前只在全挂时重选，941ms 的成员能占着 Top10 名额等满半小时（.68 实测）；
+    分差 ≤SCORE_REUSE_MARGIN 的小漂移沿用旧名单防抖，定时重挑时再按 SCORE_MARGIN 选真前 N（v10.2.4）"""
     if not isinstance(prev, list) or not prev or n <= 0 or len(tags) <= n:
         return False
     ts = set(tags)
@@ -5623,10 +5623,13 @@ def _fast_reusable(prev, tags, delays, n, default="", names=None, scores=None):
             continue  # 手动固定的节点不因变差被换掉
         d = dl(t)
         if d is not None and d <= 0:
+            globals()["FAST_SEVERE"] = True
             return False  # 已测成失败还占名额
         if d and cut_d and d > cut_d * 2:
+            globals()["FAST_SEVERE"] = True
             return False
-        if cut_s is not None and sc(t) is not None and sc(t) < cut_s - SCORE_MARGIN:
+        if cut_s is not None and sc(t) is not None and sc(t) < cut_s - SCORE_REUSE_MARGIN:
+            globals()["FAST_SEVERE"] = True
             return False
     return True
 
@@ -5958,6 +5961,7 @@ def build_honk(d, repick=False):
     tag_name = {n["tag"]: n["name"] for n in nodes}
     node_pos = {n["tag"]: i for i, n in enumerate(nodes)}
     FAST_LAST.clear()
+    globals()["FAST_SEVERE"] = False
 
     group_tags = []
 
@@ -6031,7 +6035,7 @@ def build_honk(d, repick=False):
     if nodes:
         _group("auto", gp.get("auto", "urltest"), all_tags, tolerance=auto_tol, comment=G_AUTO,
                default=name_to_tag.get(hc["group_nodes"].get("auto", ""), ""))
-        _group("manual", gp.get("manual", "selector"), all_tags, tolerance=auto_tol, comment=G_MANUAL,
+        _group("manual", "selector", all_tags, tolerance=auto_tol, comment=G_MANUAL,  # 手动选择恒 selector，不认存量 group_policies.manual
                default=name_to_tag.get(hc["group_nodes"].get("manual", ""), ""))
         for code in emit_regions:
             rname = dict(zip(_HONK_REGION_CODES, [r[0] for r in REGIONS])).get(code, G_OTHER)
@@ -7146,9 +7150,19 @@ from .errlog import log_err
 from .corehttp import core, core_json
 from .data import config_version, load, read_json, save
 from .groups import provider_nodes
+from . import honk as _honk_mod
 from .honk import FAST_LAST, HONK_CONF, build_honk, fast_save, check_honk_config, honk_deadman, honk_geo_sync, honk_snapshot, write_honk_config
 from .sysopt import core_procs, svc_restart
 from .notify import WD, core_alive, core_proc_alive
+
+
+_LAST_RELOAD = {"t": 0.0}  # 最近一次真重载（热重载/重启）时刻：周期核对的换血冷却用（v10.2.4）
+REFRESH_COOLDOWN = 600  # 周期核对发现名单小变化时，距上次重载不足这么久就先不换：重载清 history、
+# urltest 选中重置未收敛又换名单，选中长期滞后组内最低（.68 实测差 32–143ms）。明显变差（FAST_SEVERE）豁免冷却
+
+
+def _note_reload():
+    _LAST_RELOAD["t"] = time.time()
 
 
 _CONN_SNAP = {}
@@ -7434,7 +7448,10 @@ def reload_core(prev=None, force=False):
         st = {}
         _RELOAD_ST.__dict__.setdefault("stack", []).append(st)
         try:
-            return _reload_core(prev, force)
+            _r = _reload_core(prev, force)
+            if _r[0] and "无变化" not in _r[1] and "手动停止" not in _r[1]:
+                _note_reload()
+            return _r
         except Exception as e:
             log_err("重载核心配置", e, tb=True)
             if prev is None:
@@ -7934,14 +7951,22 @@ def hot_apply(why="低延迟优选"):
         finally:
             if tmp and os.path.exists(tmp):
                 os.remove(tmp)
+    _note_reload()
     sync_mode()
     honk_deadman()
+    try:
+        retest_soon()  # 重载清了 history：主动测一轮滞后的 urltest 组，让 now 尽快对齐组内最低（v10.2.4）
+    except Exception:
+        pass
     print(time.strftime("%F %T"), f"[{why}] 策略组成员已更新，honk 已热重载", flush=True)
     return True, "已热重载"
 
 
-def refresh_regions():
-    """订阅节点变化后，地区分组可能变化：与当前配置不同就重新生成并重载"""
+def refresh_regions(periodic=False):
+    """订阅节点变化后，地区分组可能变化：与当前配置不同就重新生成并重载。
+    periodic=True 是监控的周期核对：名单小变化且距上次重载不足 REFRESH_COOLDOWN 时先不换（防抖，
+    等冷却过了下一轮再换）；成员明显变差（honk.FAST_SEVERE：测失败/延迟超两倍/分低过 6 分）豁免冷却立刻换。
+    订阅更新/用户保存等非周期调用不冷却，照常立即生效"""
     if not core_alive():  # 核心没在运行（可能是手动停止）时不重载，免得把它拉起来
         return False, "核心未运行"
     provider_nodes(fresh=True)
@@ -7952,6 +7977,9 @@ def refresh_regions():
     new = build_honk(load())[0]
     if cur == new:
         return True, "节点与地区分组无变化"
+    if periodic and not getattr(_honk_mod, "FAST_SEVERE", False) \\
+            and time.time() - _LAST_RELOAD["t"] < REFRESH_COOLDOWN:
+        return True, "名单小变化，冷却中先不换血（防选中未收敛反复重载）"
     ok, msg = reload_core()
     return ok, "已按最新订阅节点更新配置" if ok else msg
 
@@ -10914,13 +10942,13 @@ import base64, html, json, os, re, threading, time, urllib.parse, urllib.request
 from urllib.parse import quote
 
 from .errlog import log_err
-from .base import BUILTIN_POLICIES, G_MANUAL, G_SEL, SIDE_GROUPS, NOTIFY_FILE, PANEL_DIR, UA, WD_INTERVAL, dl_check, read_full
+from .base import BUILTIN_POLICIES, G_MANUAL, G_SEL, SIDE_GROUPS, NOTIFY_FILE, PANEL_DIR, UA, WD_INTERVAL, dl_check, read_full, test_url
 from .data import load, read_json, write_json
 from .core import hot_apply, refresh_regions
 from .corehttp import core, core_json
 from .groups import fake_providers
 from .sysopt import proxy_opener
-from .nodeprobe import NON_NODE_TYPES, fill_group, probe_nodes
+from .nodeprobe import NON_NODE_TYPES, fill_group, group_slot, probe_nodes
 from .notify import WD, check_nodes, core_alive, load_notified, notify, watchdog_tick
 # 核心只在内存里保存最近几次测速记录：重载配置、重启、切换内核后全部清空，订阅节点的记录又分散在
 # /proxies 与 /providers/proxies 两处，前端轮询时就会「一会有一会没有」。面板把每个节点最近一次的
@@ -11082,10 +11110,65 @@ def delay_merge(px, prov_ok=True):
 _DELAY_LOCK = threading.Lock()
 
 
+def _member_delay(px, name):
+    """成员当前延迟：核心健康检查滑动平均（kernel.avg，urltest 选中依据）优先，退回最近一次 history；无记录 None"""
+    p = px.get(name) or {}
+    r = _hist_last(p) if isinstance(p, dict) else None
+    return r[0] if r and r[0] > 0 else None
+
+
+def align_urltest_groups(px=None):
+    """重载后主动测一轮「选中明显滞后」的 urltest 组，让 now 尽快对齐组内最低（v10.2.4）。
+    .68 实测：重载清 history 后无流量组停在名单第一个（lazy 未触发检查），有流量组 now 也滞后
+    组内最低 32–143ms，容差 20ms 解释不了。判定滞后：now 无延迟记录 / 成员过半无记录 /
+    now 延迟比组内最低高过容差。逐组串行走 /group/{组}/delay（group_slot 限并发，不与整组测速叠加）。
+    返回实际触发测速的组名列表；核心无应答返回 []"""
+    if px is None:
+        px = (core_json("/proxies", timeout=8) or {}).get("proxies")
+    if not isinstance(px, dict):
+        return []
+    try:
+        from .honk import honk_cfg
+        tol = int(honk_cfg(load()).get("tolerance") or 20)
+    except Exception:
+        tol = 20
+    stale = []
+    for name, g in px.items():
+        if not isinstance(g, dict) or str(g.get("type") or "").lower() != "urltest":
+            continue
+        members = [m for m in g.get("all") or [] if isinstance(m, str) and m in px
+                   and (px[m] or {}).get("all") is None]
+        if len(members) < 2:
+            continue
+        avg = ((g.get("kernel") or {}).get("avg") or {}) if isinstance(g.get("kernel"), dict) else {}
+        delays = {}
+        for m in members:
+            v = avg.get(m)
+            delays[m] = int(v) if isinstance(v, (int, float)) and v > 0 else _member_delay(px, m)
+        known = [v for v in delays.values() if v]
+        now = g.get("now")
+        if now not in members or not delays.get(now) or len(known) * 2 < len(members) \\
+                or (known and delays[now] > min(known) + tol):
+            stale.append(name)
+    done = []
+    for name in stale[:20]:
+        with group_slot(wait=30) as got:
+            if not got:
+                break
+            code, _raw = core("GET", f"/group/{quote(name, safe='')}/delay"
+                              f"?url={quote(test_url(load()))}&timeout=5000", timeout=20)
+        if code < 300:
+            done.append(name)
+    if done:
+        print(time.strftime("%F %T"), f"[选中对齐] 已主动测速滞后组：{'、'.join(done)}", flush=True)
+    return done
+
+
 def retest_soon(wait=6):
-    """重载 / 重启后核心的测速记录清空：稍后在后台补测「🖐️ 手动选择」里还没有延迟记录的节点（逐个测，全局限并发）。
-    防抖：60 秒内只补测一轮；正在补测 / 低延迟优选正在全量重测时不再起第二轮"""
-    if time.time() - RETEST["last"] < 60 or not _RETEST_LOCK.acquire(blocking=False):
+    """重载 / 重启后核心的测速记录清空：稍后在后台先测一轮滞后的 urltest 组对齐选中，
+    再补测「🖐️ 手动选择」里还没有延迟记录的节点（逐个测，全局限并发）。
+    正在补测 / 低延迟优选正在全量重测时不再起第二轮（锁防叠加；不再用 60 秒间隔挡掉重载后的对齐）"""
+    if not _RETEST_LOCK.acquire(blocking=False):
         return
     RETEST["pending"] = True
 
@@ -11104,6 +11187,10 @@ def retest_soon(wait=6):
             # 以前起来就把全部节点测一遍，正好叠在 honk 自己的首轮健康检查上（同一批节点被测两遍）。
             # 现在先等 honk 的首轮，再只补测还没有测速记录的节点
             time.sleep(RETEST_SETTLE)
+            try:
+                align_urltest_groups()  # 无流量组 lazy 未触发、now 滞后最低：主动测一轮对齐（v10.2.4）
+            except Exception as e:
+                log_err("选中对齐测速", e)
             absent = _absent_nodes()
             if absent:
                 probe_nodes(absent, RETEST_BUDGET)
@@ -11443,9 +11530,11 @@ def monitor_loop():
     while True:
         time.sleep(WD_INTERVAL)
         n += 1
-        # refresh_regions 每 2 分钟：生成配置时 _fast_reusable 会查 TopN 成员是否明显变差，
-        # 变差就立刻换血重载，不等 30 分钟的 fast_tick；成员没变时生成文本相同、不重载
-        for fn, every in ((watchdog_tick, 1), (check_nodes, 20), (check_subs, 120), (refresh_regions, 4)):
+        # refresh_regions 每 2 分钟周期核对（periodic=True）：成员明显变差立刻换血重载，不等 30 分钟的
+        # fast_tick；名单小变化有 10 分钟冷却防抖（core.REFRESH_COOLDOWN），不再每 2 分钟换一两个成员
+        # 把 history 清零、选中重置，urltest 永远收敛不到组内最低（v10.2.4）
+        for fn, every in ((watchdog_tick, 1), (check_nodes, 20), (check_subs, 120),
+                          (lambda: refresh_regions(periodic=True), 4)):
             if n % every == 0 or (fn is check_subs and n == 2):
                 try:
                     if fn is watchdog_tick or WD["status"] in ("ok", "off"):
@@ -16420,7 +16509,7 @@ class NodesAPI:
                     "node": hc["proxy_node"], "members": len(members["proxy"])},
                    {"tag": "auto", "name": G_AUTO, "policy": gp.get("auto", "urltest"),
                     "node": gn.get("auto", ""), "members": len(members["auto"])},
-                   {"tag": "manual", "name": G_MANUAL, "policy": gp.get("manual", "selector"),
+                   {"tag": "manual", "name": G_MANUAL, "policy": "selector",  # 手动选择恒 selector（v10.2.4）
                     "node": gn.get("manual", ""), "members": len(members["manual"])}]
         for tag, name, kind, desc in HONK_SERVICE_GROUPS:
             pol = gp.get(tag) or (gp.get("streaming") if tag in ("youtube", "netflix") else None) or "urltest"
@@ -16499,6 +16588,10 @@ class NodesAPI:
                         return self.send(400, {"message": f"固定节点「{node}」不在该组成员范围内，选了也不会生效；"
                                                           "请先扩大范围（清 scope / 换地区）或改选范围内节点"})
         eff_pol = pol
+        if tag == "manual" and pol != "selector":
+            # 手动选择恒 selector：存量/前端传 urltest 时纠正并明示，不再生成 urltest 的 manual 组（v10.2.4）
+            warnings.append("手动选择固定为手动选节点（selector），已忽略传入的策略")
+            pol = eff_pol = "selector"
         if pol == "loadbalance" and tag in ("google", "youtube", "ai_service"):
             eff_pol = "urltest"
             warnings.append("该组选负载均衡会降级为最低延迟（urltest）：honk 只有逐连接轮询、没有粘性会话，"
