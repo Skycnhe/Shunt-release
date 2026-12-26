@@ -593,6 +593,9 @@ html[data-layout=classic] .hstats .chip b{font-size:16px;white-space:nowrap;over
 @container (min-width:301px) and (max-width:460px){.ntp-r{flex-wrap:nowrap;gap:3px}.ntp-b{flex:1 1 0;padding:6px}.ntp-b b{font-size:11px}.ntp-b span{font-size:10px}}
 /* 代理模式卡片标题行里的「暂停代理」：文字按钮，不增加卡片高度（同一排的活动连接等卡片不被撑高） */
 .kpz{display:flex;align-items:center;justify-content:space-between;gap:8px}.pzb{background:none;border:0;padding:0;margin:0;font:inherit;font-size:12px;line-height:inherit;color:var(--pri);cursor:pointer}.pzb.on{color:var(--warn);font-weight:600}.pzb:disabled{opacity:.5}
+/* 过期延迟（测速时间超过 15 分钟）：标灰，不与刚测的数值同等醒目 */
+.dstale{color:var(--sub)!important;opacity:.65}
+.dage{font-size:10.5px;color:var(--sub);font-weight:400;white-space:nowrap}
 /* Inter（拉丁字母 / 数字子集，字重 400–700 可变，woff2 内嵌，约 17 KB）只用于默认外观的英文和数字，中文仍用系统字体。
    Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)，SIL Open Font License 1.1：https://openfontlicense.org */
 @font-face{font-family:"Inter Shunt";font-style:normal;font-weight:400 700;font-display:swap;src:url(data:font/woff2;base64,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) format("woff2");unicode-range:U+0020-007E,U+00B7,U+00D7,U+2022,U+2026,U+2190-2193}
@@ -1423,7 +1426,7 @@ main:has(#ov.ovc){padding-top:4px}
         </div></div>
     </div>
     <div class="o3 grid g4" style="margin-bottom:16px">
-      <div class="card stat modeconn" style="margin:0"><div class="mc-mode"><div class="k kpz">代理模式<button class="pzb" id="pause-btn" onclick="togglePause()" title="所有设备临时直连排障，核心不停、不断网；恢复时回到原来的模式">暂停代理</button></div><div class="seg" id="mode" style="margin-top:8px"><button data-m="rule">规则</button><button data-m="global">全局</button><button data-m="direct">直连</button></div></div><div class="mc-conn" id="mc-conn"><div class="dq dqc"><svg viewBox="0 0 132 132" id="cq-svg"><circle r="52" cx="66" cy="66" fill="none" stroke="var(--line)" stroke-width="16"/><text x="66" y="62" text-anchor="middle" font-size="22" font-weight="700" fill="currentColor" id="s-conn">-</text><text x="66" y="82" text-anchor="middle" font-size="11" fill="currentColor" opacity=".6">条连接</text></svg><div class="dql" id="cq-leg"><div class="mut small" id="s-devs"></div></div></div></div></div>
+      <div class="card stat modeconn" style="margin:0"><div class="mc-mode"><div class="k kpz">代理模式<button class="pzb" id="pause-btn" onclick="togglePause()" title="所有设备流量临时直连排障，核心不停、不断网；DNS 分流与广告拦截照常；恢复时回到原来的模式">暂停代理</button></div><div class="seg" id="mode" style="margin-top:8px"><button data-m="rule">规则</button><button data-m="global">全局</button><button data-m="direct">直连</button></div><div id="mode-note" class="hide" style="margin-top:6px"></div></div><div class="mc-conn" id="mc-conn"><div class="dq dqc"><svg viewBox="0 0 132 132" id="cq-svg"><circle r="52" cx="66" cy="66" fill="none" stroke="var(--line)" stroke-width="16"/><text x="66" y="62" text-anchor="middle" font-size="22" font-weight="700" fill="currentColor" id="s-conn">-</text><text x="66" y="82" text-anchor="middle" font-size="11" fill="currentColor" opacity=".6">条连接</text></svg><div class="dql" id="cq-leg"><div class="mut small" id="s-devs"></div></div></div></div></div>
     </div>
         <div class="o4 hstats sysbar" aria-label="系统信息">
       <div class="chip up dup" title="当前上传速率"><span class="k"><i>↑</i> 上传</span><b id="h-up">-</b></div>
@@ -1473,7 +1476,7 @@ main:has(#ov.ovc){padding-top:4px}
       <button class="btn g" onclick="setAllOpen(true)">全部展开</button><button class="btn g" onclick="setAllOpen(false)">全部收起</button>
       <div class="seg" id="nview" role="group" aria-label="节点显示方式"><button data-v="card" onclick="setNView('card')" title="卡片">卡片</button><button data-v="list" onclick="setNView('list')" title="紧凑列表">列表</button></div>
       <button class="btn g" id="test-all" onclick="testAll(this)">全部测速</button><button class="btn g" onclick="loadProxies()">刷新</button></div>
-    <div class="nfilter"><span id="nf-r" class="row" style="gap:6px;flex-wrap:wrap"></span><span class="sp"></span><span class="mut small">点击组标题展开 / 收起，点击节点切换；自动测速 / 故障转移组要固定节点，请到「策略组」页把它改成「手动选择」并选节点</span></div>
+    <div class="nfilter"><span id="nf-r" class="row" style="gap:6px;flex-wrap:wrap"></span><span class="sp"></span><span class="mut small">点击组标题展开 / 收起，点击节点切换；自动测速 / 故障转移组要固定节点，请到「策略组」页把它改成「手动选择」并选节点。延迟为测速地址（默认 http://www.gstatic.com/generate_204，http 无 TLS 握手）的往返时间，与打开 https 网站的耗时口径不同；数值后标测速年龄，超过 15 分钟标灰</span></div>
     <div class="card" id="pol-card"><div class="row"><h3 class="sp" style="margin:0">策略选择</h3><span class="mut small pdesc">各分流组当前使用的节点 / 分组，直接下拉切换</span>
       <button class="btn g sm" onclick="go('策略组')">管理策略组</button></div>
       <div id="policies" class="pgrid"></div></div>
@@ -1496,16 +1499,16 @@ main:has(#ov.ovc){padding-top:4px}
       <div class="opt"><div class="sp"><div class="t">「🌐 其他」分组</div><div class="dsc">收纳未识别出地区的节点（<code>🌐 其他竞技</code>）</div></div><label class="sw sm"><input type="checkbox" id="gc-other"><span></span></label></div>
       <div class="opt"><div class="sp"><div class="t">测速容差</div><div class="dsc">别的节点的滑动平均延迟比当前节点快超过该值才切换（竞技 / 全局自动选择 / 服务组）。切换只影响新连接、不断流；设太大会挡住更低延迟的节点，默认 20 ms。健康检查间隔在「设置 → 核心 → honk 核心」里调</div></div>
         <input id="gc-tol" type="number" min="0" max="1000" style="width:86px" title="容差 ms"><span class="mut small">ms</span></div>
-      <div class="opt"><div class="sp"><div class="t">测速地址</div></div><input id="gc-url" style="width:min(100%,300px)"></div>
+      <div class="opt"><div class="sp"><div class="t">测速地址</div><div class="dsc">内核健康检查（自动测速 / 故障转移选节点）用这个地址；节点页手动测速与它同口径（默认 http://www.gstatic.com/generate_204，http 无 TLS 握手，数值比 https 站点延迟低，不能直接对比）</div></div><input id="gc-url" style="width:min(100%,300px)"></div>
       </div>
       <div class="row mt"><span class="sp mut small">保存前先校验配置，失败自动撤销</span><button class="btn" onclick="saveGC()">保存并应用</button></div></div>
     </div>
     <div>
     <div class="card"><div class="row"><h3 class="sp" style="margin:0">内置策略组</h3></div>
-      <div class="mut small" style="margin-top:4px">🚀 节点选择可选手动选节点 / 最低延迟 / 故障转移 / 负载均衡（honk loadbalance 只有逐连接轮询）；地区竞技组、服务组同样可切策略，选「手动选择」时可固定节点。切换后重新生成配置并重载核心</div>
+      <div class="mut small" style="margin-top:4px">🚀 节点选择可选手动选节点 / 最低延迟 / 故障转移 / 负载均衡（honk loadbalance 只有逐连接轮询）；地区竞技组、服务组同样可切策略，选「手动选择」时可固定节点。切换后重新生成配置并重载核心。成员数与类型按后端 / 内核实际生成显示；Google / YouTube / AI 选负载均衡会降级为最低延迟（出口 IP 须稳定），降级会在下方提示</div><div id="builtin-warn"></div>
       <div class="tw mt"><table><thead><tr><th>名称</th><th>策略</th><th>成员</th></tr></thead><tbody id="builtin-list"></tbody></table></div></div>
     <div class="card"><div class="row"><h3 class="sp" style="margin:0">自定义策略组</h3><button class="btn sm" onclick="newCG()">＋ 新建策略组</button></div>
-      <div class="mut small" style="margin-top:4px">可在自定义规则中引用（面板生成配置时把成员里的分组展开成节点）；开启“加入分流组候选”的组会出现在 YouTube / AI / Netflix 等分流组的候选里（不再加入「🚀 节点选择」）</div>
+      <div class="mut small" style="margin-top:4px">可在自定义规则中引用。成员里引用其他分组时，生成配置会把该组展开成它的节点列表，不跟随内层组的策略（最低延迟 / 故障转移 / 固定节点都不跟随）；开启“加入分流组候选”的组会出现在 YouTube / AI / Netflix 等分流组的候选里（不再加入「🚀 节点选择」）</div>
       <div class="tw mt"><table><thead><tr><th>名称</th><th>类型</th><th>成员</th><th>引用</th><th></th></tr></thead><tbody id="cg-list"></tbody></table></div></div>
     <div class="card hide" id="cg-form"><h3 id="cg-title">新建策略组</h3>
       <div class="row"><input id="cg-name" placeholder="名称，如 🎮 游戏加速" class="sp" maxlength="40"><input id="cg-icon" placeholder="图标 URL（可选）" class="sp"></div>
@@ -1513,7 +1516,7 @@ main:has(#ov.ovc){padding-top:4px}
       <div class="seg" id="cg-type"><button data-v="select">手动选择</button><button data-v="url-test">自动测速</button><button data-v="fallback">故障转移</button><button data-v="load-balance">负载均衡</button></div>
       <div class="row mt" id="cg-adv"><input id="cg-tol" type="number" min="0" placeholder="容差 ms（默认同全局）" title="新节点要比当前节点快过容差才切换（防抖）；只影响新连接，已有连接不断" style="width:160px">
         <label class="row mut small hide" id="cg-prio-l" style="gap:4px" title="按成员顺序：主用不通才切到备用。honk 的故障转移在主用恢复后不会自动切回（下次重新生成配置 / 重载时回到第一个）"><input type="checkbox" id="cg-prio" onchange="CGF.priority=this.checked"> 主备优先（按成员顺序探活切换）</label></div>
-      <div class="lbl">成员（按顺序，故障转移按此顺序优先）</div>
+      <div class="lbl">成员（按顺序，故障转移按此顺序优先；引用分组 = 展开成该组节点，不跟随内层组策略）</div>
       <div id="cg-chosen" class="mchips"><span class="mut small">还没有成员</span></div>
       <input id="cg-search" placeholder="搜索节点 / 分组，点击加入" style="width:100%;margin-top:8px" oninput="renderCGPick()">
       <div class="pickbox"><div id="cg-pick" class="mchips"></div></div>
@@ -1526,7 +1529,7 @@ main:has(#ov.ovc){padding-top:4px}
       <div class="lbl">按正则筛选全部节点（可选，匹配的节点追加在成员之后；与关键词同时填时取交集）</div>
       <div class="row"><input id="cg-filter" placeholder="如 (?i)美国|US|日本" class="sp" oninput="previewCG()"><label class="row mut small" style="gap:4px"><input type="checkbox" id="cg-subs" onchange="previewCG()"> 包含订阅节点</label></div>
       <div id="cg-prev" class="mut small" style="margin-top:4px"></div>
-      <div class="opt mt"><div class="sp"><div class="t">加入分流组候选</div><div class="dsc">出现在 YouTube / Google / Telegram / AI / Netflix / 漏网之鱼 的下拉里；开启时不能再引用这些分流组（会循环），但可以引用「🚀 节点选择」</div></div><label class="sw sm"><input type="checkbox" id="cg-expose"><span></span></label></div>
+      <div class="opt mt" id="cg-expose-row"><div class="sp"><div class="t">加入分流组候选</div><div class="dsc">出现在 YouTube / Google / Telegram / AI / Netflix / 漏网之鱼 的下拉里；开启时不能再引用这些分流组（会循环），但可以引用「🚀 节点选择」</div></div><label class="sw sm"><input type="checkbox" id="cg-expose"><span></span></label></div>
       <div class="row mt"><span class="sp"></span><button class="btn g" onclick="closeCG()">取消</button><button class="btn" id="cg-save" onclick="saveCG()">保存并应用</button></div></div>
     <div class="card"><div class="row"><h3 class="sp" style="margin:0">已识别的地区</h3><button class="btn g sm" onclick="refreshRegions(this)">按订阅重新识别</button></div>
       <div class="tw mt"><table><thead><tr><th>地区</th><th>节点</th><th>生成的分组</th></tr></thead><tbody id="gc-regions"></tbody></table></div>
@@ -1574,13 +1577,13 @@ main:has(#ov.ovc){padding-top:4px}
         <select id="r-type"><option>DOMAIN-SUFFIX</option><option>DOMAIN</option><option>DOMAIN-KEYWORD</option><option>GEOSITE</option><option>IP-CIDR</option><option>GEOIP</option><option>SRC-IP-CIDR</option><option>DST-PORT</option><option>PROCESS-NAME</option></select>
         <input id="r-val" placeholder="例如 openai.com" class="sp"><select id="r-target"></select><button class="btn" onclick="addRule()">添加</button></div>
       <div class="tw"><table><tbody id="myrules"></tbody></table></div>
-      <div id="r-conflicts" class="small" style="margin-top:8px"></div>
+      <div id="r-conflicts" class="small" style="margin-top:8px"></div><div id="r-warn" class="small" style="margin-top:4px"></div>
       <div class="row" style="margin-top:10px"><span class="sp mut">也可批量编辑，每行一条（不写目标策略时默认 🚀 节点选择）：</span></div>
       <textarea id="r-bulk" rows="6"></textarea>
       <div class="row" style="margin-top:8px"><span class="sp"></span><button class="btn" onclick="saveBulk()">保存批量规则</button></div></div>
     <div class="card" id="sc-card"><h3>场景与服务集优先级</h3>
-      <div class="mut small" style="margin-bottom:10px">按住 ≡ 拖动排序，越靠上越先匹配；点击场景查看包含的规则、追加域名。自定义规则始终排在场景之前</div>
-      <div id="sc-preset"></div><div id="sc-list" class="sc-list"></div>
+      <div class="mut small" style="margin-bottom:10px">按住 ≡ 拖动排序，越靠上越先匹配；点击场景查看包含的规则、追加域名。自定义规则始终排在场景之前。注意：「局域网与私有地址直连」「广告域名拦截」的主体规则位置固定在场景规则之前，拖动只改变其追加域名的顺序；AI / 流媒体 / 服务集会被强制排在中国大陆直连之前，拖动顺序与实际生成顺序不一致时下方会明示。 <button class="btn g sm" onclick="toggleAdblock()">广告列表管理</button></div>
+      <div id="sc-preset"></div><div id="sc-order-note"></div><div id="sc-list" class="sc-list"></div><div id="ab-box" class="hide" style="margin-top:12px"></div>
       <div class="sc-final"><b>默认兜底出口</b><div class="mut small">未命中以上任何规则的流量走「🐟 漏网之鱼」（始终位于最末，策略在策略组页设置）</div></div></div>
     <div class="card"><div class="row"><h3 class="sp" style="margin:0">当前生效规则 <span class="mut small" id="r-count" style="font-weight:400"></span></h3><button class="btn sm" id="r-hide" onclick="toggleActiveRules()" aria-expanded="true">隐藏</button><input id="r-filter" placeholder="搜索 类型 / 内容 / 策略" aria-label="搜索生效规则" oninput="renderActiveRules()"></div>
       <div class="tw" id="r-body"><table style="margin-top:10px"><thead><tr><th class="num0">#</th><th>类型</th><th>内容</th><th>策略</th></tr></thead><tbody id="rule-list"></tbody></table></div></div>
@@ -1590,7 +1593,7 @@ main:has(#ov.ovc){padding-top:4px}
     <div class="card dnsmain"><div class="row"><h3 class="sp" style="margin:0">DNS 设置</h3><span id="dns-dirty" class="tag hide" style="color:var(--warn)">● 有未保存的修改</span>
         <button class="btn g sm" onclick="resetDNS()">恢复默认</button></div>
       <div class="mut small mt">honk 没有 FakeIP：客户端拿到真实 IP，honk 按域名 / IP 分流。DNS 分流固定为：<code>geosite:cn / private</code> → 直连 DNS，其余（含未知域名）→ 代理 DNS（经 proxy 组节点发出），不会发给国内 DNS。每组只用一个上游（直连组优先第一个 https DoH，代理组用第一个可用服务器），列表其余项不生效；上游只支持 IP、udp://、tcp://、https://，tls / quic / system / dhcp 写法会被跳过。Hosts 静态解析与 nameserver-policy 自定义策略 honk 不支持，已移除。</div>
-      <div id="dns-lists"></div>
+      <div class="opt"><div class="sp"><div class="t">阻止客户端绕过 DNS（block_bypass）</div><div class="dsc">拦截局域网设备直连公共 DoT / DoQ（853 端口）与常见公共 DoH 服务器，迫使它们用面板的 DNS 分流；默认关，「一键应用防泄露设置」也会打开它</div></div><label class="sw sm"><input type="checkbox" id="dns-bypass" onchange="saveBlockBypass(this)"><span></span></label></div><div id="dns-lists"></div>
       <div class="row mt"><span class="sp mut small">格式：IP、udp:// tcp:// https://。保存后重新生成 config.dae 并重载核心，失败自动撤销</span>
         <button class="btn" onclick="saveDNS(this)">保存 DNS 设置</button></div></div>
    <div class="cols">
@@ -1654,7 +1657,7 @@ main:has(#ov.ovc){padding-top:4px}
   <section data-tab="设置">
     <div class="snav" id="snav"><button data-g="net">网络</button><button data-g="core">核心</button><button data-g="sec">通知与安全</button><button data-g="bak">备份与更新</button><button data-g="look">外观</button></div>
     <div class="sgrid">
-    <div data-sg="net" class="card"><div class="opt" style="padding-top:0"><div class="sp"><div class="t">故障自动直连（看门狗）</div><div class="dsc">核心挂掉时自动重启，仍失败则停止核心保证局域网能上网</div></div><label class="sw"><input type="checkbox" id="wd"><span></span></label></div></div>
+    <div data-sg="net" class="card"><div class="opt" style="padding-top:0"><div class="sp"><div class="t">故障自动直连（看门狗）</div><div class="dsc">核心挂掉时自动重启，仍失败则停止核心保证局域网能上网</div></div><label class="sw"><input type="checkbox" id="wd"><span></span></label></div><div class="opt"><div class="sp"><div class="t">IPv6</div><div class="dsc">默认关：AAAA 查询被拒绝、字面 IPv6 流量拦截，设备只走 IPv4。开启后放行 IPv6（需上游与节点支持，旁路由 IPv6 分流不完整时可能绕过代理）；不需要就保持关闭</div></div><label class="sw"><input type="checkbox" id="ipv6"><span></span></label></div></div>
     <div data-sg="net" class="card"><div class="row"><h3 class="sp" style="margin:0">流媒体 / AI 解锁检测</h3><button class="btn g sm" id="unlock-btn" onclick="testUnlock()">检测</button></div>
           <div class="mut small" style="margin-top:4px">本机流量经 honk eBPF 按当前规则分流检测，结果反映各服务实际走的节点</div>
           <div class="grid" id="unlock" style="margin-top:12px;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px"><span class="mut" style="grid-column:1/-1">点击“检测”开始（约 10 秒）</span></div></div>
@@ -1813,6 +1816,25 @@ const jsq=s=>esc(JSON.stringify(String(s??'')));
 const fmt=b=>{b=+b||0;const u=['B','KB','MB','GB','TB'];let i=0;while(b>=1024&&i<4){b/=1024;i++}return b.toFixed(i?(b<10?2:1):0)+' '+u[i]};
 const dcls=ms=>ms===undefined?'mut':ms<=0?'bad':ms<300?'ok':ms<800?'warn':'bad';
 const dtxt=ms=>ms===undefined?'--':ms<0||ms===0?'超时':ms+' ms';
+// 后端 warnings 容错：warnings / warn / warning 可能是字符串、字符串数组或 {message|note|rule} 对象数组，统一成字符串数组
+function warnList(j){if(!j||typeof j!=='object')return [];const out=[];
+  for(const k of ['warnings','warn','warning']){const v=j[k];if(v==null)continue;
+    for(const x of (Array.isArray(v)?v:[v])){if(x==null||x==='')continue;
+      out.push(typeof x==='object'?String(x.message||x.note||x.text||((x.rule||'')+(x.note?'：'+x.note:''))||JSON.stringify(x)):String(x))}}
+  return [...new Set(out.filter(Boolean))]}
+function warnHTML(j){const ws=warnList(j);return ws.length?ws.map(w=>`<div class="warn small">注意：${esc(w)}</div>`).join(''):''}
+// 成功提示带上 warnings；后端回 ok:false（HTTP 200）也算失败，不报假成功
+function toastRes(j,okMsg){const ws=warnList(j),msg=(j&&j.message)||okMsg||'已完成';
+  if(j&&j.ok===false){toast(msg+(ws.length?'；'+ws.join('；'):''));return false}
+  toast(msg+(ws.length?'（注意：'+ws.join('；')+'）':''));return true}
+function errText(e){const ws=warnList(e&&e.data);return String((e&&e.message)||e||'操作失败')+(ws.length?'；'+ws.join('；'):'')}
+// 延迟年龄：age 秒 → 紧凑文案；超过 15 分钟视为过期（标灰），健康检查默认每分钟一轮
+const DSTALE=900;
+function ageTxtS(s){if(s==null||!isFinite(s)||s<0)return '';s=Math.floor(s);
+  return s<60?'刚刚':s<3600?Math.floor(s/60)+'分钟前':s<86400?Math.floor(s/3600)+'小时前':Math.floor(s/86400)+'天前'}
+// 核心实际模式容错读取：core_mode / coreMode / mode_core / core.mode，值可能是 Rule/Global/Direct 或小写
+function coreModeOf(s){s=s||STATE;let v=s.core_mode??s.coreMode??s.mode_core??(s.core&&typeof s.core==='object'?s.core.mode:null)??s.actual_mode;
+  v=String(v||'').trim().toLowerCase();return ['rule','global','direct'].includes(v)?v:''}
 const cssv=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const ago=t=>{if(!t)return '-';const s=Math.floor(Date.now()/1000-t);return s<60?'刚刚':s<3600?Math.floor(s/60)+' 分钟前':s<86400?Math.floor(s/3600)+' 小时前':Math.floor(s/86400)+' 天前'};
 const lines=v=>v.split('\n').map(s=>s.trim()).filter(Boolean);
@@ -2045,8 +2067,11 @@ layoutAttrs();
 let STATE_VER=-1; // data.json 的版本（每次 save 自增），变化时才拉全量 /api/state
 async function loadState(){
   let v=null;
-  try{const pg=await api('/api/ping');v=pg.version}catch(e){/* 心跳失败则回退全量拉取 */}
-  if(v!==null&&v===STATE_VER&&STATE.running!==undefined)return; // 配置无变化：顶栏运行状态由 1 秒实时流保持
+  let pg=null;
+  try{pg=await api('/api/ping');v=pg.version}catch(e){/* 心跳失败则回退全量拉取 */}
+  // 核心实际模式可能在配置版本不变时变化（核心重启恢复旧模式等）：ping 带 core_mode 且与当前显示不一致时强制全量对账
+  const pcm=pg?coreModeOf(pg):'';
+  if(v!==null&&v===STATE_VER&&STATE.running!==undefined&&!(pcm&&pcm!==(coreModeOf()||STATE.mode)))return; // 配置无变化：顶栏运行状态由 1 秒实时流保持
   STATE=await api('/api/state');STATE_VER=v;
   renderCore(STATE.running);renderMode();renderWD();renderVer();authUI()}
 function renderCore(run){$('#h-dot').className='dot '+(run?'on':'off');$('#h-run').textContent=SVC_ING?SVC_TXT[SVC_ING]+'中…':run?'运行中':'已停止';
@@ -2088,12 +2113,13 @@ function goUpd(id){go('设置');setTimeout(()=>{const b=$('#'+id),g=b&&b.closest
 // 概览：🚀 节点选择 快速切换
 const SEL='🚀 节点选择',G_MANUAL='\u{1F590}\uFE0F 手动选择';
 // /proxies 只返回 config 里的节点和策略组；订阅（proxy-providers）节点及其延迟在 /providers/proxies 里，需合并
-async function testGroupDelay(g){try{await core(`/group/${encodeURIComponent(g)}/delay?url=${encodeURIComponent(HCURL)}&timeout=5000`)}catch(e){}}
+function hcUrl(){return STATE.check_url||STATE.tcp_check_url||(STATE.groups_cfg||{}).url||(STATE.honk_cfg||{}).check_url||HCURL}
+async function testGroupDelay(g){try{await core(`/group/${encodeURIComponent(g)}/delay?url=${encodeURIComponent(hcUrl())}&timeout=5000`)}catch(e){}}
 // 面板合并 /proxies 与订阅节点，并用缓存补上核心暂时没有的延迟（重载 / 重启后核心记录会清空）
 async function loadPX(){const j=await api('/api/px');return j.proxies||{}}
 // 概览出口卡：分组标签页（节点选择 + 各服务组，带成员数），点节点即切换该组出口；
 // 服务组选单个节点 = 固定为手动选择（与节点页同一逻辑），折叠后只留当前出口一行
-const QS_GROUPS=[SEL,'📹 YouTube','🤖 AI 服务','🔍 Google','📲 Telegram','🎬 Netflix','🐟 漏网之鱼'];
+const QS_GROUPS=[SEL,'📹 YouTube','🤖 AI 服务','🔍 Google','📲 Telegram','🎬 Netflix','🎬 其他流媒体','🐟 漏网之鱼'];
 let QS_G=localStorage.getItem('shunt_ov_group')||SEL,QS_FOLD=localStorage.getItem('shunt_ov_qsfold')==='1';
 function qsFold(){QS_FOLD=!QS_FOLD;localStorage.setItem('shunt_ov_qsfold',QS_FOLD?'1':'0');qsFoldApply()}
 function qsFoldApply(){const f=$('#qs-fold');if(f)f.textContent=QS_FOLD?'展开':'收起';
@@ -2115,17 +2141,18 @@ async function loadQS(){let px;try{px=await loadPX()}catch(e){$('#qs-card').clas
   if(!grp.all.length){$('#qs').innerHTML=`<div class="empty"><div class="et">「${esc(QS_G)}」当前没有可用节点</div><div class="mut small">该组的成员范围暂时匹配不到节点，流量按直连走，不会扩大成全部节点。去订阅页更新订阅，或在策略组页调整范围</div><button class="btn g sm" onclick="go('订阅')">去更新订阅</button></div>`;return}
   const tested=grpTested(grp.all);
   $('#qs').innerHTML=grp.all.map(n=>{if(HIDEDEAD&&isHideable(n,grp.now,tested))return '';const d=lastDelay(n),p=px[n]||{},sub=p.now?'→ '+p.now:(p.type==='LoadBalance'?'负载均衡':(p.type||''));
-    return `<div class="node ${n===grp.now?'sel':''}" onclick="qsPick(${jsq(n)})" title="${esc(n)}"><div class="n">${esc(n)}</div><div class="d"><span class="mut" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(sub)}</span><span class="${dcls(d)}">${dtxt(d)}</span></div></div>`}).join('')}
+    return `<div class="node ${n===grp.now?'sel':''}" onclick="qsPick(${jsq(n)})" title="${esc(n)}"><div class="n">${esc(n)}</div><div class="d"><span class="mut" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(sub)}</span><span class="${typeof delayInfo==='function'?dClsAge(delayInfo(n)):dcls(d)}">${dtxt(d)}${typeof delayInfo==='function'?dAgeHTML(delayInfo(n)):''}</span></div></div>`}).join('')}
 // 按名字切换（不按序号）：从节点页切回概览时 PROXIES 已被节点页换成新数据、这里的列表还没重画，序号会指到别的组
 async function qsPick(n){if(typeof n!=='string'||!n)return;const g=QS_G;
   if(typeof lbConfirm==='function'&&!lbConfirm(g,n))return;
   try{if(g!==SEL&&typeof SVC!=='undefined'&&SVC[g]&&!isGroup(n)){
       // 服务组选单个节点：固定该服务组为手动选择（与节点页 pickName 同一路径，热重载不断流）
       toast('正在切换并重载核心…');
-      const j=await api('/api/proxy-policy','POST',{policy:'selector',scope:'',node:n,tag:SVC[g][0]});toast(j.message);
-      await loadState().catch(()=>{});
+      const j=await api('/api/proxy-policy','POST',{policy:'selector',scope:'',node:n,tag:SVC[g][0]});
+      if(j&&j.ok===false)throw Object.assign(new Error(j.message||'保存失败'),{data:j});
+      toastRes(j);STATE_VER=-1;await loadState().catch(()=>{});
     }else{await core('/proxies/'+encodeURIComponent(g),'PUT',{name:n});toast(g+' → '+n)}
-    loadQS()}catch(e){toast(e.message)}}
+    loadQS()}catch(e){toast(errText(e))}}
 async function qsTest(b){b.disabled=true;b.classList.add('busy');b.textContent='测速中…';
   const gs=[QS_G].concat((PROXIES[QS_G]?.all||[]).filter(n=>PROXIES[n]?.all));
   for(let k=0;k<gs.length;k+=2)await Promise.all(gs.slice(k,k+2).map(testGroupDelay));  // 每次最多 2 组（后端整组测速名额也是 2 个）：以前十几个组同时发，超出 honk 的 10 个测速名额，多出来的直接回 503 记成超时
@@ -2140,14 +2167,40 @@ function spark(vals,col,empty){let pts=vals.map((v,i)=>[i,v]).filter(p=>p[1]!=nu
   const id='g'+Math.random().toString(36).slice(2,8);
   return `<svg class="spk" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${col}" stop-opacity=".28"/><stop offset="1" stop-color="${col}" stop-opacity=".02"/></linearGradient></defs>
     <path d="${d} L${xy[xy.length-1][0].toFixed(1)},${H} L${xy[0][0].toFixed(1)},${H} Z" fill="url(#${id})"/><path d="${d}" fill="none" stroke="${col}" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/></svg>`}
-// DNS 查询卡的数据仍来自 /api/adblock 的核心日志统计（广告拦截已移除，接口只读统计，v9.4.13）
+// DNS 查询卡的数据来自 /api/adblock 的核心日志统计（广告列表管理在规则页场景卡内）
 async function loadDnsQ(){let a;try{a=await api('/api/adblock')}catch(e){return}renderDnsQ(a.stats&&a.stats.dnsq)}
-function renderMode(){document.querySelectorAll('#mode button').forEach(b=>{b.classList.toggle('on',b.dataset.m===STATE.mode);
-  b.onclick=()=>busyBtn(document.querySelectorAll('#mode button'),async()=>{try{await api('/api/mode','PUT',{mode:b.dataset.m});STATE.mode=b.dataset.m;STATE.paused=false;renderMode();toast('已切换模式')}catch(e){toast(e.message)}})});
+const MODE_N={rule:'规则',global:'全局',direct:'直连'};
+// 模式显示以核心实际模式对账：/api/state 回了 core_mode 就以它为准点亮按钮，与面板记录不一致时明示，不假显示
+function renderMode(){const cm=coreModeOf(),shown=cm||STATE.mode;
+  document.querySelectorAll('#mode button').forEach(b=>{b.classList.toggle('on',b.dataset.m===shown);
+  b.onclick=()=>busyBtn(document.querySelectorAll('#mode button'),async()=>{
+    try{const j=await api('/api/mode','PUT',{mode:b.dataset.m});
+      if(j&&j.ok===false)throw Object.assign(new Error(j.message||'模式切换失败'),{data:j});
+      STATE_VER=-1;await loadState().catch(()=>{});  // 不乐观更新：拉回后端/核心对账后的真实状态再点亮
+      const now=coreModeOf()||STATE.mode;
+      if(now!==b.dataset.m)toast('模式未切换：核心实际仍为「'+(MODE_N[now]||now||'未知')+'」'+(warnList(j).length?'；'+warnList(j).join('；'):''));
+      else toastRes(j,'已切换到'+MODE_N[b.dataset.m]+'模式');
+    }catch(e){toast(errText(e));STATE_VER=-1;await loadState().catch(()=>{})}renderMode()})});
+  const note=$('#mode-note');
+  if(note){const ws=warnList(STATE).concat(warnList({warnings:STATE.mode_warnings||STATE.mode_warning}));
+    const parts=[];
+    if(cm&&STATE.mode&&cm!==STATE.mode)parts.push('面板记录「'+(MODE_N[STATE.mode]||STATE.mode)+'」，核心实际「'+MODE_N[cm]+'」，以上方点亮为准（核心实际）');
+    if(STATE.paused)parts.push('暂停中：流量直连，DNS 分流与广告拦截照常');
+    else if(shown==='direct')parts.push('直连模式下 DNS 分流与广告拦截照常');
+    note.innerHTML=parts.map(x=>'<div class="warn small">'+esc(x)+'</div>').join('')+warnHTML({warnings:ws});
+    note.classList.toggle('hide',!note.innerHTML)}
   const pb=$('#pause-btn');if(pb){pb.textContent=STATE.paused?'恢复代理':'暂停代理';pb.classList.toggle('on',!!STATE.paused)}}
-// 一键暂停 / 恢复代理：后端记住原模式并切直连（运行时切换，不重启核心）
-async function togglePause(){const pb=$('#pause-btn'),on=!STATE.paused;if(on&&!confirm('暂停代理？所有设备临时直连，核心不停、不断网，恢复时回到原来的模式。'))return;
-  pb.disabled=true;try{const j=await api('/api/pause','POST',{on});toast(j.message);await loadState();renderMode()}catch(e){toast(e.message)}pb.disabled=false}
+// 一键暂停 / 恢复代理：后端记住原模式并切直连（运行时切换，不重启核心）；DNS 分流与广告拦截照常，不随暂停关闭
+async function togglePause(){const pb=$('#pause-btn'),on=!STATE.paused;
+  if(on&&!confirm('暂停代理？所有设备流量临时直连，核心不停、不断网，恢复时回到原来的模式。\n注意：DNS 分流与广告拦截照常（国外域名仍经代理 DNS 解析），排障时留意。'))return;
+  pb.disabled=true;
+  try{const j=await api('/api/pause','POST',{on});
+    if(j&&j.ok===false)throw Object.assign(new Error(j.message||'暂停切换失败'),{data:j});
+    STATE_VER=-1;await loadState().catch(()=>{});renderMode();
+    if(!!STATE.paused!==on)toast('暂停状态未改变：当前'+(STATE.paused?'仍在暂停中':'未暂停')+(warnList(j).length?'；'+warnList(j).join('；'):''));
+    else toastRes(j,on?'已暂停代理（DNS 分流与广告拦截照常）':'已恢复代理');
+  }catch(e){toast(errText(e));STATE_VER=-1;await loadState().catch(()=>{});renderMode()}
+  pb.disabled=false}
 const WDS={ok:['ok','正常'],restarting:['warn','正在重启核心'],direct:['bad','已切换直连'],stopped:['mut','核心已手动停止'],off:['mut','已关闭']};function renderWD(){const w=STATE.wd||{};const s=WDS[w.status]||['mut',w.status||'-'];
   // 以前「上次检查」只显示时分秒：看门狗线程若停了几天，旧时间看上去和今天的一样，无从发现。现在跨天带日期，
   // 超过 max(4 个检查周期, 10 分钟) 没检查就标红（内核更新、面板重载期间会合理暂停，所以留足余量）
@@ -2514,9 +2567,31 @@ function hIcon(n){const l=hLevel(n);return l==='warn'?'🟡 ':l==='bad'?'🔴 ':
 function hfVisible(n,now){const l=hLevel(n);if(n===now)return true;
   if(HF==='normal')return l==='ok';if(HF==='bad')return l==='warn'||l==='bad';if(HF==='hidden')return true;return l!=='hidden'}
 async function unhideNode(n){try{const j=await api('/api/health/unhide','POST',{node_id:n});toast(j.message);const h=await api('/api/health/status');HEALTHR=h.records||{};renderGroups()}catch(e){toast(e.message)}}
-function rawDelay(n){if(n==='DIRECT'&&DIRECT_D!==undefined)return DIRECT_D;const p=PROXIES[n];if(!p)return undefined;if(p._d!==undefined)return p._d;
+function rawDelay(n){const i=rawDelayInfo(n);return i?i.d:undefined}
+// 延迟 + 测速时间：后端 _d/_dt 为主，容错 ts/_ts/delay_ts/age/_age 与 history[].time
+function rawDelayInfo(n){if(n==='DIRECT'&&DIRECT_D!==undefined)return{d:DIRECT_D,ts:null,age:null};
+  const p=PROXIES[n];if(!p)return undefined;
   let best;[p.history||[],...Object.values(p.extra||{}).map(x=>x?.history||[])].forEach(h=>{const e=h[h.length-1];if(e&&(!best||String(e.time||'')>String(best.time||'')))best=e});
-  return best?best.delay:undefined}
+  const d=p._d!==undefined?p._d:(best?best.delay:undefined);
+  if(d===undefined)return undefined;
+  let ts=p._dt??p.ts??p._ts??p.delay_ts??p.tested_at??null;
+  if(ts!=null&&+ts>1e12)ts=+ts/1000;  // 毫秒时间戳
+  if((ts==null||!+ts)&&best&&best.time){const t=Date.parse(best.time);if(t)ts=t/1000}
+  let age=p.age??p._age??p.delay_age??null;
+  if(age==null&&ts)age=Math.max(0,Date.now()/1000-+ts);
+  return{d,ts:ts?+ts:null,age:age==null?null:+age}}
+// 组延迟信息：跟随当前节点 / 负载均衡取最快成员（与 lastDelay 同口径，带上那条记录的年龄）
+function delayInfo(n,_d){const p=PROXIES[n];if(!p)return undefined;
+  if(p.all&&p.type!=='LoadBalance'&&p.now&&PROXIES[p.now]&&(_d||0)<5){const i=delayInfo(p.now,(_d||0)+1);if(i)return i}
+  if(p.type==='LoadBalance'&&(_d||0)<4){let best,tested=false;
+    for(const m of (p.all||[])){const i=delayInfo(m,(_d||0)+1);if(!i)continue;tested=true;
+      if(i.d>0&&(!best||i.d<best.d))best=i}
+    if(tested)return best||{d:0,ts:null,age:null}}
+  return rawDelayInfo(n)}
+function dAgeHTML(info){if(!info||info.age==null)return '';
+  const stale=info.age>DSTALE;
+  return ` <span class="dage${stale?' dstale':''}" title="测速时间：${info.ts?new Date(info.ts*1000).toLocaleString('zh-CN',{hour12:false}):'未知'}${stale?'（已过期，仅供参考）':''}">${ageTxtS(info.age)}${stale?' · 已过期':''}</span>`}
+function dClsAge(info){if(!info)return 'mut';return info.age!=null&&info.age>DSTALE?'dstale':dcls(info.d)}
 // 负载均衡组没有单一的“当前节点”，组延迟取成员中最快的可用节点；成员都没测过时再用组自身的记录
 // 选择 / 自动测速 / 故障转移组的延迟 = 当前实际使用节点的延迟（组自身的记录很少更新，会忽有忽无）
 function lastDelay(n,_d){const p=PROXIES[n];if(!p)return undefined;
@@ -2571,13 +2646,13 @@ function renderGroups(){
     return `<div class="card gcard ${gOpen(g)?'open':''}" id="gc${i}"><div class="ghead" onclick="toggleG(${i})">
       <span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg></span>${ico}
       <div class="gt"><div class="gname">${esc(g)} ${gTag(g)}</div><div class="gsub">${sub}${sub&&cnt?' · ':''}${cnt}</div><div class="dots">${dots}</div></div>
-      ${dl!==undefined?`<span class="gdl ${dcls(dl)}"${lb?' title="成员中最快的可用节点"':''}>${lb&&dl>0?'最快 ':''}${dtxt(dl)}</span>`:''}
+      ${dl!==undefined?`<span class="gdl ${dClsAge(delayInfo(g))}" title="${lb?'成员中最快的可用节点；':''}测速地址默认 http://www.gstatic.com/generate_204（http 无 TLS 握手）">${lb&&dl>0?'最快 ':''}${dtxt(dl)}${dAgeHTML(delayInfo(g))}</span>`:''}
       <button class="btn g sm" onclick="event.stopPropagation();testGroup(${i},this)">测速</button></div>
       <div class="gbody">${stratSection(g)}${nodeSections(allH,g).map(([h,ns])=>(h?`<div class="rsec-h">${esc(h)}<span>${ns.length}</span></div>`:'')+`<div class="grid ngrid">${ns.map(n=>{const j=all0.indexOf(n),d=lastDelay(n),sg=isGroup(n);
         const s2=sg?`<div class="sub2">${esc(GT[PROXIES[n].type]||'')}${PROXIES[n].now?' → '+esc(PROXIES[n].now):''}</div>`:'';
         const unh=hLevel(n)==='hidden'?`<button class="btn g sm" onclick="event.stopPropagation();unhideNode(${jsq(n)})">取消隐藏</button>`:'';
         return `<div class="node ${n===p.now&&!lb&&!(K&&!K.sel)?'sel':''} ${lb?'lbm':''}" onclick="pick(${i},${j})" title="${esc(n)}">
-        <div class="n">${hIcon(n)}${sg?'📁 ':''}${esc(n)}${sg?'':riskTag(n)}</div>${s2}<div class="d"><span class="mut nt">${esc(sg?'分组':((STATE.node_meta||{})[n]?.label||PROXIES[n]?.type||''))}</span>${!sg&&(STATE.node_meta||{})[n]?.hint?` <span class="mut small" title="封装层多、握手往返多，同延迟下打开网页更慢；不自动删节点">${esc(STATE.node_meta[n].hint)}</span>`:''} ${PROXIES[n]?._score!=null?` <span class="mut small" title="综合分（0-100）：最近 12 次测速的平均延迟 40% + 抖动 30% + 成功率 30%。低延迟优选按这个分挑节点，快但抖、常失败的排后面">分 ${PROXIES[n]._score}</span>`:''} ${KA[n]!=null?` <span class="mut small" title="内核自动选择用的滑动平均延迟（每轮健康检查取（上次平均 + 本次）÷ 2，上轮健康检查的值；手动测速会让内核立即按新结果重选，这个数下一轮健康检查才刷新）。右边是面板最近一次单次测速">均 ${KA[n]}</span>`:''} <span class="${dcls(d)} nd">${dtxt(d)}</span></div>${dbar(d)}${unh}</div>`}).join('')}</div>`).join('')}</div></div>`}).join('')||(filt?'<div class="card empty"><div class="et">没有匹配的节点</div><div class="mut small">换个关键词，或清除地区筛选</div><button class="btn g sm" onclick="NF={q:\'\',r:\'\'};$(\'#nf-q\').value=\'\';renderGroups()">清除筛选</button></div>':emptyNodes());
+        <div class="n">${hIcon(n)}${sg?'📁 ':''}${esc(n)}${sg?'':riskTag(n)}</div>${s2}<div class="d"><span class="mut nt">${esc(sg?'分组':((STATE.node_meta||{})[n]?.label||PROXIES[n]?.type||''))}</span>${!sg&&(STATE.node_meta||{})[n]?.hint?` <span class="mut small" title="封装层多、握手往返多，同延迟下打开网页更慢；不自动删节点">${esc(STATE.node_meta[n].hint)}</span>`:''} ${PROXIES[n]?._score!=null?` <span class="mut small" title="综合分（0-100）：最近 12 次测速的平均延迟 40% + 抖动 30% + 成功率 30%。低延迟优选按这个分挑节点，快但抖、常失败的排后面">分 ${PROXIES[n]._score}</span>`:''} ${KA[n]!=null?` <span class="mut small" title="内核自动选择用的滑动平均延迟（每轮健康检查取（上次平均 + 本次）÷ 2，上轮健康检查的值；手动测速会让内核立即按新结果重选，这个数下一轮健康检查才刷新）。右边是面板最近一次单次测速">均 ${KA[n]}</span>`:''} <span class="${dClsAge(delayInfo(n))} nd">${dtxt(d)}${dAgeHTML(delayInfo(n))}</span></div>${dbar(d)}${unh}</div>`}).join('')}</div>`).join('')}</div></div>`}).join('')||(filt?'<div class="card empty"><div class="et">没有匹配的节点</div><div class="mut small">换个关键词，或清除地区筛选</div><button class="btn g sm" onclick="NF={q:\'\',r:\'\'};$(\'#nf-q\').value=\'\';renderGroups()">清除筛选</button></div>':emptyNodes());
   // 按钮文字表示当前状态（以前开启后改成「显示超时」，看着像没生效）：开启时高亮并显示隐藏了多少个，再点一次恢复显示
   const hb=$('#hidedead');hb.classList.toggle('on',HIDEDEAD);hb.textContent=HIDEDEAD?`已隐藏 ${DS.size} 个超时`:`隐藏超时${DS.size?`（${DS.size}）`:''}`;
   hb.title=HIDEDEAD?'已隐藏测速超时的节点，再点一次恢复显示（当前选中的节点照常显示）':'隐藏测速超时、以及组里测过速却没有延迟（显示 --）的节点；当前选中的节点照常显示';
@@ -2593,6 +2668,7 @@ const SVC={'📹 YouTube':['youtube','geosite:youtube 与 ytimg/googlevideo 视�
   '🔍 Google':['google','geosite:google'],'📲 Telegram':['telegram','geosite:telegram'],
   '🤖 AI 服务':['ai_service','OpenAI / Claude / Gemini 等 AI 服务'],
   '🎬 Netflix':['netflix','geosite:netflix 与 nflxvideo 视频 CDN'],
+  '🎬 其他流媒体':['streaming','Disney / Spotify / Bahamut 等其他流媒体'],
   '🐟 漏网之鱼':['final','没有命中其他规则的流量（fallback）']};
 function svcPolicy(g){const t=SVC[g]?.[0];if(!t)return '';
   return (STATE.group_policies||{})[t]||(((t==='youtube'||t==='netflix')&&(STATE.group_policies||{}).streaming)||'urltest')}
@@ -2608,12 +2684,13 @@ function stratSection(g){const svc=SVC[g];
     +rg.map(r=>card('urltest',r,r+'（最低延迟）','只在该地区节点里自动选延迟最低的')).join('')
     +`</div><div class="rsec-h">手动选节点<span>点节点即固定使用${svc&&svcPolicy(g)==='selector'&&svcNode(g)?' · 当前固定 '+esc(svcNode(g)):''}</span></div>`}
 async function pickStrategy(pol,scope,tag){try{toast('正在切换策略并重载核心…');
-  const j=await api('/api/proxy-policy','POST',{policy:pol,scope:scope||'',tag:tag||'proxy'});toast(j.message);
-  await loadState().catch(()=>{});loadProxies()}catch(e){toast(e.message);loadProxies()}}
+  const j=await api('/api/proxy-policy','POST',{policy:pol,scope:scope||'',tag:tag||'proxy'});
+  if(j&&j.ok===false)throw Object.assign(new Error(j.message||'保存失败'),{data:j});
+  toastRes(j);STATE_VER=-1;await loadState().catch(()=>{});loadProxies()}catch(e){toast(errText(e));loadProxies()}}
 function renderPolicies(){const sel=GL.filter(g=>g!=='GLOBAL'&&(PROXIES[g].all||[]).length>1);
   $('#pol-card').classList.toggle('hide',!sel.length);
   $('#policies').innerHTML=sel.map(g=>{const p=PROXIES[g],i=GL.indexOf(g),d=lastDelay(g);
-    const head=`<div class="pl"><span>${esc(g)}</span><span class="tag ${GTC[p.type]||''}">${esc(GT[p.type]||p.type)}</span>${(STATE.group_meta||{})[g]?.kind==='custom'?'<span class="tag k-cus">自定义</span>':''}<span class="sp"></span><span class="${dcls(d)} small">${d!==undefined?dtxt(d):''}</span></div>`;
+    const head=`<div class="pl"><span>${esc(g)}</span><span class="tag ${GTC[p.type]||''}">${esc(GT[p.type]||p.type)}</span>${(STATE.group_meta||{})[g]?.kind==='custom'?'<span class="tag k-cus">自定义</span>':''}<span class="sp"></span><span class="${dClsAge(delayInfo(g))} small">${d!==undefined?dtxt(d)+dAgeHTML(delayInfo(g)):''}</span></div>`;
     if(g===SEL||SVC[g]){const svc=SVC[g];
       const cur=svc?(svcPolicy(g)==='selector'?'node:'+(svcNode(g)||p.now||''):'strat:'+svcPolicy(g)+'|')
         :(stratActive('selector','')?'node:'+(STATE.proxy_node||p.now||''):'strat:'+(STATE.proxy_policy||'')+'|'+(STATE.proxy_scope||''));
@@ -2628,9 +2705,10 @@ function renderPolicies(){const sel=GL.filter(g=>g!=='GLOBAL'&&(PROXIES[g].all||
   document.querySelectorAll('#policies select[data-cur]').forEach(s=>{s.value=s.dataset.cur})}
 async function pickSelStrategy(v,tag){if(v.startsWith('strat:')){const [pol,scope]=v.slice(6).split('|');return pickStrategy(pol,scope||'',tag||'proxy')}
   const n=v.slice(5);try{toast('正在切换并重载核心…');
-  const j=await api('/api/proxy-policy','POST',{policy:'selector',scope:'',node:n,tag:tag||'proxy'});toast(j.message);
-  await loadState().catch(()=>{});loadProxies()}catch(e){toast(e.message);loadProxies()}}
-const LB_MAIN=['🚀 节点选择','📹 YouTube','🔍 Google','📲 Telegram','🤖 AI 服务','🎬 Netflix','🐟 漏网之鱼'];
+  const j=await api('/api/proxy-policy','POST',{policy:'selector',scope:'',node:n,tag:tag||'proxy'});
+  if(j&&j.ok===false)throw Object.assign(new Error(j.message||'保存失败'),{data:j});
+  toastRes(j);STATE_VER=-1;await loadState().catch(()=>{});loadProxies()}catch(e){toast(errText(e));loadProxies()}}
+const LB_MAIN=['🚀 节点选择','📹 YouTube','🔍 Google','📲 Telegram','🤖 AI 服务','🎬 Netflix','🎬 其他流媒体','🐟 漏网之鱼'];
 const LB_TIP='负载均衡（honk 只有逐连接轮询）把连接分到组内多个节点：单线程下载只走其中一个，出口 IP 也会变。日常主出口建议用竞技组';
 function lbConfirm(g,n){return !(PROXIES[n]?.type==='LoadBalance'&&LB_MAIN.includes(g))||confirm(`把「${g}」指向「${n}」？\n\n${LB_TIP}。`)}
 async function pickName(i,n){const g=GL[i],p=PROXIES[g];if(!p)return;
@@ -2695,26 +2773,61 @@ function nodeSections(list,g){const nodes=list.filter(n=>!isGroup(n));if(nodes.l
 function emptyNodes(){return `<div class="card empty"><div class="ei"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.8 3.2 2.8 14.8 0 18M12 3c-2.8 3.2-2.8 14.8 0 18"/></svg></div>
   <div class="et">还没有节点</div><div class="mut small">添加机场订阅，或在「订阅」页手动导入节点链接</div><button class="btn" onclick="goAddSub()">添加订阅</button></div>`}
 // 策略组管理
-let GI=null,CGF=null,GCF={},_pv=0,SN={subs:[]};
+let GI=null,CGF=null,GCF={},_pv=0,SN={subs:[]},PXG={};  // PXG=/api/px 内核实际组（成员/类型以它对账）
 const TYN={'select':'手动选择','url-test':'自动测速','fallback':'故障转移','load-balance':'负载均衡'};
 const TYC={'select':'k-sel','url-test':'k-auto','fallback':'k-fb','load-balance':'k-lb'};
-async function loadGroupsPage(){try{[GI]=await Promise.all([api('/api/groups'),loadState().catch(()=>{}),loadSN()])}catch(e){return toast(e.message)}
+async function loadGroupsPage(){try{[GI]=await Promise.all([api('/api/groups'),loadState().catch(()=>{}),loadSN(),
+    loadPX().then(px=>{PXG=px||{}}).catch(()=>{PXG={}})])}catch(e){return toast(errText(e))}
   GCF=Object.assign({},GI.cfg,{on:GI.region_groups});renderGC();renderRegions();renderBuiltin();renderCGList();if(CGF)renderCGSChosen()}
 const HPOL={selector:'手动选择',urltest:'最低延迟（自动测速）',fallback:'故障转移',loadbalance:'负载均衡（只有轮询，出口 IP 会变）'};
+// 内置组真实成员：优先后端 member_names 等字段，其次内核 /api/px 的 all（去掉子分组），都没有才退回全部节点
+function builtinMembers(g){
+  for(const k of ['member_names','members_list','node_names','nodes','members'])
+    if(Array.isArray(g[k]))return g[k].map(String);
+  const px=PXG[g.name];
+  if(px&&Array.isArray(px.all))return px.all.filter(n=>!(PXG[n]&&PXG[n].all));
+  return null}
+function builtinCount(g,mem){
+  if(mem)return mem.length;
+  for(const k of ['members','member_count','count','total'])if(typeof g[k]==='number')return g[k];
+  return null}
+const POL2TYPE={selector:'Selector',urltest:'URLTest',fallback:'Fallback',loadbalance:'LoadBalance'};
 function renderBuiltin(){const el=$('#builtin-list');if(!el)return;
-  el.innerHTML=(GI.builtin||[]).map(g=>`<tr><td style="white-space:normal"><b style="font-weight:600">${esc(g.name)}</b>${g.desc?`<div class="mut small">${esc(g.desc)}</div>`:''}${g.scope?`<div class="mut small">范围：${esc(g.scope)}</div>`:''}${g.node&&g.policy==='selector'?`<div class="mut small">固定节点：${esc(g.node)}</div>`:''}</td>
+  let rows=(GI.builtin||[]).slice();
+  // 🎬 其他流媒体入口：后端 builtin 没给时前端补一行（tag=streaming，策略/固定节点走同一接口）
+  if(!rows.some(g=>g.tag==='streaming'||g.name==='🎬 其他流媒体')){
+    const st={tag:'streaming',name:'🎬 其他流媒体',policy:(GI.group_policies||{}).streaming||'urltest',
+      node:(GI.group_nodes||{}).streaming||'',desc:'Disney / Spotify / Bahamut 等其他流媒体（YouTube / Netflix 各有独立组）',service:true};
+    const ni=rows.findIndex(g=>g.tag==='netflix'),fi=rows.findIndex(g=>g.tag==='final');
+    rows.splice(ni>=0?ni+1:(fi>=0?fi:rows.length),0,st)}
+  const downgraded=[];
+  el.innerHTML=rows.map(g=>{const mem=builtinMembers(g),cnt=builtinCount(g,mem);
+    const px=PXG[g.name],actualType=g.actual_type||g.effective_type||(px&&px.type)||'';
+    const effPol=g.effective_policy||g.actual_policy||'';
+    const isDown=(g.policy==='loadbalance'&&(actualType==='URLTest'||effPol==='urltest'))||g.downgraded||g.lb_downgraded;
+    if(isDown)downgraded.push(g.name);
+    const opts=mem||GI.nodes||[];
+    const nodeOpts=opts.slice();
+    if(g.node&&!nodeOpts.includes(g.node))nodeOpts.push(g.node);
+    return `<tr><td style="white-space:normal"><b style="font-weight:600">${esc(g.name)}</b>${g.desc?`<div class="mut small">${esc(g.desc)}</div>`:''}${g.scope?`<div class="mut small">范围：${esc(g.scope)}</div>`:''}${actualType?`<div class="mut small">实际类型：${esc(GT[actualType]||actualType)}</div>`:''}${isDown?'<div class="warn small">负载均衡已降级为最低延迟（该组出口 IP 须稳定，轮询会换 IP）</div>':''}${g.node&&g.policy==='selector'?`<div class="mut small">固定节点：${esc(g.node)}${mem&&!mem.includes(g.node)?' <span class="bad">（不在组内成员中，保存后可能被忽略）</span>':''}</div>`:''}${warnHTML(g)}</td>
     <td>${g.tag?`<select style="max-width:170px" onchange="saveBuiltinPol('${g.tag}',this.value)">${Object.entries(HPOL).map(([v,l])=>`<option value="${v}" ${v===g.policy?'selected':''}>${l}</option>`).join('')}</select>`
-      +(g.policy==='selector'?`<div style="margin-top:4px"><select style="max-width:170px" onchange="saveBuiltinNode('${g.tag}',this.value)"><option value="" ${g.node?'':'selected'}>默认（组内第一个节点）</option>${(GI.nodes||[]).map(n=>`<option value="${esc(n)}" ${n===g.node?'selected':''}>${esc(n)}</option>`).join('')}</select></div>`:'')
+      +(g.policy==='selector'?`<div style="margin-top:4px"><select style="max-width:170px" onchange="saveBuiltinNode('${g.tag}',this.value)" title="${mem?'只列组内成员':'后端未回组内成员名单，暂列全部节点，选了组外节点保存时会提示'}"><option value="" ${g.node?'':'selected'}>默认（组内第一个节点）</option>${nodeOpts.map(n=>`<option value="${esc(n)}" ${n===g.node?'selected':''}>${esc(n)}${mem&&!mem.includes(n)?'（不在组内）':''}</option>`).join('')}</select></div>`:'')
       :`<span class="tag k-auto">${esc(HPOL[g.policy]||g.policy)}</span>`}</td>
-    <td style="white-space:nowrap">${g.members} 个</td></tr>`).join('')
-    ||'<tr><td colspan="3" class="mut">还没有节点，添加订阅后这里会显示各策略组</td></tr>'}
+    <td style="white-space:nowrap">${cnt==null?'—':cnt+' 个'}</td></tr>`}).join('')
+    ||'<tr><td colspan="3" class="mut">还没有节点，添加订阅后这里会显示各策略组</td></tr>';
+  const bw=$('#builtin-warn');
+  if(bw)bw.innerHTML=warnHTML(GI)+(downgraded.length?`<div class="warn small">注意：${esc(downgraded.join('、'))} 的负载均衡已降级为最低延迟（出口 IP 须稳定）</div>`:'')}
 async function saveBuiltinPol(tag,pol){try{toast('正在切换策略并重载核心…');
-  const g=(GI.builtin||[]).find(x=>x.tag===tag);
-  const j=await api('/api/proxy-policy','POST',{tag,policy:pol,node:(g&&g.node)||''});toast(j.message);await loadGroupsPage()}
-  catch(e){toast(e.message);loadGroupsPage()}}
+  const g=(GI.builtin||[]).find(x=>x.tag===tag)||{node:(GI.group_nodes||{})[tag]||''};
+  const j=await api('/api/proxy-policy','POST',{tag,policy:pol,node:(g&&g.node)||''});
+  if(j&&j.ok===false)throw Object.assign(new Error(j.message||'保存失败'),{data:j});
+  toastRes(j);await loadGroupsPage()}
+  catch(e){toast(errText(e));loadGroupsPage()}}
 async function saveBuiltinNode(tag,node){try{toast('正在固定节点并重载核心…');
-  const j=await api('/api/proxy-policy','POST',node?{tag,policy:'selector',node}:{tag,policy:'selector',clear:true});toast(j.message);await loadGroupsPage()}
-  catch(e){toast(e.message);loadGroupsPage()}}
+  const j=await api('/api/proxy-policy','POST',node?{tag,policy:'selector',node}:{tag,policy:'selector',clear:true});
+  if(j&&j.ok===false)throw Object.assign(new Error(j.message||'保存失败'),{data:j});
+  toastRes(j);await loadGroupsPage()}
+  catch(e){toast(errText(e));loadGroupsPage()}}
 // 订阅节点清单（节点显示名 + 原名 + 引用它的自定义组）：策略组编辑器勾选、节点页「从订阅删除」共用
 async function loadSN(){try{SN=await api('/api/subs/nodes')}catch(e){SN={subs:[]}}if(!SN||!Array.isArray(SN.subs))SN={subs:[]};return SN}
 const snKey=(sub,name)=>sub+'\n'+name;
@@ -2727,20 +2840,22 @@ function renderGC(){const c=GCF;$('#gc-on').checked=c.on;$('#gc-on').onchange=e=
   $('#gc-tol').value=c.tolerance;$('#gc-tol').onchange=e=>GCF.tolerance=+e.target.value;
   $('#gc-url').value=c.url;$('#gc-url').onchange=e=>GCF.url=e.target.value.trim()}
 async function saveGC(){const c=GCF;const body={region_groups:c.on,extra:c.extra,other:c.other,tolerance:+$('#gc-tol').value,url:$('#gc-url').value.trim()};
-  try{toast('正在校验并应用…');const j=await api('/api/groups/cfg','PUT',body);toast(j.message);await loadGroupsPage()}catch(e){toast(e.message);loadGroupsPage()}}
+  try{toast('正在校验并应用…');const j=await api('/api/groups/cfg','PUT',body);if(j&&j.ok===false)throw Object.assign(new Error(j.message||'保存失败'),{data:j});toastRes(j);await loadGroupsPage()}catch(e){toast(errText(e));loadGroupsPage()}}
 function renderRegions(){$('#gc-regions').innerHTML=GI.regions.map(r=>`<tr><td><b style="font-weight:600">${esc(r.name)}</b></td>
     <td>${r.unknown&&!r.total?'<span class="mut">订阅未加载</span>':r.total+(r.unknown?'+':'')}${r.manual&&r.manual!==r.total?` <span class="mut small">（手动 ${r.manual}）</span>`:''}</td>
-    <td class="w">${r.groups.map(g=>`<span class="tag ${TYC[GI.meta[g]?.type]||''}" style="margin:1px 4px 1px 0;display:inline-block">${esc(g)} · ${esc(TYN[GI.meta[g]?.type]||'')}</span>`).join('')}</td></tr>`).join('')
+    <td class="w">${r.groups.map(g=>{const bp=(GI.builtin||[]).find(x=>x.name===g),px=PXG[g];
+      const ty=(px&&px.type)?{Selector:'select',URLTest:'url-test',Fallback:'fallback',LoadBalance:'load-balance'}[px.type]:(bp?{selector:'select',urltest:'url-test',fallback:'fallback',loadbalance:'load-balance'}[bp.policy]:GI.meta[g]?.type);
+      return `<span class="tag ${TYC[ty]||''}" style="margin:1px 4px 1px 0;display:inline-block">${esc(g)} · ${esc(TYN[ty]||'')}</span>`}).join('')}</td></tr>`).join('')
   ||`<tr><td colspan="3" class="mut">${GI.region_groups?'没有识别出地区（还没有节点或订阅）':'地区分组已关闭'}</td></tr>`;
   $('#gc-sel').innerHTML=(GI.selector||[]).map(g=>`<span class="mchip grp" style="padding-right:10px"><span>${esc(g)}</span></span>`).join('')||'<span class="mut small">-</span>'}
-async function refreshRegions(btn){btn.disabled=true;try{const j=await api('/api/groups/refresh','POST');toast(j.message)}catch(e){toast(e.message)}btn.disabled=false;loadGroupsPage()}
+async function refreshRegions(btn){btn.disabled=true;try{const j=await api('/api/groups/refresh','POST');toastRes(j)}catch(e){toast(errText(e))}btn.disabled=false;loadGroupsPage()}
 function polIdx(r){const p=r.split(',');let i=p.length-1;while(i>0&&['no-resolve','src'].includes(p[i].trim().toLowerCase()))i--;return [p,i]}
 function cgRefs(n){let c=0;(STATE.rules||[]).forEach(r=>{if(r.startsWith('#'))return;const [p,i]=polIdx(r);if(i>0&&p[i].trim()===n)c++});
 (GI.custom||[]).forEach(g=>{if(g.proxies.includes(n))c++});
   const dn=STATE.dns||{};[...(dn.direct||[]),...(dn.proxy||[])].forEach(x=>{if(x.includes('#')&&x.split('#')[1].split('&')[0]===n)c++});return c}
 function renderCGList(){const ix=snIndex();$('#cg-list').innerHTML=(GI.custom||[]).map((g,i)=>{const sn=g.sub_nodes||[],bad=sn.filter(x=>snStale(x,ix)).length;
     const mem=[g.proxies.slice(0,3).map(esc).join('、')+(g.proxies.length>3?` 等 ${g.proxies.length} 项`:''),sn.length?`订阅节点 ${sn.length} 个`+(bad?` <span class="bad">（${bad} 个已失效）</span>`:''):''].filter(Boolean).join('<br>');
-    const ex=GI.meta[g.name];return `<tr><td class="w" style="min-width:120px"><b style="font-weight:600">${g.icon?`<img class="gico" style="width:18px;height:18px;vertical-align:-4px;margin-right:4px" src="${esc(g.icon)}" onerror="this.remove()">`:''}${esc(g.name)}</b>${g.expose?'':'<div class="mut small">不加入分流组候选</div>'}</td>
+    const ex=GI.meta[g.name];return `<tr><td class="w" style="min-width:120px"><b style="font-weight:600">${g.icon?`<img class="gico" style="width:18px;height:18px;vertical-align:-4px;margin-right:4px" src="${esc(g.icon)}" onerror="this.remove()">`:''}${esc(g.name)}</b>${('expose' in g&&!g.expose)?'<div class="mut small">不加入分流组候选</div>':''}</td>
     <td><span class="tag ${TYC[g.type]}">${TYN[g.type]}</span>${g.type==='load-balance'?'<div class="mut small">逐连接轮询</div>':''}${g.type==='fallback'&&g.priority?'<div class="mut small">主备优先：按成员顺序，主用挂了才切；主用恢复不自动切回</div>':''}</td>
     <td class="w small" style="max-width:260px">${mem||''}${g.keywords?`${mem?'<br>':''}<span class="mut">动态关键词${g.kw_mode==='all'?'（全部命中）':''}：</span><code>${esc(g.keywords)}</code> <span class="mut">当前命中 ${(GI.meta[g.name]||{}).kw_count??'-'} 个</span>${g.subs?'':' <span class="mut">（仅手动节点）</span>'}`:''}${g.filter?`${mem||g.keywords?'<br>':''}<span class="mut">正则：</span><code>${esc(g.filter)}</code>${g.subs?'':' <span class="mut">（仅手动节点）</span>'}`:''}${ex?'':'<div class="warn small">未生效</div>'}</td>
     <td>${cgRefs(g.name)}</td><td style="text-align:right;white-space:nowrap"><button class="btn g sm" onclick="editCG(${i})">编辑</button> <button class="btn r sm" onclick="delCG(${i})">删除</button></td></tr>`}).join('')
@@ -2748,7 +2863,11 @@ function renderCGList(){const ix=snIndex();$('#cg-list').innerHTML=(GI.custom||[
 function newCG(){CGF={orig:'',name:'',icon:'',type:'select',proxies:[],sub_nodes:[],filter:'',keywords:'',kw_mode:'any',subs:true,expose:true,interval:'',tolerance:'',priority:true};openCG('新建策略组')}
 function editCG(i){const g=GI.custom[i];CGF=JSON.parse(JSON.stringify(Object.assign({interval:'',tolerance:''},g,{orig:g.name})));
   if(!Array.isArray(CGF.sub_nodes))CGF.sub_nodes=[];if(!CGF.interval)CGF.interval='';if(CGF.tolerance==null)CGF.tolerance='';openCG('编辑策略组：'+g.name)}
-function openCG(t){$('#cg-title').textContent=t;$('#cg-form').classList.remove('hide');$('#cg-name').value=CGF.name;$('#cg-icon').value=CGF.icon||'';
+function exposeSupported(){if(!GI)return true;
+  if(GI.expose===false||GI.custom_expose===false||(GI.features&&GI.features.expose===false))return false;
+  const cs=GI.custom||[];return !(cs.length&&cs.every(g=>!('expose' in g)))}
+function openCG(t){$('#cg-title').textContent=t;
+  const er=$('#cg-expose-row');if(er)er.classList.toggle('hide',!exposeSupported());$('#cg-form').classList.remove('hide');$('#cg-name').value=CGF.name;$('#cg-icon').value=CGF.icon||'';
   $('#cg-filter').value=CGF.filter||'';$('#cg-keywords').value=CGF.keywords||'';$('#cg-kwmode').value=CGF.kw_mode==='all'?'all':'any';$('#cg-subs').checked=CGF.subs!==false;$('#cg-expose').checked=CGF.expose!==false;$('#cg-search').value='';$('#cg-ssearch').value='';
   $('#cg-tol').value=CGF.tolerance==null?'':CGF.tolerance;
   cgType();renderCGChosen();renderCGSChosen();previewCG();$('#cg-form').scrollIntoView({behavior:'smooth',block:'start'})}
@@ -2784,15 +2903,15 @@ function previewCG(){clearTimeout(_pv);_pv=setTimeout(async()=>{const f=$('#cg-f
     $('#cg-prev').innerHTML=`匹配 <b>${r.total}</b> / ${r.of} 个节点`+(r.matched.length?'：'+r.matched.slice(0,12).map(esc).join('、')+(r.total>12?' …':''):'')}
   catch(e){$('#cg-prev').innerHTML=`<span class="bad">${esc(e.message)}</span>`}},300)}
 async function saveCG(){const b=Object.assign({},CGF,{name:$('#cg-name').value.trim(),icon:$('#cg-icon').value.trim(),filter:$('#cg-filter').value.trim(),keywords:$('#cg-keywords').value.trim(),kw_mode:$('#cg-kwmode').value,
-    subs:$('#cg-subs').checked,expose:$('#cg-expose').checked,interval:0,tolerance:$('#cg-tol').value===''?null:+$('#cg-tol').value,priority:CGF.type==='fallback'&&$('#cg-prio').checked});
+    subs:$('#cg-subs').checked,...(exposeSupported()?{expose:$('#cg-expose').checked}:{}),interval:0,tolerance:$('#cg-tol').value===''?null:+$('#cg-tol').value,priority:CGF.type==='fallback'&&$('#cg-prio').checked});
   if(!b.name)return toast('请填写名称');const btn=$('#cg-save');btn.disabled=true;
-  try{toast('正在校验并应用…');const j=await api('/api/groups','POST',b);toast(j.message);closeCG();await loadGroupsPage()}catch(e){toast(e.message)}btn.disabled=false}
+  try{toast('正在校验并应用…');const j=await api('/api/groups','POST',b);if(j&&j.ok===false)throw Object.assign(new Error(j.message||'保存失败'),{data:j});toastRes(j);closeCG();await loadGroupsPage()}catch(e){toast(errText(e))}btn.disabled=false}
 async function delCG(i){const n=GI.custom[i].name;const refs=cgRefs(n);
   if(!confirm(`删除策略组「${n}」？`+(refs?`\n有 ${refs} 处引用（规则会改为「🚀 节点选择」，其他组中会移除它）`:'')))return;
   // 后端还发现了别的引用（页面数据过期 / 别的窗口刚改过）会回 409 + users：再确认一次后带 force 删除，不再只弹一条无法操作的提示
   try{let j;try{j=await api('/api/groups','DELETE',{name:n,force:refs>0})}
     catch(e){if(e.status!==409||!(e.data&&e.data.users)||!confirm(e.message+'\n\n仍要删除？'))throw e;j=await api('/api/groups','DELETE',{name:n,force:true})}
-    toast(j.message)}catch(e){toast(e.message)}loadGroupsPage()}
+    toastRes(j)}catch(e){toast(errText(e))}loadGroupsPage()}
 
 // 订阅
 let EDIT_SUB=null,RMV=null;
@@ -2834,7 +2953,10 @@ async function panelLogin(){const name=$('#pl-name').value.trim(),host=$('#pl-ho
 async function delSub(n){if(!confirm('删除订阅 '+decodeURIComponent(n)+'？'))return;try{await api('/api/subs','DELETE',{name:decodeURIComponent(n)});toast('已删除');loadSubs()}catch(e){toast(e.message)}}
 async function renderNodes(){let px={};try{px=await loadPX()}catch(e){}
   $('#mynodes').innerHTML=(STATE.nodes||[]).map(n=>{const q=px[n.name]||{},h=q.history||[];const d=q._d!==undefined?q._d:h.length?h[h.length-1].delay:undefined;
-    return `<tr><td class="w">${esc(n.name)}</td><td>${esc(n.type)}</td><td class="w">${esc(n.server)}:${esc(n.port)}</td><td class="${dcls(d)}">${dtxt(d)}</td>
+    let ts=q._dt??q.ts??q.delay_ts??null;if((ts==null||!+ts)&&h.length&&h[h.length-1].time){const t=Date.parse(h[h.length-1].time);if(t)ts=t/1000}
+    const age=q.age??q._age??(ts?Math.max(0,Date.now()/1000-+ts):null);
+    const info=d===undefined?null:{d,ts:ts?+ts:null,age:age==null?null:+age};
+    return `<tr><td class="w">${esc(n.name)}</td><td>${esc(n.type)}</td><td class="w">${esc(n.server)}:${esc(n.port)}</td><td class="${info?dClsAge(info):dcls(d)}">${dtxt(d)}${info?dAgeHTML(info):''}</td>
     <td style="text-align:right"><button class="btn g sm" onclick="testNode(${jsq(encodeURIComponent(n.name))},this)">测速</button> <button class="btn r sm" onclick="delNode(${jsq(encodeURIComponent(n.name))})">删除</button></td></tr>`}).join('')||'<tr><td class="mut">暂无手动节点</td></tr>'}
 async function importNodes(){const links=$('#node-links').value.trim();if(!links)return toast('请粘贴节点链接');
   try{toast('正在导入…');const j=await api('/api/nodes','POST',{links});toast(j.message);$('#node-links').value='';loadSubs()}catch(e){toast(e.message)}}
@@ -2875,7 +2997,13 @@ function renderActiveRules(){applyActiveRulesHide();if(activeRulesHidden()){cons
 // 规则 / 规则集都按当前 STATE 拼出整份列表提交：上一次保存（含重载核心）没完成时再提交，拼出的列表还是旧的，会把上一次的修改覆盖掉
 let RULES_BUSY=false;
 function rulesBusy(){if(RULES_BUSY)toast('正在应用上一次修改，请稍候再试');return RULES_BUSY}
-async function saveRules(rules){if(rulesBusy())return;RULES_BUSY=true;try{toast('正在应用…');await api('/api/rules','PUT',{rules});toast('规则已生效')}catch(e){toast(e.message)}
+async function saveRules(rules){if(rulesBusy())return;RULES_BUSY=true;
+  try{toast('正在应用…');const j=await api('/api/rules','PUT',{rules});
+    if(j&&j.ok===false)throw Object.assign(new Error(j.message||'规则保存失败'),{data:j});
+    toastRes(j,'规则已生效');
+    const w=$('#r-warn');if(w)w.innerHTML=warnHTML(j);
+  }catch(e){toast(errText(e));
+    const w=$('#r-warn');if(w)w.innerHTML='<div class="bad small">'+esc(errText(e))+'</div>'+warnHTML(e.data)}
   RULES_BUSY=false;loadRules()}
 function addRule(){if(rulesBusy())return;const t=$('#r-type').value,v=$('#r-val').value.trim(),g=$('#r-target').value;if(!v)return toast('请填写内容');
   let r=`${t},${v},${g}`;if(['IP-CIDR','GEOIP'].includes(t))r+=',no-resolve';$('#r-val').value='';saveRules(STATE.rules.concat([r]))}
@@ -2903,14 +3031,20 @@ async function routeVerify(){const t=$('#rt-target').value.trim();if(!t)return t
       ${row('DNS 解析',esc((r.dns||[]).join(', ')||'未解析到'))}
       ${row('经代理',ms(r.proxy))}
       ${row('内核模拟',rtTrace(r.trace))}
-      </tbody></table></div>${r.note?`<div class="mut small" style="margin-top:6px">${esc(r.note)}</div>`:''}`}
-  catch(e){$('#rtv-result').innerHTML=`<span class="bad">${esc(e.message)}</span>`}b.disabled=false}
+      </tbody></table></div>
+      ${(r.uncertain||[]).length?`<div class="warn small" style="margin-top:6px">注意：以下规则无法静态判断（geosite / geoip / 规则集 / 逻辑规则等），上面的命中结果可能不准，实际以连接日志为准：<br>${r.uncertain.map(esc).join('<br>')}</div>`:''}
+      ${r.method==='static'?'<div class="warn small" style="margin-top:6px">这是静态推断结果（真实连接测试未捕获到命中规则），不确定项见上。</div>':''}
+      ${r.live_error?`<div class="mut small" style="margin-top:6px">真实连接测试：${esc(r.live_error)}</div>`:''}
+      ${r.exit_ip?'<div class="mut small" style="margin-top:6px">出口 IP 是查询 api.ipify.org 时的出口，不一定是该域名命中规则的出口（走 YouTube / AI / 国内直连等不同规则时可能不同）。</div>':''}
+      ${warnHTML(r)}
+      ${r.note?`<div class="mut small" style="margin-top:6px">${esc(r.note)}</div>`:''}`}
+  catch(e){$('#rtv-result').innerHTML=`<span class="bad">${esc(errText(e))}</span>`}b.disabled=false}
 
 // 场景规则优先级（规则页）：拖动 ≡ 排序（越靠上越先匹配）、开关、AI / 流媒体出口组、点开追加域名。
 // 保存走 /api/honk/preset（只提交场景相关字段），后端按顺序生成 routing 并重载核心
 const SC_UI={
-  private:['局域网与私有地址直连','自动放行内网设备与面板端口，防止环路失联','内网 IP（10/8、172.16/12、192.168/16、100.64/10 等）始终直连，不受排序影响；这里控制 geosite:private 域名直连。','direct'],
-  ads:['广告域名拦截','屏蔽常见追踪器与广告请求，保持页面清爽','订阅的广告小列表（默认秋风纯广告 + AdAway + 悬浮弹窗）内联拦截（DNS 与流量），白名单作为例外不改变出口；单列表超过 2 万条自动跳过。这里追加的域名直接拦截。','block'],
+  private:['局域网与私有地址直连','自动放行内网设备与面板端口，防止环路失联','主体（内网 IP 10/8、172.16/12、192.168/16、100.64/10 等与 geosite:private）位置固定在场景规则之前、始终直连防失联，拖动只改变下方追加域名的顺序；开关控制 geosite:private 域名直连。','direct'],
+  ads:['广告域名拦截','屏蔽常见追踪器与广告请求，保持页面清爽','订阅的广告小列表（默认四源：秋风纯广告 + AdAway + AdGuard Popup（悬浮弹窗）+ EasyList China，均可在下方「广告列表管理」里单独开关）内联拦截（DNS 与流量），白名单作为例外不改变出口；单列表超过 2 万条自动跳过。主体位置固定在场景规则之前，拖动只改变追加域名的顺序；这里追加的域名直接拦截。','block'],
   quic:['屏蔽海外 UDP 443（QUIC）','迫使浏览器回退 TCP，提升视频加载稳定性','非国内 IP 的 UDP 443 拦截。端口规则，不能追加域名；不受分流预设开关影响。',''],
   ai:['AI 服务专用分流','OpenAI、Claude、Gemini 等大模型走指定策略组','geosite:openai / anthropic / google-gemini / category-ai-!cn，chatgpt.com、claude.ai、claude.com、gemini.google.com、cursor.com 等。','target'],
   media:['国际流媒体解锁','Netflix、YouTube、Disney+、Spotify 走指定流媒体策略组','geosite:youtube / netflix / disney / spotify / bahamut。出口选「默认」时 YouTube、Netflix 各走自己的组，其余走 🎬 其他流媒体。','target'],
@@ -2918,7 +3052,7 @@ const SC_UI={
   china:['中国大陆直连','国内网站、主流应用与大陆 IP 自动走本地宽带直连','geoip:cn、geosite:cn / apple-cn / category-games@cn / category-ai-cn 与国内 App 名单直连（OneDrive 归 Microsoft 服务集走代理）。🔍 Google、📲 Telegram 规则固定排在它前面（谷歌国内 IP 也在 geoip:cn 里）。','direct']};
 let SC={cfg:null,groups:[],svc:{},open:'',busy:false,pending:null};
 // 先用本机缓存的上一次结果立刻画出来，再从轻量接口 /api/honk/scenes 拿最新的（不重新生成配置、不跑核心二进制）
-function scApply(j){SC.cfg=j.honk_cfg||{};SC.groups=j.groups||[];SC.svc={};(j.service_sets||[]).forEach(x=>SC.svc['svc:'+x[0]]=x)}
+function scApply(j){SC.raw=j;SC.cfg=j.honk_cfg||{};SC.effective_order=j.scenario_order_effective||j.effective_order||j.generated_order;SC.groups=j.groups||[];SC.svc={};(j.service_sets||[]).forEach(x=>SC.svc['svc:'+x[0]]=x)}
 async function loadScenes(){const el=$('#sc-list');if(!el)return;
   if(!SC.cfg){try{const c=JSON.parse(localStorage.getItem('shunt_sc_cache')||'null');if(c&&c.honk_cfg){scApply(c);renderScenes()}}catch(e){}}
   try{const j=await api('/api/honk/scenes');if(SC.busy)return;scApply(j);renderScenes();
@@ -2948,19 +3082,35 @@ function svcRow(k,i,pre){const m=SC.svc[k],ss=(SC.cfg.service_sets||{})[k.slice(
       <div class="row" style="margin-top:6px"><span class="sp"></span><button class="btn sm" onclick="scSaveExtra('${k}')">保存</button></div></div>`:''}
   </div>`}
 function svcSet(k,v){const n=k.slice(4),all=Object.assign({},SC.cfg.service_sets||{});all[n]=Object.assign({},all[n]||{},v);scSave({service_sets:{[n]:all[n]}})}
+const SC_N={private:'局域网直连',ads:'广告拦截',quic:'QUIC',ai:'AI',media:'流媒体',steam:'Steam',china:'中国大陆直连'};
+function scName(k){return SC_N[k]||(SC.svc[k]?SC.svc[k][1]:k)}
+// 拖动顺序与实际生成顺序不一致时明示：优先用后端回的 effective 顺序；没有时按已知固定规则推断提示
+function renderScOrderNote(order){const el=$('#sc-order-note');if(!el)return;const c=SC.cfg||{};
+  const eff=c.scenario_order_effective||c.effective_order||c.generated_order||SC.effective_order;
+  const notes=[];
+  if(Array.isArray(eff)&&eff.length&&eff.join()!==order.join())
+    notes.push('拖动顺序与实际生成顺序不同，实际命中顺序为：'+eff.map(scName).join(' → ')+'（局域网 / 广告主体固定在前，AI / 流媒体 / 服务集强制在中国大陆直连之前）');
+  else{const ci=order.indexOf('china');
+    if(ci>=0&&order.slice(ci+1).some(k=>k==='ai'||k==='media'||k.startsWith('svc:')))
+      notes.push('AI / 流媒体 / 服务集会被强制排到「中国大陆直连」之前生成，与当前拖动顺序不同（防国内直连影子掉国外域名）');
+    for(const k of ['private','ads'])if(order.indexOf(k)>0)
+      notes.push('「'+scName(k)+'」主体固定在场景规则之前，拖到后面也只改变其追加域名的顺序');}
+  const ws=warnList(c).concat(warnList(SC.raw||{}));
+  el.innerHTML=[...new Set(notes)].map(x=>'<div class="warn small" style="margin-bottom:6px">'+esc(x)+'</div>').join('')+warnHTML({warnings:ws})}
 function renderScenes(){const c=SC.cfg,sc=c.scenarios||{},ex=c.scenario_extra||{},el=$('#sc-list');
   const pre=c.preset!==false;
   $('#sc-preset').innerHTML=pre?'':'<div class="warn small" style="margin-bottom:8px">分流预设已关闭：除 QUIC 外的场景都不生效。<button class="btn sm" onclick="scSave({preset:true})">开启</button></div>';
+  renderScOrderNote(c.scenario_order||Object.keys(SC_UI));
   el.innerHTML=(c.scenario_order||Object.keys(SC_UI)).map((k,i)=>{if(SC.svc[k])return svcRow(k,i,pre);if(!SC_UI[k])return '';const u=SC_UI[k]||[k,'','',''],on=!!sc[k],op=SC.open===k,n=(ex[k]||[]).length;
     return `<div class="sc-row${op?' open':''}${on&&(pre||k==='quic')?'':' off'}" data-k="${k}">
       <div class="sc-main" onclick="scToggleOpen('${k}')">
         <span class="sc-h" title="按住拖动排序" onpointerdown="scDrag(event)" onclick="event.stopPropagation()">≡</span>
         <span class="sc-i num0">${i+1}</span>
-        <span class="sc-t"><b>${esc(u[0])}</b>${n?` <span class="tag">+${n}</span>`:''}<span class="sc-d">${esc(u[1])}</span></span>
+        <span class="sc-t"><b>${esc(u[0])}</b>${(k==='private'||k==='ads')?' <span class="tag" title="主体规则位置固定在场景规则之前，拖动只改变追加域名顺序">主体固定在前</span>':''}${n?` <span class="tag">+${n}</span>`:''}<span class="sc-d">${esc(u[1])}</span></span>
         ${u[3]==='target'?scTargetSel(k):''}
         <label class="sw" onclick="event.stopPropagation()"><input type="checkbox" aria-label="${esc(u[0])}" ${on?'checked':''} onchange="scSetOn('${k}',this.checked)"><span></span></label>
         <span class="sc-c">›</span></div>
-      ${op?`<div class="sc-ed"><div class="mut small">${esc(u[2])}</div>`+(k==='quic'?'':
+      ${op?`<div class="sc-ed"><div class="mut small">${esc(u[2])}</div>`+(k==='ads'?'<div class="row" style="margin-top:6px"><button class="btn g sm" onclick="toggleAdblock()">广告列表管理（开关 / 预设 / 黑白名单 / 更新 / 查询）</button></div>':'')+(k==='quic'?'':
         `<div class="small" style="margin:8px 0 4px">追加域名（每行一个，含子域名；${u[3]==='block'?'拦截':u[3]==='direct'?'直连':'走上面选的出口组'}）</div>
         <textarea id="sc-ex-${k}" rows="4" placeholder="例如 example.com">${esc((ex[k]||[]).join('\n'))}</textarea>
         <div class="row" style="margin-top:6px"><span class="sp"></span><button class="btn sm" onclick="scSaveExtra('${k}')">保存</button></div>`)+'</div>':''}
@@ -2981,7 +3131,9 @@ function scMerge(a,b){const o=Object.assign({},a);for(const k in b){
 async function scSave(body){try{scLocal(body)}catch(e){}renderScenes();
   if(SC.busy){SC.pending=scMerge(SC.pending||{},body);return true}
   SC.busy=true;let ok=true;
-  while(body){try{toast('正在应用…');const j=await api('/api/honk/preset','POST',body);toast(j.message||'已生效')}catch(e){toast(e.message);ok=false}
+  while(body){try{toast('正在应用…');const j=await api('/api/honk/preset','POST',body);
+      if(j&&j.ok===false)throw Object.assign(new Error(j.message||'应用失败'),{data:j});
+      toastRes(j,'已生效')}catch(e){toast(errText(e));ok=false}
     body=SC.pending;SC.pending=null}
   SC.busy=false;await loadScenes();return ok}
 function scSetOn(k,v){const s=Object.assign({},SC.cfg.scenarios||{});s[k]=v;scSave({scenarios:s})}
@@ -3005,6 +3157,110 @@ function scDrag(ev){const h=ev.currentTarget,row=h.closest('.sc-row'),list=row.p
     if(order.join()!==before)scSave({scenario_order:order})};
   // 监听挂在 window 上：换位时行会被移出再插回 DOM，挂在 ≡ 上的指针捕获会丢，拖一格就停
   addEventListener('pointermove',move);addEventListener('pointerup',up);addEventListener('pointercancel',up)}
+
+// 广告列表管理（规则页场景卡内展开，不改卡片排列）：对接 /api/adblock GET/PUT、/api/adblock/update、/api/adblock/check
+// 默认四源：秋风纯广告 + AdAway + AdGuard Popup（悬浮弹窗）+ EasyList China，每个列表可单独关（含 EasyList China）
+let AB=null,AB_BUSY=false,AB_POLL=0;
+function toggleAdblock(){const el=$('#ab-box');if(!el)return;const open=el.classList.contains('hide');
+  el.classList.toggle('hide',!open);if(open){loadAdblock();el.scrollIntoView({behavior:'smooth',block:'nearest'})}}
+async function loadAdblock(){const el=$('#ab-box');if(!el||el.classList.contains('hide'))return;
+  if(!AB)el.innerHTML='<div class="mut small">正在读取广告列表…</div>';
+  try{AB=await api('/api/adblock');renderAdblock()}catch(e){el.innerHTML='<div class="bad small">'+esc(errText(e))+'</div>'}}
+function abListMeta(l){const loaded=(AB.loaded||{})['ad-'+l.id];
+  const cnt=loaded!=null?loaded:(l.count!=null?l.count:null);
+  const parts=[];
+  if(cnt!=null)parts.push(cnt+' 条'+(loaded!=null?'（已内联）':''));
+  else if(l.enabled)parts.push('未下载 / 未内联');
+  if(l.updated)parts.push('更新于 '+ago(l.updated));
+  if(l.hits)parts.push('今日命中 '+l.hits);
+  if(cnt!=null&&cnt>20000)parts.push('超过 2 万条内联上限，可能被跳过');
+  return parts.join(' · ')}
+function renderAdblock(){const el=$('#ab-box');if(!el||!AB)return;const a=AB,st=a.stats||{};
+  const lists=a.lists||[],presets=a.presets||[],have=new Set(lists.map(l=>l.url));
+  const scopeSel=l=>`<select aria-label="生效范围" onchange="abSetScope(${jsq(l.id)},this.value)" title="全部流量 / 只拦国内直连 / 只拦国外代理（限定范围只在路由层拦截，不进 DNS 层）">
+    ${[['all','全部'],['cn','只拦国内'],['proxy','只拦国外']].map(([v,t])=>`<option value="${v}"${(l.scope||'all')===v?' selected':''}>${t}</option>`).join('')}</select>`;
+  const listRows=lists.map(l=>`<div class="opt"><div class="sp"><div class="t">${esc(l.name||l.id)}</div>
+      <div class="dsc" style="word-break:break-all">${esc(l.url||'')}</div>
+      <div class="dsc">${esc(abListMeta(l))}${l.error?' <span class="bad">上次更新失败：'+esc(l.error)+'</span>':''}</div>
+      ${warnHTML(l)}</div>
+      ${scopeSel(l)}
+      <label class="sw sm"><input type="checkbox" aria-label="启用 ${esc(l.name||l.id)}" ${l.enabled?'checked':''} onchange="abToggleList(${jsq(l.id)},this.checked)"><span></span></label>
+      <button class="btn r sm" onclick="abDelList(${jsq(l.id)})">删除</button></div>`).join('')
+    ||'<div class="mut small">还没有订阅任何广告列表，从下方预设添加（默认四源：秋风纯广告、AdAway、AdGuard Popup、EasyList China）</div>';
+  const presetOpts=presets.map((pr,i)=>`<option value="${i}"${have.has(pr.url)?' disabled':''}>${esc(pr.cat||'')} · ${esc(pr.name)}${pr.big?'（'+esc(pr.big)+'）':''}${have.has(pr.url)?'（已添加）':''}</option>`).join('');
+  const bw=(k,label,ph)=>`<div class="lbl">${label}</div><textarea id="ab-${k}" rows="3" placeholder="${ph}">${esc((a[k]||[]).join('\n'))}</textarea>`;
+  el.innerHTML=`<div class="row"><b class="sp">广告列表管理</b>
+      <span class="mut small">${a.updating?'正在更新列表…':esc(a.msg||'')}</span>
+      <button class="btn g sm" onclick="abUpdate(this)" ${a.updating?'disabled':''}>手动更新列表</button>
+      <button class="btn g sm" onclick="loadAdblock()">刷新</button></div>
+    <div class="mut small" style="margin-top:4px">默认四源：秋风纯广告 + AdAway + AdGuard Popup（悬浮弹窗）+ EasyList China，每个都可单独关闭。列表内联进生成配置拦截（DNS 与流量）；单列表超过 2 万条自动跳过。总开关与上方场景「广告域名拦截」开关共同决定是否拦截。</div>
+    ${warnHTML(a)}
+    <div class="opt"><div class="sp"><div class="t">广告拦截总开关</div>
+      <div class="dsc">关掉后所有列表与黑名单都不拦截（白名单例外也随之停用）${st.today!=null?'；今日已拦截 '+st.today+' 次':''}${a.custom_hits?'；自定义黑名单今日命中 '+a.custom_hits+' 次':''}</div></div>
+      <label class="sw"><input type="checkbox" id="ab-enabled" ${a.enabled?'checked':''} onchange="abSave()"><span></span></label></div>
+    <div class="opt"><div class="sp"><div class="t">DNS 层拦截</div>
+      <div class="dsc">开：广告域名在 DNS 解析时就拒绝；关：只在流量层拦截，DNS 正常解析</div></div>
+      <label class="sw"><input type="checkbox" id="ab-dns" ${a.dns===false?'':'checked'} onchange="abSave()"><span></span></label></div>
+    <div class="lbl">已订阅列表（开关 / 范围 / 删除立即保存并生效）</div>${listRows}
+    <div class="lbl">添加预设列表</div>
+    <div class="row"><select id="ab-preset" class="sp">${presetOpts}</select><button class="btn g sm" onclick="abAddPreset()">添加预设</button></div>
+    <div class="mut small" id="ab-preset-dsc"></div>
+    <div class="lbl">添加自定义列表</div>
+    <div class="row"><input id="ab-new-name" placeholder="名称（可空）" style="width:150px">
+      <input id="ab-new-url" placeholder="列表地址 https://..." class="sp">
+      <button class="btn g sm" onclick="abAddCustom()">添加</button></div>
+    ${bw('black','自定义黑名单（每行一个域名，含子域名，全部流量拦截）','例如 ads.example.com')}
+    ${bw('black_cn','黑名单 · 只拦国内直连（每行一个）','例如 tracker.example.cn')}
+    ${bw('black_proxy','黑名单 · 只拦国外代理（每行一个）','例如 ads.example.com')}
+    ${bw('white','白名单（每行一个，放行不拦截；视频 CDN 已内置放行）','例如 example.com')}
+    <div class="row mt"><span class="small">自动更新间隔</span>
+      <select id="ab-interval">${[[0,'关闭'],[21600,'6 小时'],[43200,'12 小时'],[86400,'每天'],[259200,'3 天'],[604800,'每周']].map(([v,t])=>`<option value="${v}"${+(a.interval||0)===v?' selected':''}>${t}</option>`).join('')}</select>
+      <span class="sp"></span><button class="btn sm" onclick="abSave()">保存黑白名单并应用</button></div>
+    <div class="lbl">域名查询（这个域名会被拦吗）</div>
+    <div class="row"><input id="ab-check" placeholder="例如 ads.example.com" class="sp" onkeydown="if(event.key==='Enter')abCheck()">
+      <button class="btn g sm" onclick="abCheck()">查询</button></div>
+    <div id="ab-check-r" class="small" style="margin-top:6px"></div>`;
+  const ps=$('#ab-preset'),pd=$('#ab-preset-dsc');
+  if(ps&&pd){const show=()=>{const pr=presets[+ps.value];pd.textContent=pr?(pr.dsc||''):''};ps.onchange=show;show()}}
+function abPayload(){const a=AB||{};
+  const ta=k=>{const e=$('#ab-'+k);return e?String(e.value||'').split('\n').map(x=>x.trim()).filter(Boolean):(a[k]||[])};
+  return {enabled:$('#ab-enabled')?$('#ab-enabled').checked:!!a.enabled,
+    lists:(a.lists||[]).map(l=>({name:l.name,url:l.url,enabled:!!l.enabled,scope:l.scope||'all'})),
+    black:ta('black'),black_cn:ta('black_cn'),black_proxy:ta('black_proxy'),white:ta('white'),
+    interval:$('#ab-interval')?+$('#ab-interval').value:(a.interval||86400),dns:$('#ab-dns')?$('#ab-dns').checked:a.dns!==false}}
+async function abSave(){if(AB_BUSY||!AB)return;AB_BUSY=true;
+  try{toast('正在保存广告设置…');const j=await api('/api/adblock','PUT',abPayload());
+    if(j&&j.ok===false)throw Object.assign(new Error(j.message||'保存失败'),{data:j});
+    toastRes(j,'广告设置已保存并生效');await loadAdblock();loadScenes();
+  }catch(e){toast(errText(e));await loadAdblock()}AB_BUSY=false}
+function abToggleList(id,on){const l=(AB.lists||[]).find(x=>x.id===id);if(l)l.enabled=on;abSave()}
+function abSetScope(id,v){const l=(AB.lists||[]).find(x=>x.id===id);if(l)l.scope=v;abSave()}
+function abDelList(id){const l=(AB.lists||[]).find(x=>x.id===id);if(!l)return;
+  if(!confirm('删除广告列表「'+(l.name||id)+'」？之后可从预设重新添加。'))return;
+  AB.lists=AB.lists.filter(x=>x.id!==id);abSave()}
+function abAddPreset(){const ps=$('#ab-preset');if(!ps)return;const pr=(AB.presets||[])[+ps.value];if(!pr)return;
+  if((AB.lists||[]).some(l=>l.url===pr.url))return toast('该列表已添加');
+  AB.lists=(AB.lists||[]).concat([{name:pr.name,url:pr.url,enabled:true,scope:'all'}]);abSave()}
+function abAddCustom(){const url=($('#ab-new-url')||{}).value?.trim()||'',name=($('#ab-new-name')||{}).value?.trim()||'';
+  if(!/^https?:\/\//.test(url))return toast('列表地址无效：应以 http:// 或 https:// 开头');
+  if((AB.lists||[]).some(l=>l.url===url))return toast('该列表已添加');
+  AB.lists=(AB.lists||[]).concat([{name:name||url,url,enabled:true,scope:'all'}]);abSave()}
+async function abUpdate(btn){try{const j=await api('/api/adblock/update','POST',{});
+    if(j&&j.ok===false)throw Object.assign(new Error(j.message||'更新失败'),{data:j});
+    toastRes(j,'正在更新广告规则…');
+    clearInterval(AB_POLL);let n=0;
+    AB_POLL=setInterval(async()=>{n++;await loadAdblock();
+      if(!AB||!AB.updating||n>40){clearInterval(AB_POLL);
+        if(AB&&AB.msg)toast(AB.msg)}},3000);
+  }catch(e){toast(errText(e))}}
+async function abCheck(){const inp=$('#ab-check'),r=$('#ab-check-r');const domain=(inp||{}).value?.trim()||'';
+  if(!domain)return toast('请输入域名');if(r)r.innerHTML='<span class="mut">查询中…</span>';
+  try{const j=await api('/api/adblock/check','POST',{domain});
+    const rows=(arr,label)=>arr&&arr.length?`<div>${label}：${arr.map(x=>esc(x.name||'')+(x.rule?'（'+esc(x.rule)+'）':'')).join('；')}</div>`:'';
+    if(r)r.innerHTML=`<div class="${j.blocked?'bad':'ok'}" style="font-weight:600">${esc(j.host||domain)}：${j.blocked?'会被拦截':'不会被拦截'}</div>`
+      +(j.enabled===false?'<div class="warn small">注意：广告拦截总开关当前关闭，实际不拦截（上方为列表命中情况）</div>':'')
+      +rows(j.blocked_by,'命中拦截')+rows(j.allowed_by,'命中放行')+warnHTML(j);
+  }catch(e){if(r)r.innerHTML='<span class="bad">'+esc(errText(e))+'</span>'}}
 // 连接
 // v9.1.17：速率基线（每次拉取更新）与表格绘制分开：搜索、排序、暂停时也能立即重绘；顶部汇总条（连接 / 设备 / 总速率 / TCP·UDP）；表头可排序
 let prevConn=new Map(),_prevConnT=0,CONN_RATES=new Map(),CONN_SORT={k:'dur',d:1};
@@ -3169,6 +3425,8 @@ document.addEventListener('click',e=>{if(TAB==='设置'&&e.target.closest('.sgri
 async function renderSettings(){renderSG();renderLook();await loadState().catch(()=>{});fillSettings();loadHonkCore();
   setTimeout(balanceSG,200);setTimeout(balanceSG,1500);
   sw('#wd',STATE.watchdog,v=>saveSettings({watchdog:v},'看门狗已'+(v?'开启':'关闭')));
+  sw('#ipv6',STATE.ipv6,async v=>{if(v&&!confirm('开启 IPv6？\n开启后 AAAA 不再被拒绝、字面 IPv6 流量放行；若旁路由的 IPv6 分流不完整，设备可能绕过代理直连。不需要 IPv6 建议保持关闭。'))throw 0;
+    await saveSettings({ipv6:v},'IPv6 已'+(v?'开启':'关闭'));STATE.ipv6=v});
   sw('#https',STATE.https,async v=>{if(!confirm(`面板将以 ${v?'HTTPS':'HTTP'} 重启，确定？`))throw 0;
     try{const j=await api('/api/https','PUT',{enable:v});toast(j.message+'，3 秒后跳转');setTimeout(()=>location.href=`${j.scheme}://${location.host}/`,3000)}catch(e){toast(e.message);throw e}});
   fillSchedule();loadLogInfo();loadHistory();loadHonkSnaps();loadBackups();fillHealthCfg();
@@ -3188,6 +3446,7 @@ async function loadDNSPage(){await loadState().catch(()=>{});if(!DNS_DIRTY||!DNS
 function fillDNS(){const d=STATE.dns||{};DNSF=JSON.parse(JSON.stringify(d));DNS_DIRTY=false}
 function dirty(){DNS_DIRTY=true;$('#dns-dirty').classList.remove('hide')}
 function renderDNS(){const f=DNSF;$('#dns-dirty').classList.toggle('hide',!DNS_DIRTY);
+  const bb=$('#dns-bypass');if(bb)bb.checked=!!(f&&f.block_bypass);
   $('#dns-lists').innerHTML=DNS_LISTS.map(L=>{const arr=f[L.k]||[];
     return `<div class="lbox"><div class="lhead"><b>${L.t}</b><span class="mut small">${arr.length} 项</span></div><div class="dsc">${esc(L.d)}</div>
     <div class="lrows" data-k="${L.k}">${arr.map((v,i)=>`<div class="lrow" draggable="true" data-i="${i}"><span class="grip" title="拖动排序">⋮⋮</span><span class="li">${i+1}</span><code class="lv">${esc(v)}</code>
@@ -3203,10 +3462,18 @@ function dnsAdd(k){const L=DNS_LISTS.find(x=>x.k===k),inp=$('#add-'+k);const val
 function dnsDel(k,i){DNSF[k].splice(i,1);dirty();renderDNS()}
 function dnsMove(k,i,d){const a=DNSF[k];[a[i],a[i+d]]=[a[i+d],a[i]];dirty();renderDNS()}
 async function saveDNS(btn){const f=DNSF,body={};DNS_LISTS.forEach(L=>body[L.k]=f[L.k]||[]);
-  return busyBtn(btn,async()=>{try{toast('正在校验并应用…');const j=await api('/api/dns','PUT',body);toast(j.message);await loadState();fillDNS();renderDNS()}catch(e){toast(e.message)}})}
-async function resetDNS(){if(!confirm('恢复默认 DNS 设置？'))return;try{const j=await api('/api/dns','PUT',{reset:true});toast(j.message);await loadState();fillDNS();renderDNS()}catch(e){toast(e.message)}}
-async function applyAntiLeak(){if(!confirm('一键应用防泄露设置？\n· 未知 / 国外域名走代理 DNS（经节点），国内域名走直连 DNS\n· 从代理 DNS 移除国内解析器'))return;
-  try{toast('正在校验并应用…');const j=await api('/api/dns','PUT',{preset:'antileak'});toast(j.message);await loadState();fillDNS();renderDNS();leakCheck()}catch(e){toast(e.message)}}
+  return busyBtn(btn,async()=>{try{toast('正在校验并应用…');const j=await api('/api/dns','PUT',body);
+    if(j&&j.ok===false)throw Object.assign(new Error(j.message||'保存失败'),{data:j});
+    toastRes(j);STATE_VER=-1;await loadState();fillDNS();renderDNS()}catch(e){toast(errText(e))}})}
+// block_bypass 独立开关：只提交这一项，不冲掉上游列表的未保存编辑
+async function saveBlockBypass(el){const v=el.checked;el.disabled=true;
+  try{const j=await api('/api/dns','PUT',{block_bypass:v});
+    if(j&&j.ok===false)throw Object.assign(new Error(j.message||'保存失败'),{data:j});
+    if(DNSF)DNSF.block_bypass=v;if(STATE.dns)STATE.dns.block_bypass=v;toastRes(j,'阻止绕过 DNS 已'+(v?'开启':'关闭'));
+  }catch(e){el.checked=!v;toast(errText(e))}el.disabled=false}
+async function resetDNS(){if(!confirm('恢复默认 DNS 设置？'))return;try{const j=await api('/api/dns','PUT',{reset:true});toastRes(j);STATE_VER=-1;await loadState();fillDNS();renderDNS()}catch(e){toast(e.message)}}
+async function applyAntiLeak(){if(!confirm('一键应用防泄露设置？\n· 未知 / 国外域名走代理 DNS（经节点），国内域名走直连 DNS\n· 从代理 DNS 移除国内解析器\n· 打开「阻止客户端绕过 DNS」（拦截 853 与公共 DoH）'))return;
+  try{toast('正在校验并应用…');const j=await api('/api/dns','PUT',{preset:'antileak'});toastRes(j);STATE_VER=-1;await loadState();fillDNS();renderDNS();leakCheck()}catch(e){toast(e.message)}}
 async function leakCheck(){const b=$('#leak-btn');b.disabled=true;b.textContent='检测中…';$('#leak-r').innerHTML='<span class="mut small">正在检查配置并在线测试，约需 10 秒…</span>';
   try{const r=await api('/api/dnsleak');const lv=r.live;
     let h=`<div class="small ${r.bad?'bad':r.warn?'warn':'ok'}" style="margin:2px 0 4px;font-weight:600">${r.bad?'● 发现 '+r.bad+' 项泄露风险':r.warn?'● 未发现泄露，'+r.warn+' 项建议优化':'● 未发现泄露'}</div>`;
@@ -3387,6 +3654,10 @@ function honkNote(j){const cfg=j.honk_cfg||{preset:true};
   +'<input id="honk-ci" type="number" min="30" max="3600" value="'+(cfg.check_interval||60)+'" style="width:80px">'
   +'<span class="small">容差（ms）</span><input id="honk-tol" type="number" min="0" max="1000" value="'+(cfg.tolerance==null?20:cfg.tolerance)+'" style="width:80px">'
   +'<button class="btn g sm" onclick="honkPreset()">保存测速设置</button></div>'
+  +'<div class="row mt" style="gap:8px;flex-wrap:wrap"><label class="small row" style="gap:4px"><input type="checkbox" id="honk-fasttop-on" '+((cfg.fast_top||0)>0?'checked':'')+'> 低延迟优选（fast_top）</label>'
+  +'<span class="small">每组只用最快的</span><input id="honk-fasttop" type="number" min="1" max="100" value="'+(cfg.fast_top>0?cfg.fast_top:10)+'" style="width:70px"><span class="small">个节点</span>'
+  +'<button class="btn g sm" onclick="saveFastTop()">保存优选设置</button></div>'
+  +'<div class="mut small">低延迟优选：自动测速 / 故障转移 / 负载均衡组只保留综合分（延迟、抖动、成功率）最好的 N 个节点参与选择，其余节点不进组（成员数显示的是优选后的数量）；关掉则全部节点参与。默认开、N=10；节点少或想让慢节点也分担时可关。</div>'
   +'<div class="mut small">最低延迟（urltest）每隔测速间隔测一轮，按滑动平均（上次平均 + 本次）÷ 2 排序，别的节点比当前节点快过容差才切换。切换只影响新连接，已建立的视频、游戏、下载不会断；容差太大会出现「明明有更低延迟的节点却不用」（旧默认 50 ms 就会这样），太小出口 IP 换得勤。默认 60 秒 / 20 ms。</div>'
   +'<div class="row mt" style="gap:8px;flex-wrap:wrap"><label class="small"><input type="checkbox" id="honk-dnscache" '+(cfg.dns_cache===false?'':'checked')+'> DNS 乐观缓存</label>'
   +'<span class="small">缓存时长（秒）</span><input id="honk-dnsttl" type="number" min="0" max="86400" value="'+(cfg.dns_cache_ttl==null?600:cfg.dns_cache_ttl)+'" style="width:80px">'
@@ -3395,9 +3666,13 @@ function honkNote(j){const cfg=j.honk_cfg||{preset:true};
   +'<div class="mut small">乐观缓存：解析过期先回旧答案、后台刷新，重复打开站点不用等国外上游经代理查询。国外 DNS 用 UDP 少一轮 TLS 握手更快，但节点不支持 UDP 转发时国外解析会失败，默认 DoH 求稳。国内直连解析不受影响。</div>'
   ;
   return h}
+async function saveFastTop(){const on=($('#honk-fasttop-on')||{}).checked,n=Math.max(1,Math.min(100,+($('#honk-fasttop')||{}).value||10));
+  try{const j=await api('/api/honk/preset','POST',{fast_top:on?n:0});
+    if(j&&j.ok===false)throw Object.assign(new Error(j.message||'保存失败'),{data:j});
+    toastRes(j,on?'低延迟优选已开启（每组最快 '+n+' 个）':'低延迟优选已关闭');loadHonkCore()}catch(e){toast(errText(e));loadHonkCore()}}
 async function honkPreset(){
   try{const j=await api('/api/honk/preset','POST',{preset:$('#honk-preset').checked,check_interval:+($('#honk-ci')||{}).value||60,tolerance:+($('#honk-tol')||{}).value||0,dns_cache:($('#honk-dnscache')||{}).checked!==false,dns_cache_ttl:+($('#honk-dnsttl')||{}).value||600,dns_remote_mode:($('#honk-dnsmode')||{}).value||'doh',
-    lan_interface:($('#honk-lan')||{}).value||'',wan_interface:($('#honk-wan')||{}).value||''});toast(j.message);loadHonkCore()}catch(e){toast(e.message)}}
+    lan_interface:($('#honk-lan')||{}).value||'',wan_interface:($('#honk-wan')||{}).value||''});toastRes(j);loadHonkCore()}catch(e){toast(errText(e))}}
 // 内核实际加载的 GeoIP / GeoSite（honk 原生接口 /geodata）：文件时间、大小、来源，判断地理数据是不是太旧
 async function loadGeoInfo(){const el=$('#geo-info');if(!el)return;
   try{const j=await api('/api/honk/geodata');const N={geoip:'GeoIP',geosite:'GeoSite'};
@@ -3454,12 +3729,12 @@ let RCHK={conflicts:[]};
 async function loadRCheck(){try{RCHK=await api('/api/rules/check')}catch(e){RCHK={conflicts:[]}}renderConflicts()}
 function renderConflicts(){const el=$('#r-conflicts');if(!el)return;
   const cs=RCHK.conflicts||[];
-  el.innerHTML=cs.length?cs.map(x=>`<div class="warn small">⚠ <code>${esc(x.rule||'')}</code>：${esc(x.note||'')}</div>`).join(''):''}
+  el.innerHTML=(cs.length?cs.map(x=>`<div class="warn small">⚠ <code>${esc(x.rule||'')}</code>：${esc(x.note||'')}</div>`).join(''):'')+warnHTML(RCHK)}
 // 设置扩展
 function fillSettings(){$('#tests').value=(STATE.tests||[]).map(t=>t.name+'|'+t.url).join('\n');
   $('#sub-int').value=String(STATE.sub_interval||86400);if(typeof fillSubSched==='function')fillSubSched();
   $('#tg-token').value=STATE.tg_token||'';$('#tg-chat').value=STATE.tg_chat||''}
-async function saveSettings(o,msg){try{toast('保存中…');const j=await api('/api/settings','PUT',o);toast(msg||j.message);await loadState();fillSettings()}catch(e){toast(e.message);throw e}}
+async function saveSettings(o,msg){try{toast('保存中…');const j=await api('/api/settings','PUT',o);if(j&&j.ok===false)throw Object.assign(new Error(j.message||'保存失败'),{data:j});toastRes(j,msg||j.message);STATE_VER=-1;await loadState();fillSettings()}catch(e){toast(errText(e));throw e}}
 function saveTests(){const t=$('#tests').value.split('\n').map(l=>l.split('|')).filter(a=>a.length>=2&&a[1].trim().startsWith('http')).map(a=>({name:a[0].trim(),url:a.slice(1).join('|').trim()}));
   if(!t.length)return toast('格式：名称|网址');saveSettings({tests:t},'已保存').then(()=>testSites(1)).catch(()=>{})}
 function saveGroupOpts(){saveSettings({sub_interval:+$('#sub-int').value},'已应用').catch(()=>{})}
@@ -3666,7 +3941,7 @@ function cmdkActions(){const run=STATE.running,L=[];
   L.push({k:'操作',t:'重载配置',s:'重新生成配置并让核心热重载',run:()=>svc('reload')});
   if(run){L.push({k:'操作',t:'重启核心',s:'现有连接会断开',run:()=>svc('restart')},{k:'操作',t:'停止核心',s:'局域网设备将无法经旁路由上网',run:()=>svc('stop')})}
   else L.push({k:'操作',t:'启动核心',run:()=>svc('start')});
-  [['rule','规则'],['global','全局'],['direct','直连']].forEach(([m,n])=>{if(STATE.mode!==m)L.push({k:'操作',t:'切换到'+n+'模式',s:'代理模式',w:'mode',run:async()=>{try{await api('/api/mode','PUT',{mode:m});STATE.mode=m;renderMode();toast('已切换到'+n+'模式')}catch(e){toast(e.message)}}})});
+  [['rule','规则'],['global','全局'],['direct','直连']].forEach(([m,n])=>{if(STATE.mode!==m)L.push({k:'操作',t:'切换到'+n+'模式',s:'代理模式',w:'mode',run:async()=>{try{const j=await api('/api/mode','PUT',{mode:m});if(j&&j.ok===false)throw Object.assign(new Error(j.message||'模式切换失败'),{data:j});STATE_VER=-1;await loadState().catch(()=>{});renderMode();const now=coreModeOf()||STATE.mode;if(now!==m)toast('模式未切换：核心实际仍为「'+(MODE_N[now]||now||'未知')+'」');else toastRes(j,'已切换到'+n+'模式')}catch(e){toast(errText(e));STATE_VER=-1;await loadState().catch(()=>{});renderMode()}}})});
   L.push({k:'操作',t:'全部节点测速',s:'打开节点页并测速',run:()=>{go('节点');setTimeout(()=>{const b=$('#test-all');if(b&&!b.disabled)testAll(b)},300)}},
     {k:'操作',t:document.documentElement.dataset.theme==='light'?'切换到深色':'切换到浅色',s:'外观',run:toggleTheme},
     {k:'操作',t:'添加订阅',s:'订阅',run:goAddSub},{k:'操作',t:'检查面板更新',s:'设置 → 备份与更新',run:()=>goUpd('upd-chk')});
