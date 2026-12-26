@@ -3852,9 +3852,10 @@ function tpTick(){if(TAB!=='拓扑')return;if(document.hidden){TPT=setTimeout(tp
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&TAB==='拓扑')loadTopo()});
 function tpToggle(n){if(TPO.has(n)){TPO.delete(n);TPC.add(n)}else{TPO.add(n);TPC.delete(n)}renderTopo();if(TPO.has(n))loadTopo()}
 function tpSort(n,s){TPS[n]=s;renderTopo()}
+const tpDly=(d,src,at)=>d===undefined?'':` <span class="${dcls(d)}">${dtxt(d)}</span>`+(src==='kernel'?` <span class="mut small" title="核心健康检查滑动平均，urltest 按此选节点">核心均值${at?' '+new Date(at*1000).toLocaleTimeString('zh-CN',{hour12:false}):''}</span>`:src==='history'&&at?` <span class="mut small" title="最近一次测速时间">${esc(String(at).slice(11,19))}</span>`:'');
 function tpChainCard(c){const p=c.path||[],d=c.delay??undefined,roots=c.roots||[],heads=c.heads||[];
   const chips=(heads.length?`<span class="tp-chip">${heads.map(esc).join(' · ')}</span>`:'')+p.map((n,i)=>{const last=i===p.length-1;
-    return (i||heads.length?`<span class="tp-arr${c.conns?' live':''}" aria-label="→"><i></i></span>`:'')+`<span class="tp-chip${last?' node':''}">${esc(n)}${last&&d!==undefined?` <span class="${dcls(d)}">${dtxt(d)}</span>`:''}</span>`}).join('');
+    return (i||heads.length?`<span class="tp-arr${c.conns?' live':''}" aria-label="→"><i></i></span>`:'')+`<span class="tp-chip${last?' node':''}">${esc(n)}${last?tpDly(d,c.delay_src,c.delay_at):''}</span>`}).join('');
   const rt=roots.length>1?`<span class="mut small">${esc(roots.join('、'))} 共 ${roots.length} 组走这条链路</span>`:'';  // 多个分流组链路相同：合成一张卡，列出全部组名
   return `<div class="card tp-g"><div class="tp-h" style="cursor:default"><b>🔗 当前链路</b>${rt}<span class="tp-st"><span>⇅ <em>${c.conns||0}</em></span><span class="tp-dn">↓ ${tpSpd(c.down||0)}</span><span class="tp-up">↑ ${tpSpd(c.up||0)}</span></span></div><div class="tp-chain">${chips}</div></div>`}
 function renderTopo(){const el=$('#tp-list');if(!TP)return;const gs=TP.groups||[],cs=TP.chains||[];
@@ -3866,7 +3867,7 @@ function renderTopo(){const el=$('#tp-list');if(!TP)return;const gs=TP.groups||[
     let list=ns.slice();if(s==='conn')list.sort((a,b)=>b.alive-a.alive||b.conns-a.conns);else if(s==='delay')list.sort((a,b)=>b.alive-a.alive||((a.delay||1e9)-(b.delay||1e9)));
     const mx=Math.max(1,...ns.map(n=>n.conns));
     const nodes=list.map(n=>{const d=n.delay??undefined;return `<div class="tp-n ${n.alive?'':'off'} ${n.conns?'use':''}" data-n="${esc(n.name)}">
-      <div class="t"><span class="tp-dot"></span><b title="${esc(n.name)}">${esc(n.name)}</b>${n.alive?`<span class="${dcls(d)}">${dtxt(d)}</span>`:'<span class="tag">已剔除</span>'}</div>
+      <div class="t"><span class="tp-dot"></span><b title="${esc(n.name)}">${esc(n.name)}</b>${n.alive?tpDly(d,n.delay_src,n.delay_at):'<span class="tag">已剔除</span>'}</div>
       <div class="m">${n.alive?`<span>⇅ ${n.conns}</span><span class="tp-dn">↓ ${tpSpd(n.down)}</span><span class="tp-up">↑ ${tpSpd(n.up)}</span>`:'<span>健康检查失败，已跳过</span>'}</div>
       <div class="tp-bar"><i style="width:${n.alive?Math.round(100*n.conns/mx):0}%"></i></div></div>`}).join('');
     return `<div class="card tp-g open" data-g="${esc(g.name)}">${head}<div class="tp-b">
@@ -3908,7 +3909,7 @@ function renderOvTopo(){const el=$('#ovtp-body'),sub=$('#ovtp-sub');if(!el)retur
   let rows='';
   if(cs.length){rows=cs.slice(0,6).map(c=>{const p=c.path||[],heads=(c.heads||[]).join(' · ');
     const mid=p.slice(0,-1).map(n=>box(n,'','grp')).join(arr),last=p[p.length-1]||'直连';
-    return `<div class="ntp-r">${box('局域网设备',heads||(c.roots||[]).join('、'),'dev')}${arr}${box('旁路由','Shunt · honk','hub')}${mid?arr+mid:''}${arr}${box(last,(c.delay!=null?c.delay+' ms · ':'')+'⇅ '+(c.conns||0)+' ↓ '+tpSpd(c.down||0),'node')}${arr}${box('出口',exit||'互联网','exit')}</div>`}).join('')}
+    return `<div class="ntp-r">${box('局域网设备',heads||(c.roots||[]).join('、'),'dev')}${arr}${box('旁路由','Shunt · honk','hub')}${mid?arr+mid:''}${arr}${box(last,(c.delay!=null?c.delay+' ms'+(c.delay_src==='kernel'?' 核心均值':'')+' · ':'')+'⇅ '+(c.conns||0)+' ↓ '+tpSpd(c.down||0),'node')}${arr}${box('出口',exit||'互联网','exit')}</div>`}).join('')}
   else{rows=`<div class="ntp-r">${box('局域网设备','','dev')}${arr}${box('旁路由','Shunt · honk','hub')}${ch.length?arr+ch.slice(0,-1).map(n=>box(n,'','grp')).join(arr)+(ch.length>1?arr:'')+box(node,'当前节点','node'):arr+box('直连','','node')}${arr}${box('出口',exit||'互联网','exit')}</div>
     <div class="mut small" style="margin-top:8px">暂无活动连接链路，上图为当前选中链路；有流量后实时显示连接数与速率</div>`}
   let lb='';

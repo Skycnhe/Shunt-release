@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "10.1.1"
+PANEL_VERSION = "10.1.2"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -410,7 +410,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "10.1.1"
+PANEL_VERSION = "10.1.2"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -5453,7 +5453,8 @@ DELAYS_HOOK = None  # 测试注入：() -> {节点: 延迟ms(0=失败)}
 SCORES_HOOK = None  # 测试注入：() -> {节点: 综合分 0-100}
 FAST_LAST = {}  # 最近一次 build_honk 的选中结果 {组 tag: [节点 tag]}，写正式配置时落盘
 SCORE_MIN_SAMPLES = 3  # 历史测速少于这么多次不评分，退回单次延迟逻辑
-SCORE_MARGIN = 8  # 滞回：上一轮成员综合分不比第 N 名低过这么多分就保留，避免频繁热重载
+SCORE_MARGIN = 2  # 滞回：上一轮成员综合分不比第 N 名低过这么多分就保留。原 8 分太宽：.68 实测节点分带只有 42–53 分，
+# 8 分比整个分带还宽，旧成员（45 分）永远留得住、92ms 的 50 分节点长期进不了 Top10，名单实际冻结
 
 
 def node_score(hist):
@@ -5572,9 +5573,11 @@ def _fast_pick(tags, delays, n, prev=None, keep=(), names=None, scores=None):
     return sorted(pick, key=lambda t: rank.get(t, len(rank)))
 
 
-def _fast_reusable(prev, tags, delays, n, default="", names=None):
-    """上一轮选中的成员能否原样沿用：都还在组里、手动固定的节点在里面、且至少一个没被测成失败
-    （全挂了才立刻重选：honk 会把全挂的组按 final 走直连）"""
+def _fast_reusable(prev, tags, delays, n, default="", names=None, scores=None):
+    """上一轮选中的成员能否原样沿用：都还在组里、手动固定的节点在里面、至少一个没被测成失败，
+    且没有成员明显变差。明显变差 = 已测成失败 / 综合分比第 n 名低过 SCORE_MARGIN 分 /
+    面板延迟超过第 n 快的两倍：任一命中就立刻重挑（下一次生成配置时换血），不等 30 分钟定时任务。
+    以前只在全挂时重选，941ms 的成员能占着 Top10 名额等满半小时（.68 实测）"""
     if not isinstance(prev, list) or not prev or n <= 0 or len(tags) <= n:
         return False
     ts = set(tags)
@@ -5583,11 +5586,41 @@ def _fast_reusable(prev, tags, delays, n, default="", names=None):
     if default and default in ts and default not in prev:
         return False
     names = names or {}
+    scores = scores or {}
 
     def dl(t):
         v = delays.get(t)
         return delays.get(names.get(t, t)) if v is None else v
-    return any(dl(t) is None or dl(t) > 0 for t in prev)
+
+    def sc(t):
+        v = scores.get(t)
+        return scores.get(names.get(t, t)) if v is None else v
+    if not any(dl(t) is None or dl(t) > 0 for t in prev):
+        return False
+    known = [t for t in tags if dl(t) is not None]
+    alive = [t for t in known if dl(t) > 0]
+    if not alive or len(known) * 2 < len(tags):
+        return True  # 数据不够，不凭残缺测速换成员（与 _fast_pick 同口径）
+    scored = [t for t in alive if sc(t) is not None]
+    by_score = len(scored) * 2 >= len(alive)
+    if by_score:
+        alive.sort(key=lambda t: (0, -sc(t), dl(t)) if sc(t) is not None else (1, 0, dl(t)))
+    else:
+        alive.sort(key=lambda t: dl(t))
+    cut = alive[min(n, len(alive)) - 1]
+    cut_d = sorted(dl(t) for t in alive)[min(n, len(alive)) - 1]
+    cut_s = sc(cut) if by_score else None
+    for t in prev:
+        if t == default:
+            continue  # 手动固定的节点不因变差被换掉
+        d = dl(t)
+        if d is not None and d <= 0:
+            return False  # 已测成失败还占名额
+        if d and cut_d and d > cut_d * 2:
+            return False
+        if cut_s is not None and sc(t) is not None and sc(t) < cut_s - SCORE_MARGIN:
+            return False
+    return True
 
 
 def fast_load():
@@ -5924,7 +5957,7 @@ def build_honk(d, repick=False):
         if fast and policy in FAST_POLICIES and tags and delays and tag != "manual":
             full = len(tags)
             prev = prev_pick.get(tag)
-            if not repick and _fast_reusable(prev, tags, delays, fast_n, default, tag_name):
+            if not repick and _fast_reusable(prev, tags, delays, fast_n, default, tag_name, scores):
                 # 平时（保存设置 / 订阅核对 / 每 10 分钟的 refresh_regions）沿用上一轮选中的成员，不按最新测速改成员：
                 # 成员只在低延迟优选的定时任务（hot_apply）里换，避免任意一次保存都顺带换节点、触发重载
                 tags = [t for t in prev if t in tags]  # 沿用上一轮顺序（fallback 顺序即上一轮延迟/评分顺序）
@@ -11402,7 +11435,9 @@ def monitor_loop():
     while True:
         time.sleep(WD_INTERVAL)
         n += 1
-        for fn, every in ((watchdog_tick, 1), (check_nodes, 20), (check_subs, 120), (refresh_regions, 20)):
+        # refresh_regions 每 2 分钟：生成配置时 _fast_reusable 会查 TopN 成员是否明显变差，
+        # 变差就立刻换血重载，不等 30 分钟的 fast_tick；成员没变时生成文本相同、不重载
+        for fn, every in ((watchdog_tick, 1), (check_nodes, 20), (check_subs, 120), (refresh_regions, 4)):
             if n % every == 0 or (fn is check_subs and n == 2):
                 try:
                     if fn is watchdog_tick or WD["status"] in ("ok", "off"):
@@ -13467,6 +13502,27 @@ def _delay(p):
     return None
 
 
+def _delay_info(px, node, now, groups=()):
+    """拓扑页延迟与核心选中同口径：优先核心健康检查的滑动平均（kernel.avg，urltest 就按它选），
+    其次才用 history 最近一次。返回 (延迟, 来源 kernel/history/None, 时间戳)。
+    以前只显示 history（面板另一时刻测的值），和核心选中依据对不上，看着像有低的却用高的。
+    kernel 平均没有自带时间戳，时间记本次取数时刻（picks 缓存 ≤8 秒）"""
+    for g in list(groups) + [n for n, p in px.items() if isinstance(p, dict) and isinstance(p.get("kernel"), dict)]:
+        avg = ((px.get(g) or {}).get("kernel") or {}).get("avg") or {}
+        if node in avg:
+            try:
+                return int(avg[node]), "kernel", int(now)
+            except (TypeError, ValueError):
+                pass
+    p = px.get(node) or {}
+    d = _delay(p)
+    if d is None:
+        return None, None, None
+    h = p.get("history") or []
+    t = str((h[-1] or {}).get("time") or "") if h and isinstance(h[-1], dict) else ""
+    return d, "history", t or None
+
+
 def lb_topo(px, conns, now, prev=None, prev_t=0.0, tops=None):
     """纯函数（测试用）：返回 (结果, 本次每条连接的 {id: (up, down)})。
     tops：规则引用的顶层组（rule_tops 的结果）；None 时按旧口径 _top_groups 兜底"""
@@ -13512,7 +13568,7 @@ def lb_topo(px, conns, now, prev=None, prev_t=0.0, tops=None):
         c["conns"] = 0
         c["up"] = 0
         c["down"] = 0
-        c["delay"] = _delay(px.get(c["path"][-1]) or {})
+        c["delay"], c["delay_src"], c["delay_at"] = _delay_info(px, c["path"][-1], now, c["path"][:-1])
     for rch, du, dd in conn_chains:
         for c in chains:
             if any(len(rch) >= len(p) and list(rch[-len(p):]) == p for p in c["_m"]):
@@ -13531,8 +13587,10 @@ def lb_topo(px, conns, now, prev=None, prev_t=0.0, tops=None):
             q = px.get(n) or {}
             c, du, dd = stat[g].get(n, (0, 0, 0))
             up_s, dn_s = (0, 0) if fresh else (int(du / dt), int(dd / dt))
+            ddly, dsrc, dat = _delay_info(px, n, now, (g,))
             nodes.append({"name": n, "type": q.get("type") or "", "alive": q.get("alive", True) is not False,
-                          "delay": _delay(q), "conns": c, "up": up_s, "down": dn_s})
+                          "delay": ddly, "delay_src": dsrc, "delay_at": dat,
+                          "conns": c, "up": up_s, "down": dn_s})
             gc, gu, gd = gc + c, gu + up_s, gd + dn_s
         if g in active or gc > 0:  # 在活跃链路上，或当前有活动连接
             groups.append({"name": g, "strategy": "round-robin", "nodes": nodes, "conns": gc, "up": gu, "down": gd})
