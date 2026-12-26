@@ -1704,7 +1704,7 @@ main:has(#ov.ovc){padding-top:4px}
         <button class="btn g sm" id="cfg-btn" onclick="viewConfig()">查看</button><button class="btn g sm" onclick="downloadConfig()">下载</button></div>
       <div id="cfg-box" class="hide mt"><input id="cfg-q" placeholder="搜索配置内容" style="width:100%;margin-bottom:8px" oninput="findCfg()"><pre id="cfg-view"></pre></div></div>
     <div data-sg="core" class="card"><h3>定时任务</h3>
-      <div class="opt"><div class="sp"><div class="t">每天更新订阅</div><div class="dsc">留空不执行。与「订阅自动更新间隔」共用一个任务：同一时间只更新一次、只重载一次核心，30 分钟内刚更新过的订阅不重复拉取</div><div class="dsc" id="sc-sub-st"></div></div><input type="time" id="sc-sub"><button class="btn g sm" onclick="runTask('sub_update')">立即执行</button></div>
+      <div class="opt"><div class="sp"><div class="t">每天更新订阅（两次）</div><div class="dsc">留空不执行。与「订阅自动更新间隔」共用一个任务：同一时间只更新一次、只重载一次核心，30 分钟内刚更新过的订阅不重复拉取</div><div class="dsc" id="sc-sub-st"></div></div><input type="time" id="sc-sub"><input type="time" id="sc-sub2"><button class="btn g sm" onclick="runTask('sub_update')">立即执行</button></div>
       <div class="opt"><div class="sp"><div class="t">每天重启核心</div><div class="dsc">释放内存、刷新连接</div></div><input type="time" id="sc-restart"><button class="btn g sm" onclick="runTask('core_restart')">立即执行</button></div>
       <div class="opt"><div class="sp"><div class="t">每天更新 GEO 数据库</div></div><input type="time" id="sc-geo"><button class="btn g sm" onclick="runTask('geo_update')">立即执行</button></div>
       <div class="opt"><div class="sp"><div class="t">节点自动测速</div><div class="dsc">定时测试全部节点，节点页可按延迟排序</div></div>
@@ -3505,9 +3505,9 @@ function subSchedText(k){const ss=STATE.sub_sched||{},r=ss[k]||{},fmt=t=>new Dat
   if(ss.busy)h+=`<br>正在进行：${esc(ss.busy)}`;if(ss.retry_at)h+=`<br>失败的订阅将于 ${fmt(ss.retry_at)} 重试`;return h}
 function fillSubSched(){const ss=STATE.sub_sched||{},a=$('#sc-sub-st'),b=$('#sub-int-st');if(a)a.innerHTML=subSchedText('daily');
   if(b)b.innerHTML='订阅按这个间隔由面板更新，与「每天更新订阅」共用一个任务。'+subSchedText('auto')}
-function fillSchedule(){fillSubSched();const s=STATE.schedule||{};$('#sc-sub').value=s.sub_update||'';$('#sc-restart').value=s.core_restart||'';$('#sc-geo').value=s.geo_update||'';$('#sc-lat').value=String(s.latency||0);
+function fillSchedule(){fillSubSched();const s=STATE.schedule||{};const _st=String(s.sub_update||'').split(',');$('#sc-sub').value=_st[0]||'';$('#sc-sub2').value=_st[1]||'';$('#sc-restart').value=s.core_restart||'';$('#sc-geo').value=s.geo_update||'';$('#sc-lat').value=String(s.latency||0);
   $('#sc-events').innerHTML=(STATE.sched_events||[]).slice(0,6).map(e=>`<div class="ev"><span class="mut">${new Date(e.t*1000).toLocaleString('zh-CN',{hour12:false})}</span> ${esc(e.msg)}</div>`).join('')}
-async function saveSchedule(btn){return busyBtn(btn,async()=>{try{const j=await api('/api/schedule','PUT',{sub_update:$('#sc-sub').value,core_restart:$('#sc-restart').value,geo_update:$('#sc-geo').value,latency:+$('#sc-lat').value});toast(j.message);await loadState();fillSchedule()}catch(e){toast(e.message)}})}
+async function saveSchedule(btn){return busyBtn(btn,async()=>{try{const j=await api('/api/schedule','PUT',{sub_update:[$('#sc-sub').value,$('#sc-sub2').value].filter(Boolean).join(','),core_restart:$('#sc-restart').value,geo_update:$('#sc-geo').value,latency:+$('#sc-lat').value});toast(j.message);await loadState();fillSchedule()}catch(e){toast(e.message)}})}
 async function runTask(k){if(k==='core_restart'&&!confirm('立即重启核心？'))return;try{toast('执行中…');const j=await api('/api/schedule/run','POST',{task:k});toast(j.message)}catch(e){toast(e.message)}await loadState();fillSchedule()}
 async function fillHealthCfg(){try{const j=await api('/api/health/status');const c=j.cfg||{};$('#hc-enabled').checked=!!c.enabled;$('#hc-time').value=c.time||'03:00';$('#hc-warn').value=c.warn_days||3;$('#hc-hide').value=c.hide_days||7;
   const st=j.running?'检查中…':(j.last_run?('上次：'+new Date(j.last_run*1000).toLocaleString('zh-CN',{hour12:false,month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})):'未运行过');

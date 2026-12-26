@@ -384,7 +384,7 @@ TOL_DEFAULT = 20
 GROUPS_DEFAULT = {"interval": 60, "tolerance": 20, "url": "http://www.gstatic.com/generate_204",
                   "extra": True, "other": True}
 GROUPS_CFG_DEAD = ("type", "lb", "rr", "auto", "lazy")
-SCHED_DEFAULT = {"sub_update": "04:00", "core_restart": "", "geo_update": "", "latency": 0}
+SCHED_DEFAULT = {"sub_update": "08:00,20:00", "core_restart": "", "geo_update": "", "latency": 0}
 DEFAULT = {"secret": "", "mode": "rule", "subs": [], "rules": [],
            "bypass": [],  # 绕过设备：honk 版不支持（生成配置不读），保留字段兼容旧数据，接口明示不生效
            "tests": None, "sub_interval": 86400, "region_groups": True,
@@ -706,11 +706,15 @@ def normalize(d):
             d["tests"][5] = dict(TESTS[5])
         d["tests_rev"] = 2
         dirty = True
-    if int(d.get("sched_rev") or 0) < 1:  # 订阅默认每天 04:00 自动更新：没设过（空）的改为 04:00，设过的保留；之后用户关掉（清空）不再改回
+    if int(d.get("sched_rev") or 0) < 2:  # 订阅默认每天 08:00 / 20:00 两次更新（v10.1.3）：
+        # 没设过（空且没迁移过）或仍是旧默认 04:00 的迁到双时段；用户自定义过的时间保留，
+        # 之后用户关掉（清空）不再改回
         sc = d.get("schedule") if isinstance(d.get("schedule"), dict) else None
-        if sc is not None and not sc.get("sub_update"):
-            sc["sub_update"] = "04:00"
-        d["sched_rev"] = 1
+        if sc is not None:
+            cur = str(sc.get("sub_update") or "")
+            if cur == "04:00" or (not cur and int(d.get("sched_rev") or 0) < 1):
+                sc["sub_update"] = "08:00,20:00"
+        d["sched_rev"] = 2
         dirty = True
     ab_rev = int(d.get("ab_rev") or 0)
     if ab_rev < AB_SEED_REV:  # 默认小列表组合一次性加入：v9.4.20 国外 + 悬浮弹窗（rev1），v9.4.21 补秋风纯广告（rev2），v9.4.41 补 EasyList China（rev3）；
@@ -3824,7 +3828,9 @@ def clean_schedule(v):
         raise ValueError("定时任务应为对象")
     for k in ("sub_update", "core_restart", "geo_update"):
         x = v.get(k) or ""
-        if not isinstance(x, str) or (x and not re.fullmatch(r"([01]\\d|2[0-3]):[0-5]\\d", x)):
+        # sub_update 可存逗号分隔的多个时刻（默认 08:00,20:00 两次），其余单时刻
+        parts = [t.strip() for t in x.split(",")] if isinstance(x, str) and k == "sub_update" else [x]
+        if not isinstance(x, str) or any(t and not re.fullmatch(r"([01]\\d|2[0-3]):[0-5]\\d", t) for t in parts):
             raise ValueError(f"定时任务时间格式应为 HH:MM：{x}")
     try:
         int(v.get("latency") or 0)
@@ -13820,6 +13826,23 @@ def daily_due(k, at, now_hm, today):
         return True
 
 
+def sub_update_times(value):
+    """订阅定时更新时刻列表：sub_update 可存单个 "08:00" 或逗号分隔的多个 "08:00,20:00"，
+    去重保序，只留合法 HH:MM。"""
+    out = []
+    for t in str(value or "").split(","):
+        t = t.strip()
+        if HHMM.fullmatch(t) and t not in out:
+            out.append(t)
+    return out
+
+
+def sub_update_due(value, now_hm, today):
+    """订阅双时段是否到点：每个时刻独立记账（sub_update@08:00 / @20:00），
+    早上跑过不影响晚上再跑；任一时刻到点即触发一次。"""
+    return any([daily_due(f"sub_update@{t}", t, now_hm, today) for t in sub_update_times(value)])
+
+
 def sched_event(msg):
     SCHED["events"].appendleft({"t": int(time.time()), "msg": msg})
     print(time.strftime("%F %T"), "[schedule]", msg, flush=True)
@@ -14088,7 +14111,9 @@ def sched_loop():
             sc = d.get("schedule") or {}
             now = time.strftime("%H:%M")
             today = time.strftime("%Y-%m-%d")
-            due = [k for k in ("sub_update", "core_restart", "geo_update") if daily_due(k, str(sc.get(k) or ""), now, today)]
+            due = [k for k in ("core_restart", "geo_update") if daily_due(k, str(sc.get(k) or ""), now, today)]
+            if sub_update_due(sc.get("sub_update"), now, today):  # 每天 08:00 / 20:00 两次，各自记账
+                due.insert(0, "sub_update")
             pend = SCHED["sub_pending"]  # 订阅更新的待办来源 {来源: 订阅名列表或 None（全部）}；被推迟的留到下一轮
             if "sub_update" in due:
                 pend["daily"] = None
@@ -17757,9 +17782,11 @@ class SysAPI:
         sc = {}
         for k in ("sub_update", "core_restart", "geo_update"):
             v = str(b.get(k) or "").strip()
-            if v and not re.fullmatch(r"([01]\\d|2[0-3]):[0-5]\\d", v):
+            # sub_update 可存逗号分隔的多个时刻（08:00,20:00 两次），去重保序
+            parts = [t.strip() for t in v.split(",") if t.strip()] if k == "sub_update" else ([v] if v else [])
+            if any(not re.fullmatch(r"([01]\\d|2[0-3]):[0-5]\\d", t) for t in parts):
                 return self.send(400, {"message": f"时间格式应为 HH:MM：{v}"})
-            sc[k] = v
+            sc[k] = ",".join(dict.fromkeys(parts))
         try:  # latency:"abc" / [1] 以前 int() 抛异常回 500
             lat = int(b.get("latency") or 0)
         except (TypeError, ValueError):
