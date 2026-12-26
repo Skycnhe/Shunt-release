@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "10.2.4"
+PANEL_VERSION = "10.2.5"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -410,7 +410,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "10.2.4"
+PANEL_VERSION = "10.2.5"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -449,7 +449,7 @@ HC = "http://www.gstatic.com/generate_204"  # 节点测速地址默认值（与 
 
 def test_url(d=None):
     """统一测速地址：groups_cfg.url（策略组页可改，honk 生成 tcp_check_url 也读它）。
-    面板逐节点测速 / 定时测速 / 低延迟优选评分都跟随它，不再各用写死的 HC 口径不一致；
+    面板逐节点测速 / 节点评分显示都跟随它，不再各用写死的 HC 口径不一致；
     没配置或格式不对时回退 HC。d 为 data dict（或 None）"""
     try:
         u = str(((d or {}).get("groups_cfg") or {}).get("url") or "").strip()
@@ -4649,7 +4649,6 @@ def honk_cfg(d):
     out = {"preset": bool(raw.get("preset", True)), "scenarios": sc,
            "check_interval": ci,
            "tolerance": _int("tolerance", TOL_DEFAULT, 0, 1000),
-           "fast_top": _int("fast_top", FAST_TOP_DEFAULT, 0, 100),
            "dns_cache": bool(raw.get("dns_cache", True)),
            "dns_cache_ttl": _int("dns_cache_ttl", 600, 0, 86400),
            "dns_remote_mode": raw.get("dns_remote_mode") if raw.get("dns_remote_mode") in ("doh", "udp") else "doh",
@@ -5442,26 +5441,12 @@ def honk_node_meta(d):
     return meta
 
 
-# 低延迟优选：honk 的 loadbalance 在全部存活节点里轮流用（round_robin，不看延迟），fallback 按成员顺序取第一个存活的，
-# 内核没有「只用最快 N 个」的选项（实测 beta.7：组配置接口只能改 tolerance / check_interval 等，改不了成员）。
-# 面板按缓存的实测延迟（delays.json）给 最低延迟 / 负载均衡 / 故障转移 组只放最快的 N 个节点、按延迟排好序，
-# 定时测速后成员变了就热重载（SIGHUP，不重启核心、不断连接）。手动选择组不动。
-FAST_TOP_DEFAULT = 10
-FAST_POLICIES = ("urltest", "loadbalance", "fallback")
-FAST_FILE = os.path.join(PANEL_DIR, "fastpick.json")  # 上一轮各组选中的节点：只有明显更快的节点才替换，避免来回换
-FAST_MAX_AGE = 6 * 3600  # 超过 6 小时的测速结果视为未测
-FAST_MARGIN = 30  # 已选节点比当前第 N 快的慢不超过 FAST_REL 倍 + 这么多 ms 就保留
-FAST_REL = 1.25
-DELAYS_HOOK = None  # 测试注入：() -> {节点: 延迟ms(0=失败)}
-SCORES_HOOK = None  # 测试注入：() -> {节点: 综合分 0-100}
-FAST_LAST = {}  # 最近一次 build_honk 的选中结果 {组 tag: [节点 tag]}，写正式配置时落盘
-SCORE_MIN_SAMPLES = 3  # 历史测速少于这么多次不评分，退回单次延迟逻辑
-SCORE_MARGIN = 2  # 滞回：上一轮成员综合分不比第 N 名低过这么多分就保留。原 8 分太宽：.68 实测节点分带只有 42–53 分，
-# 8 分比整个分带还宽，旧成员（45 分）永远留得住、92ms 的 50 分节点长期进不了 Top10，名单实际冻结
-SCORE_REUSE_MARGIN = 6  # 沿用门槛（v10.2.4）：周期核对时成员分只比第 N 名低 ≤6 分算小漂移、沿用旧名单不换血；
-# 2 分门槛下评分分钟级抖动就触发换成员→热重载清 history→urltest 未收敛又换，选中长期滞后组内最低（.68 实测差 32–143ms）。
-# 真明显变差（测失败 / 延迟超第 N 快两倍 / 分低过 6 分）仍立刻重挑，30 分钟定时重挑仍按 SCORE_MARGIN=2 选真前 N
-FAST_SEVERE = False  # 最近一次 build_honk 是否发现明显变差成员（周期冷却的豁免信号，core.refresh_regions 读）
+# 全部节点直接进组（v10.2.5）：取消 fast_top Top10 评分裁剪——服务组/地区组/节点选择等
+# 自动组范围内全部节点进核心 urltest/fallback/loadbalance，核心每 check_interval 自己检查
+# 全部成员（162 量级已确认扛得住）。面板综合分只在节点卡显示，不决定入组、不排序；
+# 名单只在订阅更新/用户保存时变，评分/延迟漂移不再触发换血热重载（选中滞后根因）。
+# 旧数据里的 honk.fast_top 直接忽略（honk_cfg 不再读它，保存预设时随之清掉）。
+SCORE_MIN_SAMPLES = 3  # 历史测速少于这么多次不评分（只影响显示）
 
 
 def node_score(hist):
@@ -5488,170 +5473,8 @@ def node_score(hist):
     return round(0.4 * delay_s + 0.3 * jitter_s + 0.3 * fail_s)
 
 
-def honk_scores():
-    """delays.json 里每个节点的综合分 {节点名: 分}；历史不足或结果太旧的节点不在里面"""
-    if SCORES_HOOK is not None:
-        return SCORES_HOOK() or {}
-    from .data import read_json
-    raw = read_json(os.path.join(PANEL_DIR, "delays.json"), {}) or {}
-    now, out = time.time(), {}
-    if isinstance(raw, dict):
-        for k, v in raw.items():
-            if not isinstance(v, dict) or now - float(v.get("at") or 0) >= FAST_MAX_AGE:
-                continue
-            hist = [e for e in (v.get("h") or []) if isinstance(e, (list, tuple)) and len(e) >= 2
-                    and now - float(e[1] or 0) < FAST_MAX_AGE]
-            sc = node_score(hist)
-            if sc is not None:
-                out[k] = sc
-    return out
-
-
-def honk_delays():
-    """缓存的节点延迟 {节点名或 tag: ms}；0 表示最近一次测速失败；超时太久的不算"""
-    if DELAYS_HOOK is not None:
-        return DELAYS_HOOK() or {}
-    from .data import read_json
-    raw = read_json(os.path.join(PANEL_DIR, "delays.json"), {}) or {}
-    now, out = time.time(), {}
-    if isinstance(raw, dict):
-        for k, v in raw.items():
-            if isinstance(v, dict) and now - float(v.get("at") or 0) < FAST_MAX_AGE:
-                try:
-                    out[k] = max(0, int(v.get("d") or 0))
-                except (TypeError, ValueError):
-                    pass
-    return out
-
-
-def _fast_pick(tags, delays, n, prev=None, keep=(), names=None, scores=None):
-    """成员 tag 列表 → 只留最快的 n 个并排序。
-    测过的节点不到一半时数据不够、原样返回；没测通的不选（全没测通也原样返回）；没测过的排在测通的后面补位。
-    prev：上一轮选中的，仍测通且不明显更差就留着；keep：必须保留的（手动固定的节点）。
-    scores：{节点: 综合分}（node_score）。存活节点里有评分的占一半以上时按综合分排序
-    （快但抖/常失败的排后面，没评分的排在有评分的后面按延迟补位）；否则退回单次延迟排序。"""
-    names = names or {}
-    scores = scores or {}
-
-    def dl(t):
-        v = delays.get(t)
-        if v is None:
-            v = delays.get(names.get(t, t))
-        return v
-
-    def sc(t):
-        v = scores.get(t)
-        if v is None:
-            v = scores.get(names.get(t, t))
-        return v
-    known = [t for t in tags if dl(t) is not None]
-    alive = [t for t in known if dl(t) > 0]
-    if not alive or len(known) * 2 < len(tags):
-        return list(tags)
-    scored = [t for t in alive if sc(t) is not None]
-    by_score = len(scored) * 2 >= len(alive)
-    if by_score:
-        alive.sort(key=lambda t: (0, -sc(t), dl(t), tags.index(t)) if sc(t) is not None
-                   else (1, 0, dl(t), tags.index(t)))
-    else:
-        alive.sort(key=lambda t: (dl(t), tags.index(t)))
-    unknown = [t for t in tags if dl(t) is None]
-    if n <= 0 or len(tags) <= n:
-        dead = [t for t in tags if t in known and dl(t) <= 0]
-        return alive + unknown + dead
-    if by_score and sc(alive[min(n, len(alive)) - 1]) is not None:
-        # 滞回（评分版）：上一轮成员综合分不比第 n 名低过 SCORE_MARGIN 分就留着
-        cut_s = sc(alive[min(n, len(alive)) - 1])
-        pick = [t for t in (prev or []) if t in alive and sc(t) is not None and sc(t) >= cut_s - SCORE_MARGIN][:n]
-    else:
-        cut = dl(alive[min(n, len(alive)) - 1])
-        # 滞回：上一轮的成员只要还测通、且不比第 n 快的慢 25% + FAST_MARGIN 以上就留着（以前只有固定 30 ms，
-        # 高延迟线路上测速抖动 30 ms 很常见，每轮都换一两个成员 → 每 30 分钟一次热重载）
-        pick = [t for t in (prev or []) if t in alive and dl(t) <= cut * FAST_REL + FAST_MARGIN][:n]
-    for t in alive + unknown:
-        if len(pick) >= n:
-            break
-        if t not in pick:
-            pick.append(t)
-    for t in keep:
-        if t and t in tags and t not in pick:
-            pick.append(t)
-    rank = {t: i for i, t in enumerate(alive + unknown)}
-    return sorted(pick, key=lambda t: rank.get(t, len(rank)))
-
-
-def _fast_reusable(prev, tags, delays, n, default="", names=None, scores=None):
-    """上一轮选中的成员能否原样沿用：都还在组里、手动固定的节点在里面、至少一个没被测成失败，
-    且没有成员明显变差。明显变差 = 已测成失败 / 综合分比第 n 名低过 SCORE_REUSE_MARGIN 分 /
-    面板延迟超过第 n 快的两倍：任一命中就立刻重挑（下一次生成配置时换血），不等 30 分钟定时任务。
-    以前只在全挂时重选，941ms 的成员能占着 Top10 名额等满半小时（.68 实测）；
-    分差 ≤SCORE_REUSE_MARGIN 的小漂移沿用旧名单防抖，定时重挑时再按 SCORE_MARGIN 选真前 N（v10.2.4）"""
-    if not isinstance(prev, list) or not prev or n <= 0 or len(tags) <= n:
-        return False
-    ts = set(tags)
-    if any(t not in ts for t in prev) or len(set(prev)) > n + 1:  # n + 1：手动固定的节点额外补进来
-        return False
-    if default and default in ts and default not in prev:
-        return False
-    names = names or {}
-    scores = scores or {}
-
-    def dl(t):
-        v = delays.get(t)
-        return delays.get(names.get(t, t)) if v is None else v
-
-    def sc(t):
-        v = scores.get(t)
-        return scores.get(names.get(t, t)) if v is None else v
-    if not any(dl(t) is None or dl(t) > 0 for t in prev):
-        return False
-    known = [t for t in tags if dl(t) is not None]
-    alive = [t for t in known if dl(t) > 0]
-    if not alive or len(known) * 2 < len(tags):
-        return True  # 数据不够，不凭残缺测速换成员（与 _fast_pick 同口径）
-    scored = [t for t in alive if sc(t) is not None]
-    by_score = len(scored) * 2 >= len(alive)
-    if by_score:
-        alive.sort(key=lambda t: (0, -sc(t), dl(t)) if sc(t) is not None else (1, 0, dl(t)))
-    else:
-        alive.sort(key=lambda t: dl(t))
-    cut = alive[min(n, len(alive)) - 1]
-    cut_d = sorted(dl(t) for t in alive)[min(n, len(alive)) - 1]
-    cut_s = sc(cut) if by_score else None
-    for t in prev:
-        if t == default:
-            continue  # 手动固定的节点不因变差被换掉
-        d = dl(t)
-        if d is not None and d <= 0:
-            globals()["FAST_SEVERE"] = True
-            return False  # 已测成失败还占名额
-        if d and cut_d and d > cut_d * 2:
-            globals()["FAST_SEVERE"] = True
-            return False
-        if cut_s is not None and sc(t) is not None and sc(t) < cut_s - SCORE_REUSE_MARGIN:
-            globals()["FAST_SEVERE"] = True
-            return False
-    return True
-
-
-def fast_load():
-    from .data import read_json
-    v = read_json(FAST_FILE, {})
-    return v if isinstance(v, dict) else {}
-
-
-def fast_save(picks):
-    from .data import read_json, write_json
-    if picks != read_json(FAST_FILE, None):
-        try:
-            write_json(FAST_FILE, picks)
-        except OSError as e:
-            log_err("保存低延迟优选", e)
-
-
-def build_honk(d, repick=False):
-    """面板数据 → (config.dae 文本, warnings)。
-    repick：低延迟优选按最新测速重新挑成员（只有定时任务 hot_apply 传 True）；默认沿用上一轮的成员"""
+def build_honk(d):
+    """面板数据 → (config.dae 文本, warnings)。组成员 = 范围内全部节点，不按评分/延迟裁剪（v10.2.5）"""
     warn = []
     hc = honk_cfg(d)
     gc = gcfg(d)
@@ -5949,36 +5772,19 @@ def build_honk(d, repick=False):
     if pri_order:
         _rank = {t: i for i, t in enumerate(pri_order)}
         nodes = sorted(nodes, key=lambda n: _rank.get(n["tag"], len(_rank)))  # 稳定排序：其余节点保持原顺序
-    # node {} 延后到组生成完再写：fallback 组按延迟/评分排的成员顺序要靠 node 声明顺序生效
+    # node {} 延后到组生成完再写：fallback 组的成员顺序要靠 node 声明顺序生效
     # （beta.7 成员顺序 = node 声明顺序、filter 参数顺序不算数），组先生成、收集 fallback 顺序愿望，
     # 再统一排 node 顺序（多个 fallback 组冲突时先生成的组优先并提示，同主备优先口径）
     group_out, fallback_wishes = [], []
 
-    fast_n = hc["fast_top"]
-    delays = honk_delays() if nodes else {}
-    scores = honk_scores() if nodes else {}
-    prev_pick = fast_load() if delays and fast_n else {}
     tag_name = {n["tag"]: n["name"] for n in nodes}
     node_pos = {n["tag"]: i for i, n in enumerate(nodes)}
-    FAST_LAST.clear()
-    globals()["FAST_SEVERE"] = False
 
     group_tags = []
 
-    def _group(tag, policy, tags, tolerance=None, final="direct", comment="", default="", fast=True):
-        if fast and policy in FAST_POLICIES and tags and delays and tag != "manual":
-            full = len(tags)
-            prev = prev_pick.get(tag)
-            if not repick and _fast_reusable(prev, tags, delays, fast_n, default, tag_name, scores):
-                # 平时（保存设置 / 订阅核对 / 每 10 分钟的 refresh_regions）沿用上一轮选中的成员，不按最新测速改成员：
-                # 成员只在低延迟优选的定时任务（hot_apply）里换，避免任意一次保存都顺带换节点、触发重载
-                tags = [t for t in prev if t in tags]  # 沿用上一轮顺序（fallback 顺序即上一轮延迟/评分顺序）
-            else:
-                tags = _fast_pick(list(tags), delays, fast_n, prev, (default,), tag_name, scores)
-            if len(tags) < full or policy == "fallback":
-                FAST_LAST[tag] = list(tags)
-            if len(tags) < full:
-                comment = (comment + "；" if comment else "") + f"低延迟优选 {len(tags)}/{full}"
+    def _group(tag, policy, tags, tolerance=None, final="direct", comment="", default=""):
+        # 全部成员进组（v10.2.5）：urltest/fallback/loadbalance/selector 都不裁剪，
+        # 评分低/测速失败的节点也在组内，由核心健康检查判活与选最低延迟
         tags = list(dict.fromkeys(tags))
         if default and default not in tags:
             if policy == "selector":
@@ -5990,7 +5796,7 @@ def build_honk(d, repick=False):
                 warn.append(f"组 {tag} 固定了节点「{tag_name.get(default, default)}」，但策略是 {policy}："
                             "固定节点只在手动选择（selector）时生效，当前按该策略自动选")
         if policy == "fallback":
-            # 不按声明顺序重排：_fast_pick 的延迟/评分顺序（或主备优先的用户顺序）就是生成顺序，
+            # 不按声明顺序重排：成员构造顺序（范围顺序 / 主备优先的用户顺序）就是故障转移顺序，
             # 并登记为 node 声明顺序愿望，组生成完统一排 node {} 使核心实际顺序一致
             if len(tags) >= 2 and tags != sorted(tags, key=lambda t: node_pos.get(t, len(node_pos))):
                 fallback_wishes.append((tag, list(tags)))
@@ -6075,7 +5881,7 @@ def build_honk(d, repick=False):
             ctol = cg.get("tolerance")
             ctol = auto_tol if ctol is None else int(ctol)
             prio = policy == "fallback" and bool(cg.get("priority"))
-            _group(entry["tag"], policy, entry["tags"], tolerance=ctol, fast=not prio,
+            _group(entry["tag"], policy, entry["tags"], tolerance=ctol,
                    final=entry["marker"] or "direct",
                    comment=cg["name"] + ("（主备优先：按成员顺序）" if prio else ""))
     if fallback_wishes:
@@ -6615,10 +6421,10 @@ def honk_group_options(text):
     return out + [["direct", "直连"]]
 
 
-def write_honk_config(d, path=None, repick=False):
+def write_honk_config(d, path=None):
     """生成并写入 config.dae（0600，目录不存在先建），返回路径"""
     path = path or HONK_CONF
-    text, _ = build_honk(d, repick=repick)
+    text, _ = build_honk(d)
     folder = os.path.dirname(os.path.abspath(path))
     os.makedirs(folder, exist_ok=True)
     tmp = path + f".tmp{os.getpid()}"
@@ -6628,8 +6434,6 @@ def write_honk_config(d, path=None, repick=False):
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
         os.replace(tmp, path)
-        if os.path.abspath(path) == os.path.abspath(HONK_CONF):
-            fast_save(dict(FAST_LAST))
     except BaseException:
         try:
             os.remove(tmp)
@@ -7150,19 +6954,11 @@ from .errlog import log_err
 from .corehttp import core, core_json
 from .data import config_version, load, read_json, save
 from .groups import provider_nodes
-from . import honk as _honk_mod
-from .honk import FAST_LAST, HONK_CONF, build_honk, fast_save, check_honk_config, honk_deadman, honk_geo_sync, honk_snapshot, write_honk_config
+from .honk import HONK_CONF, build_honk, check_honk_config, honk_deadman, honk_geo_sync, honk_snapshot, write_honk_config
 from .sysopt import core_procs, svc_restart
 from .notify import WD, core_alive, core_proc_alive
 
 
-_LAST_RELOAD = {"t": 0.0}  # 最近一次真重载（热重载/重启）时刻：周期核对的换血冷却用（v10.2.4）
-REFRESH_COOLDOWN = 600  # 周期核对发现名单小变化时，距上次重载不足这么久就先不换：重载清 history、
-# urltest 选中重置未收敛又换名单，选中长期滞后组内最低（.68 实测差 32–143ms）。明显变差（FAST_SEVERE）豁免冷却
-
-
-def _note_reload():
-    _LAST_RELOAD["t"] = time.time()
 
 
 _CONN_SNAP = {}
@@ -7448,10 +7244,7 @@ def reload_core(prev=None, force=False):
         st = {}
         _RELOAD_ST.__dict__.setdefault("stack", []).append(st)
         try:
-            _r = _reload_core(prev, force)
-            if _r[0] and "无变化" not in _r[1] and "手动停止" not in _r[1]:
-                _note_reload()
-            return _r
+            return _reload_core(prev, force)
         except Exception as e:
             log_err("重载核心配置", e, tb=True)
             if prev is None:
@@ -7641,7 +7434,7 @@ def hup_mem_ok(pid=None):
     """热重载前的内存检查 → (够不够, 可用 kB, 核心常驻 kB)。
     honk-core 热重载先把新配置完整建好再切换，期间新旧两份同时在内存里，实测峰值约为常驻的 2 倍
     （1 GB 容器里常驻 430 MB、峰值 985 MB，撑爆内存）。可用内存装不下再一份核心时不该热重载：
-    保存设置改走重启（先停旧进程，峰值只有一份），低延迟优选跳过这一轮。读不到数据时不拦（v9.4.12）"""
+    保存设置改走重启（先停旧进程，峰值只有一份）。读不到数据时不拦（v9.4.12）"""
     if pid is None:
         pids = core_procs()
         pid = pids[0] if len(pids) == 1 else None
@@ -7757,7 +7550,6 @@ def _reload_core(prev, force=False):
                 _fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
                 with os.fdopen(_fd, "w", encoding="utf-8") as _f:
                     _f.write(_text)
-                picks = dict(FAST_LAST)
                 if last:
                     ok, err = check_honk_config(tmp)
             if not last:
@@ -7782,7 +7574,6 @@ def _reload_core(prev, force=False):
                     except Exception as e:
                         log_err("honk 配置快照", e)
                 os.replace(tmp, HONK_CONF)
-                fast_save(picks)
                 tmp = None
                 break
     finally:
@@ -7897,89 +7688,22 @@ def sync_mode():
         return False, [str(e)[:200]]
 
 
-def hot_apply(why="低延迟优选"):
-    """按当前数据重新生成配置；和正在用的不同时校验后替换，并用 SIGHUP 让 honk-core 热重载（不重启进程、不断已有连接）。
-    返回 (是否替换, 说明)。核心没在运行 / 手动停止时只比较不替换。
-    这条路只换策略组成员，永不重启核心（v9.4.12）：内存不够就这一轮不换；核心拒绝或没确认就把旧配置放回去，
-    选中结果不落盘，下一轮再试，磁盘和核心始终一致"""
-    if WD["manual_stop"] or not core_proc_alive():
-        return False, "核心未运行"
-    with RELOAD_LOCK:
-        with LOCK:
-            d = load()
-            text, _ = build_honk(d, repick=True)  # 只有这条路按最新测速换成员（平时的重新生成沿用上一轮）
-            picks = dict(FAST_LAST)
-            try:
-                with open(HONK_CONF, encoding="utf-8") as f:
-                    old = f.read()
-            except OSError:
-                return False, "读不到当前配置"
-            if old == text:
-                fast_save(picks)
-                return False, "配置无变化"
-            ok, avail, rss = hup_mem_ok()
-            if not ok:
-                log_err(why, f"可用内存 {avail >> 10} MB 不够热重载（核心常驻 {rss >> 10} MB），这一轮不换节点")
-                return False, "内存不足，本轮跳过"
-            tmp = f"{HONK_CONF}.new{next(_TMP_SEQ)}"
-            write_honk_config(d, tmp, repick=True)
-        try:
-            ok, err = check_honk_config(tmp)
-            if not ok:
-                log_err(why, "新配置校验失败：" + str(err)[:300])
-                return False, "配置校验失败"
-            with LOCK:
-                try:
-                    honk_snapshot("重载前")
-                except Exception as e:
-                    log_err("honk 配置快照", e)
-                os.replace(tmp, HONK_CONF)
-                tmp = None
-            wd_hold(30, "honk 热重载（" + why + "）")
-            res = _hup(timeout=8)
-            if res != "applied":
-                # 以前未确认就重启核心：内存紧时重载慢，正在重载的加上新起的进程更吃内存，还会断流。
-                # 现在把旧配置放回去（核心没换就仍是旧的；万一已换，下一轮生成同样的新配置会再热重载一次）
-                with LOCK:
-                    with open(HONK_CONF + ".restore", "w", encoding="utf-8") as f:
-                        f.write(old)
-                    os.replace(HONK_CONF + ".restore", HONK_CONF)
-                log_err(why, f"honk 未确认热重载（{res}），已放回原配置，下一轮再试")
-                return False, {"lowmem": "内存不足，本轮跳过", "rejected": "核心拒绝热重载，本轮跳过"}.get(res, "热重载未确认，本轮跳过")
-            with LOCK:
-                fast_save(picks)
-        finally:
-            if tmp and os.path.exists(tmp):
-                os.remove(tmp)
-    _note_reload()
-    sync_mode()
-    honk_deadman()
-    try:
-        retest_soon()  # 重载清了 history：主动测一轮滞后的 urltest 组，让 now 尽快对齐组内最低（v10.2.4）
-    except Exception:
-        pass
-    print(time.strftime("%F %T"), f"[{why}] 策略组成员已更新，honk 已热重载", flush=True)
-    return True, "已热重载"
-
-
 def refresh_regions(periodic=False):
     """订阅节点变化后，地区分组可能变化：与当前配置不同就重新生成并重载。
-    periodic=True 是监控的周期核对：名单小变化且距上次重载不足 REFRESH_COOLDOWN 时先不换（防抖，
-    等冷却过了下一轮再换）；成员明显变差（honk.FAST_SEVERE：测失败/延迟超两倍/分低过 6 分）豁免冷却立刻换。
-    订阅更新/用户保存等非周期调用不冷却，照常立即生效"""
+    periodic=True 是监控的周期核对（v10.2.5 起与非周期同口径）：生成配置不再依赖
+    评分/延迟，周期核对只有订阅节点/用户设置真变了才与当前配置不同、才重载；
+    评分漂移不再换血热重载。订阅更新/用户保存照常立即生效"""
     if not core_alive():  # 核心没在运行（可能是手动停止）时不重载，免得把它拉起来
         return False, "核心未运行"
     provider_nodes(fresh=True)
     try:
-        cur = open(HONK_CONF, encoding="utf-8").read()
+        with open(HONK_CONF, encoding="utf-8") as f:
+            cur = f.read()
     except OSError:
         cur = None
     new = build_honk(load())[0]
     if cur == new:
         return True, "节点与地区分组无变化"
-    if periodic and not getattr(_honk_mod, "FAST_SEVERE", False) \\
-            and time.time() - _LAST_RELOAD["t"] < REFRESH_COOLDOWN:
-        return True, "名单小变化，冷却中先不换血（防选中未收敛反复重载）"
     ok, msg = reload_core()
     return ok, "已按最新订阅节点更新配置" if ok else msg
 
@@ -8320,7 +8044,7 @@ def tcp_probe_nodes(names, endpoints=None):
     """核心不可用时的兜底测速（与 HonkLoom 对齐）：TCP 直连拨测节点服务器，并发 12、超时 2.5 秒。
     返回 {节点: {"delay": 毫秒|0|None, "udp_only": bool, "mode": "tcp"}}；
     hy2/tuic/juicity 是纯 UDP 协议，TCP 拨不通只标 udp_only，不判死。
-    这是直连 RTT、不是经代理延迟：不写延迟缓存、不参与低延迟优选，只作核心挂了时的参考"""
+    这是直连 RTT、不是经代理延迟：不写延迟缓存、不参与选节点，只作核心挂了时的参考"""
     names = list(dict.fromkeys(n for n in names if isinstance(n, str) and n))
     eps = endpoints if endpoints is not None else _node_endpoints(names)
     out = {n: {"delay": None, "udp_only": False, "mode": "tcp"} for n in names}
@@ -10944,11 +10668,11 @@ from urllib.parse import quote
 from .errlog import log_err
 from .base import BUILTIN_POLICIES, G_MANUAL, G_SEL, SIDE_GROUPS, NOTIFY_FILE, PANEL_DIR, UA, WD_INTERVAL, dl_check, read_full, test_url
 from .data import load, read_json, write_json
-from .core import hot_apply, refresh_regions
+from .core import refresh_regions
 from .corehttp import core, core_json
 from .groups import fake_providers
 from .sysopt import proxy_opener
-from .nodeprobe import NON_NODE_TYPES, fill_group, group_slot, probe_nodes
+from .nodeprobe import NON_NODE_TYPES, group_slot, probe_nodes
 from .notify import WD, check_nodes, core_alive, load_notified, notify, watchdog_tick
 # 核心只在内存里保存最近几次测速记录：重载配置、重启、切换内核后全部清空，订阅节点的记录又分散在
 # /proxies 与 /providers/proxies 两处，前端轮询时就会「一会有一会没有」。面板把每个节点最近一次的
@@ -11027,7 +10751,7 @@ def fix_lb_sel(px=None):
 
 RETEST_BUDGET = 90  # 重载后逐个补测缺席节点的时间上限
 RETEST_SETTLE = 15  # 核心起来后先等这么久：honk 自己的首轮健康检查（check_interval）会测一遍组成员，之后只补测还没有记录的
-_RETEST_LOCK = threading.Lock()  # 重载后补测与低延迟优选的全量重测互斥（以前各自「看一眼 pending 再置位」，同时进来会叠成两轮全量测速）
+_RETEST_LOCK = threading.Lock()  # 重载后补测互斥（以前各自「看一眼 pending 再置位」，同时进来会叠成两轮全量测速）
 
 
 def _absent_nodes():
@@ -11167,7 +10891,7 @@ def align_urltest_groups(px=None):
 def retest_soon(wait=6):
     """重载 / 重启后核心的测速记录清空：稍后在后台先测一轮滞后的 urltest 组对齐选中，
     再补测「🖐️ 手动选择」里还没有延迟记录的节点（逐个测，全局限并发）。
-    正在补测 / 低延迟优选正在全量重测时不再起第二轮（锁防叠加；不再用 60 秒间隔挡掉重载后的对齐）"""
+    正在补测时不再起第二轮（锁防叠加；不再用 60 秒间隔挡掉重载后的对齐）"""
     if not _RETEST_LOCK.acquire(blocking=False):
         return
     RETEST["pending"] = True
@@ -11485,41 +11209,6 @@ def check_subs():
     if changed:
         write_json(NOTIFY_FILE, st)
 
-
-FAST_EVERY = 1800  # 低延迟优选：每 30 分钟重测全部节点、按新延迟更新各组成员
-FAST_STATE = {"last": 0.0}
-
-
-def fast_tick(force=False):
-    """低延迟优选的定时任务：测一遍全部节点（逐个测、全局限并发，不影响 urltest 组的选择），
-    把结果写进延迟缓存，再按缓存重新挑各组最快的 N 个；成员变了就热重载核心"""
-    from .honk import honk_cfg
-    if not honk_cfg(load())["fast_top"]:
-        return False, "低延迟优选已关闭"
-    now = time.time()
-    if not force and now - FAST_STATE["last"] < FAST_EVERY:
-        return False, "未到时间"
-    FAST_STATE["last"] = now
-    if now - RETEST["last"] > 600 and core_json("/proxies/" + quote(G_MANUAL), timeout=5) and _RETEST_LOCK.acquire(blocking=False):
-        RETEST["pending"] = True
-        try:
-            fill_group(G_MANUAL, 200, b"{}", RETEST_BUDGET)
-            RETEST["last"] = time.time()
-        finally:
-            RETEST["pending"] = False
-            _RETEST_LOCK.release()
-    if proxies_merged() is None:
-        return False, "核心无应答"
-    with _DELAY_LOCK:
-        if DELAYS["data"] is not None:
-            try:
-                write_json(DELAY_FILE, DELAYS["data"])
-                DELAYS.update(saved=int(time.time()), dirty=False)
-            except OSError as e:
-                log_err("保存延迟缓存", e)
-    return hot_apply("低延迟优选")
-
-
 def monitor_loop():
     n = 0
     try:
@@ -11530,9 +11219,8 @@ def monitor_loop():
     while True:
         time.sleep(WD_INTERVAL)
         n += 1
-        # refresh_regions 每 2 分钟周期核对（periodic=True）：成员明显变差立刻换血重载，不等 30 分钟的
-        # fast_tick；名单小变化有 10 分钟冷却防抖（core.REFRESH_COOLDOWN），不再每 2 分钟换一两个成员
-        # 把 history 清零、选中重置，urltest 永远收敛不到组内最低（v10.2.4）
+        # refresh_regions 每 2 分钟周期核对（periodic=True）：生成配置不依赖评分/延迟（v10.2.5
+        # 取消 Top10 裁剪与周期换血），只有订阅节点真变了才重载，不再清 history 拖慢 urltest 收敛
         for fn, every in ((watchdog_tick, 1), (check_nodes, 20), (check_subs, 120),
                           (lambda: refresh_regions(periodic=True), 4)):
             if n % every == 0 or (fn is check_subs and n == 2):
@@ -11547,11 +11235,6 @@ def monitor_loop():
                 sync_mode()
             except Exception:
                 pass
-        if n >= 6 and WD["status"] in ("ok", "off") and time.time() - FAST_STATE["last"] >= FAST_EVERY:
-            try:  # 面板启动 3 分钟后第一次，之后每 30 分钟
-                fast_tick()
-            except Exception as e:
-                log_err("低延迟优选", e)
 '''
 _SRC['shunt.stats'] = '''"""流量统计"""
 import threading, time
@@ -16531,7 +16214,7 @@ class NodesAPI:
                             "members": len(members.get(code, [])) if code else r["total"]})
         # interval/tolerance 以 honk.check_interval/tolerance 为准（保存时两处同步），url 即统一测速地址
         cfg = dict(gcfg(d), tolerance=hc["tolerance"], interval=hc["check_interval"],
-                   test_url=test_url(d), fast_top=hc["fast_top"])
+                   test_url=test_url(d))
         return self.send(200, {"cfg": cfg, "region_groups": d["region_groups"], "custom": d["custom_groups"],
                                "regions": regions, "groups": gnames, "manual": names, "nodes": names,
                                "meta": meta, "core": "honk", "types": GROUP_TYPES,
@@ -17569,7 +17252,6 @@ class SysAPI:
             out["node_meta"] = state_node_meta(d)
             out["proxy_policy"], out["proxy_scope"], out["proxy_node"] = _hc["proxy_policy"], _hc["proxy_scope"], _hc["proxy_node"]
             out["group_policies"], out["group_nodes"] = _hc["group_policies"], _hc["group_nodes"]
-            out["fast_top"] = _hc["fast_top"]
         except Exception:
             out["proxy_policy"], out["proxy_scope"], out["proxy_node"] = "selector", "", ""
             out["group_policies"], out["group_nodes"] = {}, {}
@@ -17761,8 +17443,7 @@ class SysAPI:
             cur["check_interval"] = max(30, min(3600, int(b["check_interval"])))
         if isinstance(b.get("tolerance"), (int, float)):
             cur["tolerance"] = max(0, min(1000, int(b["tolerance"])))
-        if isinstance(b.get("fast_top"), (int, float)) and not isinstance(b.get("fast_top"), bool):
-            cur["fast_top"] = max(0, min(100, int(b["fast_top"])))  # 低延迟优选：每组只用最快的 N 个节点，0 关闭
+        # fast_top 已取消（v10.2.5 全部节点进组）：旧前端传来直接忽略，不存不生效
         if "dns_cache" in b:
             cur["dns_cache"] = bool(b["dns_cache"])
         if isinstance(b.get("dns_cache_ttl"), (int, float)):
@@ -17922,15 +17603,11 @@ class SysAPI:
 
     @api_route("/api/settings", "PUT")
     def api_settings_put(self, m, p, b, q):
-        # block_bypass/fast_top 以前只能走 /api/dns、/api/honk/preset，设置页传了被静默忽略：这里补齐全链
+        # block_bypass 以前只能走 /api/dns，设置页传了被静默忽略：这里补齐全链
         extra = {}
         if "block_bypass" in b:
             extra["block_bypass"] = bool(b.pop("block_bypass"))
-        if "fast_top" in b:
-            v = b.pop("fast_top")
-            if not isinstance(v, (int, float)) or isinstance(v, bool):
-                return self.send(400, {"message": "fast_top 应为 0–100 的数字（0 关闭低延迟优选）"})
-            extra["fast_top"] = max(0, min(100, int(v)))
+        b.pop("fast_top", None)  # 已取消（v10.2.5）：旧前端传来忽略，不存不生效、不触发重载
         allowed = {"bypass", "tests", "sub_interval", "region_groups", "ipv6", "watchdog", "tg_token", "tg_chat",
                    "log_limit", "gh_proxy", "gh_token", "gh_mode"}
         if "gh_proxy" in b:
@@ -17960,10 +17637,6 @@ class SysAPI:
                 dc = dns_cfg(d)
                 dc["block_bypass"] = extra["block_bypass"]
                 d["dns"] = dc
-            if "fast_top" in extra:
-                h = d.get("honk") if isinstance(d.get("honk"), dict) else {}
-                h["fast_top"] = extra["fast_top"]
-                d["honk"] = h
         test = load()
         _apply(test)
         err = probe_data(test)
@@ -17971,7 +17644,7 @@ class SysAPI:
             return self.send(400, {"message": err})
         prev = update(_apply)
         msg = "已保存"
-        # ipv6/block_bypass/fast_top 都要重生成才生效；bypass 保留原有重载触发兼容旧前端（配置无变化时不重启核心）
+        # ipv6/block_bypass 都要重生成才生效；bypass 保留原有重载触发兼容旧前端（配置无变化时不重启核心）
         if (set(new) & {"sub_interval", "region_groups", "ipv6", "bypass"}) or extra:
             ok, msg = reload_core(prev)
             if not ok:
