@@ -3662,7 +3662,7 @@ function honkNote(j){const cfg=j.honk_cfg||{preset:true};
   +'<button class="btn g sm" onclick="honkPreset()">保存接口</button>'
   +'<span class="mut small">旁路由单网卡 LAN/WAN 同为 eth0 也必须写 LAN，否则客户端流量不进 honk</span></div>'
   +'<div class="row mt" style="gap:8px;flex-wrap:wrap"><span class="small">测速间隔（秒）</span>'
-  +'<input id="honk-ci" type="number" min="30" max="3600" value="'+(cfg.check_interval||60)+'" style="width:80px">'
+  +'<input id="honk-ci" type="number" min="30" max="3600" value="'+(cfg.check_interval||600)+'" style="width:80px">'
   +'<span class="small">容差（ms）</span><input id="honk-tol" type="number" min="0" max="1000" value="'+(cfg.tolerance==null?20:cfg.tolerance)+'" style="width:80px">'
   +'<button class="btn g sm" onclick="honkPreset()">保存测速设置</button></div>'
   +'<div class="mut small">全部节点直接进组：服务组 / 地区组 / 节点选择等自动组范围内全部节点都进核心 urltest（故障转移 / 负载均衡同样全进、不裁剪），核心每轮测速检查全部成员选最低延迟；节点卡综合分只显示、不决定入组。名单只在订阅更新 / 保存设置时变，不再周期换血热重载。</div>'
@@ -3675,7 +3675,7 @@ function honkNote(j){const cfg=j.honk_cfg||{preset:true};
   ;
   return h}
 async function honkPreset(){
-  try{const j=await api('/api/honk/preset','POST',{preset:$('#honk-preset').checked,check_interval:+($('#honk-ci')||{}).value||60,tolerance:+($('#honk-tol')||{}).value||0,dns_cache:($('#honk-dnscache')||{}).checked!==false,dns_cache_ttl:+($('#honk-dnsttl')||{}).value||600,dns_remote_mode:($('#honk-dnsmode')||{}).value||'doh',
+  try{const j=await api('/api/honk/preset','POST',{preset:$('#honk-preset').checked,check_interval:+($('#honk-ci')||{}).value||600,tolerance:+($('#honk-tol')||{}).value||0,dns_cache:($('#honk-dnscache')||{}).checked!==false,dns_cache_ttl:+($('#honk-dnsttl')||{}).value||600,dns_remote_mode:($('#honk-dnsmode')||{}).value||'doh',
     lan_interface:($('#honk-lan')||{}).value||'',wan_interface:($('#honk-wan')||{}).value||''});toastRes(j);loadHonkCore()}catch(e){toast(errText(e))}}
 // 内核实际加载的 GeoIP / GeoSite（honk 原生接口 /geodata）：文件时间、大小、来源，判断地理数据是不是太旧
 async function loadGeoInfo(){const el=$('#geo-info');if(!el)return;

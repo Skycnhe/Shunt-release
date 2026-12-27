@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "10.2.5"
+PANEL_VERSION = "10.2.6"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -381,7 +381,7 @@ TOL_DEFAULT = 20
 # 只保留 honk 版真实生效的字段：extra/other（地区组范围）、url（核心 tcp_check_url + 面板测速地址）、
 # interval/tolerance（保存时同步到 honk.check_interval / honk.tolerance，以 honk 里的值为准）。
 # 旧字段 type/lb/rr/auto/lazy 是 mihomo 时代的死字段：gcfg 不再读、data.normalize 清掉、保存接口忽略并警告
-GROUPS_DEFAULT = {"interval": 60, "tolerance": 20, "url": "http://www.gstatic.com/generate_204",
+GROUPS_DEFAULT = {"interval": 600, "tolerance": 20, "url": "http://www.gstatic.com/generate_204",
                   "extra": True, "other": True}
 GROUPS_CFG_DEAD = ("type", "lb", "rr", "auto", "lazy")
 SCHED_DEFAULT = {"sub_update": "08:00,20:00", "core_restart": "", "geo_update": "", "latency": 0}
@@ -410,7 +410,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "10.2.5"
+PANEL_VERSION = "10.2.6"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -760,6 +760,17 @@ def normalize(d):
         if gc1 is not None and gc1.get("tolerance") == 50:
             gc1["tolerance"] = TOL_DEFAULT
         d["tol_rev"] = 1
+        dirty = True
+    if not d.get("ci_rev"):  # v10.2.6：健康检查间隔旧默认 60s 全量检查打爆 CF Workers 免费额度，
+        # 恰好是 60 的改成 600 一次（honk.check_interval 与 groups_cfg.interval 两处同步）；
+        # 自己改过别的值不动，之后用户再改回 60 也不再覆盖
+        h = d.get("honk") if isinstance(d.get("honk"), dict) else None
+        if h is not None and h.get("check_interval") == 60:
+            h["check_interval"] = 600
+        gc2 = d.get("groups_cfg") if isinstance(d.get("groups_cfg"), dict) else None
+        if gc2 is not None and gc2.get("interval") == 60:
+            gc2["interval"] = 600
+        d["ci_rev"] = 1
         dirty = True
     if any(k in d for k in OLD_PW_KEYS):  # v6.8.2 起面板不再有密码：清掉旧版留下的密码字段
         for k in OLD_PW_KEYS:
@@ -4639,13 +4650,15 @@ def honk_cfg(d):
     gp = raw.get("group_policies") if isinstance(raw.get("group_policies"), dict) else {}
     gn = raw.get("group_nodes") if isinstance(raw.get("group_nodes"), dict) else {}
     # 迁移：旧版设置页没有测速间隔输入框，每次保存预设都自动写入旧默认 300；
-    # 无 tolerance 键且间隔为 300 的视为旧默认，迁到新默认 60。用户在新设置页保存过
+    # 无 tolerance 键且间隔为 300 的视为旧默认，迁到新默认 600。用户在新设置页保存过
     # （带 tolerance 键）后，300 是明确选择，保留不覆盖。容差默认 TOL_DEFAULT（v9.4.43 起 20ms，见 base.TOL_DEFAULT）。
-    # check_interval 保留面板默认 60s，不照抄 HonkLoom 的 300s：故障转移 / urltest 的空窗就是测速间隔，
-    # 300s 意味着节点挂了最长 5 分钟才切走（用户实测断流问题），60s 是已验证的取舍；用户可自行改大。
-    ci = _int("check_interval", 60, 30, 3600)
+    # check_interval 默认 600s（v10.2.6 起，原 60s）：全部节点进组后每 60s 全量检查，
+    # 162 节点一天 23 万次请求打爆 Cloudflare Workers 免费额度（10 万/天）；600s 降到
+    # 十分之一约 2.3 万/天。代价是故障转移/urltest 空窗变长（节点挂了最长 10 分钟才切），
+    # 用户可自行改小。存量恰好 60 的设备由 data.normalize 一次性迁移（ci_rev）。
+    ci = _int("check_interval", 600, 30, 3600)
     if ci == 300 and "tolerance" not in raw:
-        ci = 60
+        ci = 600
     out = {"preset": bool(raw.get("preset", True)), "scenarios": sc,
            "check_interval": ci,
            "tolerance": _int("tolerance", TOL_DEFAULT, 0, 1000),
