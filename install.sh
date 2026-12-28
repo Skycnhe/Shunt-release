@@ -50,6 +50,17 @@ gh_dl() {
   done
   return 1
 }
+# 只直连下载（不走任何加速镜像）：SHA256SUMS 等校验清单必须来自 GitHub 本身，
+# 否则镜像同时供清单和文件、校验自循环。拿不到清单就不自动装未校验文件
+gh_dl_direct() {
+  _u="$1"; _o="$2"; _t="${3:-60}"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --connect-timeout 8 --retry 1 -m "$_t" -o "$_o" "$_u" 2>/dev/null && [ -s "$_o" ] && return 0
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q -T 30 -O "$_o" "$_u" 2>/dev/null && [ -s "$_o" ] && return 0
+  fi
+  rm -f "$_o"; return 1
+}
 # 同 gh_dl，但下载后按 MAN（git blob sha1）/ SUMS（sha256）校验，校验不过换下一个源重试
 gh_dl_verify() {
   _u="$1"; _o="$2"; _f="$3"
@@ -226,8 +237,8 @@ for r in rels if isinstance(rels, list) else []:
     _asset=${_url##*/}
     if [ -z "$_url" ]; then
       echo "!! 取不到 honk 最新版本（GitHub 不通？可设置 GH_PROXY=加速前缀），honk-core 未安装"; HONK_FAILED=1
-    elif ! gh_dl "$_sums_url" "$_tmp/SHA256SUMS" 60; then
-      echo "!! 取不到 honk 的 SHA256SUMS，不安装未校验的 honk-core"; HONK_FAILED=1
+    elif ! gh_dl_direct "$_sums_url" "$_tmp/SHA256SUMS" 60; then
+      echo "!! 直连 GitHub 取不到 honk 的 SHA256SUMS（校验清单不走加速镜像，防自循环），不安装未校验的 honk-core"; HONK_FAILED=1
     else
       _want=$(awk -v f="$_asset" '{p=$2; sub(/^\*/, "", p)} p==f{print $1}' "$_tmp/SHA256SUMS")
       # 资产逐源下载并校验：某个加速镜像下错包/不完整时自动换下一个源
@@ -351,13 +362,19 @@ PY
   SUMS="$SRC/.sha256sums"
   if [ -z "$REF" ]; then
     REF="$BRANCH"; rm -f "$MAN"
-    # v9.2.2：API 限流 / 不通时改用发布分支里的 SHA256SUMS 校验（先从 GitHub 直接取，取不到再走加速地址）
-    if gh_dl "https://raw.githubusercontent.com/$REPO/$BRANCH/SHA256SUMS" "$SUMS" 60; then
-      if grep -q ' server.py$' "$SUMS" && command -v sha256sum >/dev/null 2>&1; then echo ">> GitHub API 不可用，改用 SHA256SUMS 校验"; else rm -f "$SUMS"; fi
+    # API 限流 / 不通时改用发布分支里的 SHA256SUMS 校验；清单只从 GitHub 直连取（不走加速镜像，
+    # 否则镜像同时供清单和文件、校验自循环）
+    if gh_dl_direct "https://raw.githubusercontent.com/$REPO/$BRANCH/SHA256SUMS" "$SUMS" 60; then
+      if grep -q ' server.py$' "$SUMS" && command -v sha256sum >/dev/null 2>&1; then echo ">> GitHub API 不可用，改用 SHA256SUMS 校验（清单直连 GitHub 取得）"; else rm -f "$SUMS"; fi
     else
       rm -f "$SUMS"
     fi
-    [ -f "$SUMS" ] || echo "!! 无法访问 GitHub API，分支里也取不到 SHA256SUMS：下载的文件不做完整性校验"
+    if [ ! -f "$SUMS" ] && [ "${SHUNT_ALLOW_UNVERIFIED:-}" != 1 ]; then
+      echo "!! 无法从 GitHub 本身取得校验值（API 与 SHA256SUMS 直连都失败）：不自动安装未校验文件，安装中止。"
+      echo "   检查网络 / 代理后重试；确认风险要继续时加 SHUNT_ALLOW_UNVERIFIED=1 重跑"
+      exit 1
+    fi
+    [ -f "$SUMS" ] || echo "!! SHUNT_ALLOW_UNVERIFIED=1：下载的文件不做完整性校验（自担风险）"
   fi
   RAW="https://raw.githubusercontent.com/$REPO/$REF"
   echo ">> 下载面板文件 ($REPO@$REF，加速镜像自动轮换)"
@@ -436,11 +453,15 @@ json.dump(d, open(p, "w"), ensure_ascii=False, indent=2)
 EOF
 fi
 
-# 开启 IP 转发并持久化（honk eBPF 透明代理需要）
-mkdir -p /etc/sysctl.d
-printf 'net.ipv4.ip_forward=1\n' > /etc/sysctl.d/99-mihomo-panel.conf
-grep -q '^net.ipv4.ip_forward' /etc/sysctl.conf 2>/dev/null || echo 'net.ipv4.ip_forward=1' >> /etc/sysctl.conf
-sysctl -qw net.ipv4.ip_forward=1
+# 开启 IP 转发并持久化（honk eBPF 透明代理需要）。非特权容器里这些都会失败：
+# 逐条容错只警告不中止（以前 sysctl 裸奔在 set -e 下装一半退出，结尾的特权提示都打不出来）
+mkdir -p /etc/sysctl.d 2>/dev/null || true
+printf 'net.ipv4.ip_forward=1\n' > /etc/sysctl.d/99-mihomo-panel.conf 2>/dev/null \
+  || echo "!! 写不了 /etc/sysctl.d/99-mihomo-panel.conf（非特权容器？IP 转发要在宿主机开启，见结尾检测报告）"
+grep -q '^net.ipv4.ip_forward' /etc/sysctl.conf 2>/dev/null \
+  || echo 'net.ipv4.ip_forward=1' >> /etc/sysctl.conf 2>/dev/null || true
+sysctl -qw net.ipv4.ip_forward=1 2>/dev/null \
+  || echo "!! 容器内开不了 IP 转发（net.ipv4.ip_forward）：非特权容器要在宿主机开启，见结尾检测报告的宿主机命令"
 [ "$OS" = alpine ] && { rc-update add sysctl boot >/dev/null 2>&1 || true; }  # systemd 开机自动加载 /etc/sysctl.d
 
 # 运行环境：容器（LXC / Docker）没有自己的内核，eBPF 模块、bpffs、设备要在宿主机上准备
@@ -453,31 +474,33 @@ if [ -z "$CT" ]; then
   for m in sch_ingress cls_bpf nft_queue xt_NFQUEUE; do
     modprobe "$m" 2>/dev/null || echo "!! 无法加载内核模块 $m（honk 可能起不来）"
     if [ "$OS" = debian ]; then
-      mkdir -p /etc/modules-load.d; grep -qx "$m" /etc/modules-load.d/honk.conf 2>/dev/null || echo "$m" >> /etc/modules-load.d/honk.conf
+      mkdir -p /etc/modules-load.d 2>/dev/null || true
+      grep -qx "$m" /etc/modules-load.d/honk.conf 2>/dev/null || echo "$m" >> /etc/modules-load.d/honk.conf 2>/dev/null || true
     else
-      grep -qx "$m" /etc/modules 2>/dev/null || echo "$m" >> /etc/modules
+      grep -qx "$m" /etc/modules 2>/dev/null || echo "$m" >> /etc/modules 2>/dev/null || true
     fi
   done
   grep -q ' /sys/fs/bpf bpf ' /proc/mounts 2>/dev/null || mount -t bpf bpf /sys/fs/bpf 2>/dev/null || true
 fi
-[ -c /dev/net/tun ] || { mkdir -p /dev/net && mknod /dev/net/tun c 10 200 2>/dev/null && chmod 666 /dev/net/tun; }
+[ -c /dev/net/tun ] || { mkdir -p /dev/net 2>/dev/null && mknod /dev/net/tun c 10 200 2>/dev/null && chmod 666 /dev/net/tun 2>/dev/null; } || echo "!! 建不了 /dev/net/tun（非特权容器要在宿主机放行，见结尾检测报告）"
 
 # 升级安装：先记下各策略组当前选择（v6 地区组改名，如「🇺🇸 美国」→「🇺🇸 美国自动优选」），面板启动后按新名称恢复
 [ -z "$NEWPW" ] && python3 /opt/mihomo-panel/server.py --snapshot >/dev/null 2>&1 || true
-python3 /opt/mihomo-panel/server.py --gen >/dev/null
+python3 /opt/mihomo-panel/server.py --gen >/dev/null || echo "!! 生成 honk 配置失败（面板启动后会再生成；核心起不来时看结尾检测报告）"
 if [ -n "$SELFTEST" ]; then
   echo ">> 校验配置"
   sh /opt/mihomo-panel/selftest.sh || echo "!! 自检未全部通过，请把输出反馈给作者"
 fi
+# 服务启停失败只警告不中止：结尾 honk_check 的特权 / 环境提示必须能打出来
 if [ "$OS" = debian ]; then
-  systemctl enable shunt-core.service shunt.service >/dev/null 2>&1
-  systemctl restart shunt-core.service
-  systemctl restart shunt.service
+  systemctl enable shunt-core.service shunt.service >/dev/null 2>&1 || true
+  systemctl restart shunt-core.service || echo "!! shunt-core 服务启动失败（见结尾检测报告）"
+  systemctl restart shunt.service || echo "!! shunt 面板服务启动失败"
 else
-rc-update add shunt-core default >/dev/null
-rc-update add shunt default >/dev/null
-rc-service shunt-core restart
-rc-service shunt restart
+rc-update add shunt-core default >/dev/null 2>&1 || true
+rc-update add shunt default >/dev/null 2>&1 || true
+rc-service shunt-core restart || echo "!! shunt-core 服务启动失败（非特权容器？见结尾检测报告）"
+rc-service shunt restart || echo "!! shunt 面板服务启动失败"
 fi
 
 # honk 环境检测放最后：IP 转发等已由上面的流程设置好，报告的是最终状态；缺什么当场报清并给宿主机命令
@@ -492,7 +515,7 @@ echo
 echo "========= Shunt 分流 · 安装完成 ========="
 echo " 面板地址: ${SCHEME}://${IP:-本机IP}:${PORT}"
 [ "$SCHEME" = https ] && echo " （自签名证书，浏览器提示不安全时选择继续访问）"
-echo " 面板不需要密码，默认只允许局域网访问"
+echo " 面板默认没有密码、只允许局域网访问（100.64/10 CGNAT 段无密码不放行）：局域网设备都能管理，建议在 设置 → 通知与安全 → 面板密码 设置密码"
 echo " 客户端把 网关 和 DNS 都设为 ${IP:-本机IP} 即可走透明代理"
 echo " honk eBPF 透明代理（无 7890 代理口 / FakeIP）；DNS、广告拦截、分流预设都在面板里配置"
 echo " 配置自检: sh /opt/mihomo-panel/selftest.sh"

@@ -1682,7 +1682,7 @@ main:has(#ov.ovc){padding-top:4px}
       <textarea id="dev-names" rows="4" placeholder="192.168.1.23 = 客厅电视&#10;AA:BB:CC:DD:EE:FF = 书房 NAS"></textarea>
       <div class="row" style="margin-top:8px"><span class="sp"></span><button class="btn" onclick="saveDevNames()">保存</button></div></div>
     <div data-sg="net" class="card"><h3>订阅与分组</h3><div class="row">
-      <span>订阅自动更新间隔</span><select id="sub-int"><option value="3600">1 小时</option><option value="21600">6 小时</option><option value="43200">12 小时</option><option value="86400">24 小时</option><option value="259200">3 天</option></select></div>
+      <span>订阅自动更新间隔</span><select id="sub-int"><option value="0">关闭（不自动更新）</option><option value="3600">1 小时</option><option value="21600">6 小时</option><option value="43200">12 小时</option><option value="86400">24 小时</option><option value="259200">3 天</option></select></div>
       <div class="mut small mt" id="sub-int-st"></div>
       <div class="row mt"><span class="sp mut small">地区分组、自定义策略组在「策略组」页设置</span><button class="btn g" onclick="go('策略组')">策略组</button><button class="btn" onclick="saveGroupOpts()">保存并应用</button></div></div>
     <div data-sg="net" class="card"><div class="row"><h3 class="sp" style="margin:0">网络诊断</h3><button class="btn g" id="diag-btn" onclick="runDiag()">一键诊断</button></div>
@@ -1704,7 +1704,7 @@ main:has(#ov.ovc){padding-top:4px}
         <button class="btn g sm" id="cfg-btn" onclick="viewConfig()">查看</button><button class="btn g sm" onclick="downloadConfig()">下载</button></div>
       <div id="cfg-box" class="hide mt"><input id="cfg-q" placeholder="搜索配置内容" style="width:100%;margin-bottom:8px" oninput="findCfg()"><pre id="cfg-view"></pre></div></div>
     <div data-sg="core" class="card"><h3>定时任务</h3>
-      <div class="opt"><div class="sp"><div class="t">每天更新订阅（两次）</div><div class="dsc">留空不执行。与「订阅自动更新间隔」共用一个任务：同一时间只更新一次、只重载一次核心，30 分钟内刚更新过的订阅不重复拉取</div><div class="dsc" id="sc-sub-st"></div></div><input type="time" id="sc-sub"><input type="time" id="sc-sub2"><button class="btn g sm" onclick="runTask('sub_update')">立即执行</button></div>
+      <div class="opt"><div class="sp"><div class="t">每天更新订阅（两次）</div><div class="dsc">留空不执行。与「订阅自动更新间隔」共用一个任务：同一时间只更新一次、只重载一次核心，5 分钟内刚更新过的订阅不重复拉取</div><div class="dsc" id="sc-sub-st"></div></div><input type="time" id="sc-sub"><input type="time" id="sc-sub2"><button class="btn g sm" onclick="runTask('sub_update')">立即执行</button></div>
       <div class="opt"><div class="sp"><div class="t">每天重启核心</div><div class="dsc">释放内存、刷新连接</div></div><input type="time" id="sc-restart"><button class="btn g sm" onclick="runTask('core_restart')">立即执行</button></div>
       <div class="opt"><div class="sp"><div class="t">每天更新 GEO 数据库</div></div><input type="time" id="sc-geo"><button class="btn g sm" onclick="runTask('geo_update')">立即执行</button></div>
       <div class="opt"><div class="sp"><div class="t">节点自动测速</div><div class="dsc">定时测试全部节点，节点页可按延迟排序</div></div>
@@ -1772,9 +1772,9 @@ main:has(#ov.ovc){padding-top:4px}
       <div id="hsnap" class="small"><span class="mut">加载中…</span></div></div>
     <div data-sg="bak" class="card"><h3>备份 / 恢复</h3><div class="row"><button class="btn g" onclick="backup()">下载备份</button>
       <label class="btn g filebtn">从文件恢复…<input type="file" id="restore-file" accept=".json,application/json" onchange="restore()"></label></div>
-      <div class="mut small" style="margin-top:6px">备份含订阅链接、手动节点、DNS 设置和 Telegram Token，请妥善保管</div></div>
+      <div class="warn small" style="margin-top:6px">⚠️ 备份含敏感信息：订阅链接（含面板登录 token）、手动节点密码、DNS 设置和 Telegram Token，拿到文件等于拿到全部节点，请勿外发或上传网盘（不含面板密码与 GitHub Token）</div></div>
     <div data-sg="bak" class="card"><div class="row"><h3 class="sp" style="margin:0">版本备份</h3><button class="btn g sm" onclick="createBackup(this)">立即备份</button></div>
-      <div class="mut small" style="margin:4px 0 6px">更新面板时会自动备份当前版本（带版本号）。想回到某个版本，点「恢复」，面板会自动重启；只保留最近 10 个</div>
+      <div class="mut small" style="margin:4px 0 6px">更新面板时会自动备份当前版本（带版本号，含 data.json 敏感信息，请勿外发）。想回到某个版本，点「恢复」，面板会自动重启；只保留最近 10 个</div>
       <div id="verbak-list" class="small"><span class="mut">加载中…</span></div></div>
     </div>
   </section>
@@ -1838,7 +1838,7 @@ function toastRes(j,okMsg){const ws=warnList(j),msg=(j&&j.message)||okMsg||'已�
   if(j&&j.ok===false){toast(msg+(ws.length?'；'+ws.join('；'):''));return false}
   toast(msg+(ws.length?'（注意：'+ws.join('；')+'）':''));return true}
 function errText(e){const ws=warnList(e&&e.data);return String((e&&e.message)||e||'操作失败')+(ws.length?'；'+ws.join('；'):'')}
-// 延迟年龄：age 秒 → 紧凑文案；超过 15 分钟视为过期（标灰），健康检查默认每分钟一轮
+// 延迟年龄：age 秒 → 紧凑文案；超过 15 分钟视为过期（标灰，与后端 _dstale 同口径），健康检查默认 600 秒一轮
 const DSTALE=900;
 function ageTxtS(s){if(s==null||!isFinite(s)||s<0)return '';s=Math.floor(s);
   return s<60?'刚刚':s<3600?Math.floor(s/60)+'分钟前':s<86400?Math.floor(s/3600)+'小时前':Math.floor(s/86400)+'天前'}
@@ -1934,9 +1934,10 @@ async function renderLook(){renderSkins();renderLayoutOpt();bgApply();bgSync()}
 bgApply();
 
 // 请求超时：路由器断网 / 面板重启时 fetch 可能一直挂着，按钮停在「测速中…」等状态、轮询的 _busy 也不释放。
-// GET 90 秒（后端测速类最长 60 秒），其余 330 秒（核心升级等同步操作最长 300 秒）；出错时 Error 带上 status / data（如 409 的 users）
+// GET 90 秒；测速类 GET（/delay）240 秒——后端整组测速最长排队 90 + 核心 60 + 补测 60 = 210 秒，
+// 旧写法前端 90 秒先断、后端还在测，按钮恢复后结果又冒出来，前后端预算必须对齐。其余 330 秒（核心升级等同步操作最长 300 秒）
 async function api(path,method='GET',body,tmo){
-  const ac=typeof AbortController==='function'?new AbortController():null,ms=tmo||(method==='GET'?90e3:330e3),
+  const ac=typeof AbortController==='function'?new AbortController():null,ms=tmo||(method==='GET'?(/\/delay\b/.test(path)?240e3:90e3):330e3),
     tm=ac?setTimeout(()=>ac.abort(),ms):0,pb=method!=='GET'||/\/delay\b|speed|diag|unlock/.test(path);let r,t;
   if(pb)pbStart();
   try{r=await fetch(path,{method,headers:{'X-Shunt':'1','Content-Type':'application/json'},body:body?JSON.stringify(body):undefined,signal:ac?ac.signal:undefined});t=await r.text()}
@@ -1949,15 +1950,18 @@ async function api(path,method='GET',body,tmo){
 function showLogin(){const l=$('#login');if(!l.classList.contains('hide'))return;timers.forEach(clearInterval);timers=[];
   $('#app').classList.add('hide');l.classList.remove('hide');setTimeout(()=>$('#login-pw').focus(),50)}
 async function doLogin(ev){if(ev)ev.preventDefault();const b=$('#login-btn'),m=$('#login-msg');b.disabled=true;m.textContent='';
-  try{await api('/api/auth/login','POST',{password:$('#login-pw').value});location.reload()}catch(e){m.textContent=e.message;b.disabled=false;$('#login-pw').select()}}
+  try{const j=await api('/api/auth/login','POST',{password:$('#login-pw').value});if(j.password_warn)alert(j.password_warn);location.reload()}catch(e){m.textContent=e.message;b.disabled=false;$('#login-pw').select()}}
 async function logout(){try{await api('/api/auth/logout','POST')}catch(e){}location.reload()}
 // 允许外网 / 额外域名访问却没有设置密码：顶部一直显示提醒；设置页显示密码状态
-function authUI(){const a=STATE.auth||{},w=$('#auth-warn');if(w){w.textContent=a.warn?'⚠️ '+a.warn:'';w.classList.toggle('hide',!a.warn)}
+function authUI(){const a=STATE.auth||{},w=$('#auth-warn');
+  // 常驻提醒：外网暴露 warn、无密码 no_password_warn、旧短密码/旧哈希 password_warn 都常驻展示，不只在登录时闪一下
+  const warns=[a.warn,a.no_password_warn,a.password_warn].filter(Boolean);
+  if(w){w.textContent=warns.length?'⚠️ '+warns.join('；'):'';w.classList.toggle('hide',!warns.length)}
   const st=$('#pw-state');if(st){st.textContent=a.enabled?'已设置':'未设置';st.className='tag'+(a.enabled?' ok':'')}
   const cur=$('#pw-cur-row');if(cur)cur.classList.toggle('hide',!a.enabled);const lo=$('#pw-logout');if(lo)lo.classList.toggle('hide',!a.enabled);
   const off=$('#pw-off');if(off)off.classList.toggle('hide',!a.enabled)}
 async function savePw(off,btn){const pw=off?'':$('#pw-new').value,cur=$('#pw-cur').value;
-  if(!off&&pw.length<4)return toast('密码至少 4 个字符');if(!off&&pw!==$('#pw-new2').value)return toast('两次输入的新密码不一致');
+  if(!off&&pw.length<8)return toast('密码至少 8 个字符');if(!off&&pw!==$('#pw-new2').value)return toast('两次输入的新密码不一致');
   if(off&&!confirm('关闭面板密码？之后能打开面板地址的设备都能直接管理。'))return;
   return busyBtn(btn,async()=>{try{const j=await api('/api/auth/password','POST',{password:pw,current:cur});toast(j.message);['#pw-new','#pw-new2','#pw-cur'].forEach(s=>$(s).value='');await loadState();authUI()}catch(e){toast(e.message)}})}
 const core=(p,m,b)=>api('/api/core'+p,m,b);
@@ -2107,7 +2111,6 @@ function verChip(id,cur,c){const el=$(id);if(!el)return;const has=!!(c&&c.cur===
 
   el.querySelector('.k').innerHTML=(id==='#hv-panel'?'面板':'内核')+(has?'<em>有更新</em>':'');
   el.title=(cur?cur+'\n':'')+(has?`有更新：${cur} → ${c.remote}，`:'')+'点击去设置检查更新'}
-function coreChFor(){return 'stable'}  // honk-core 只有一条更新线
 async function verCheck(k,url,cur){if(VER_BUSY[k]||!cur||cur==='-')return;const c=verCache(k);
   if(c&&c.cur===cur&&Date.now()-c.t<VER_TTL)return;VER_BUSY[k]=1;
   try{const j=await api(url);if(j.status!=='error')verSave(k,cur,j.remote||'',k==='panel'?j.status==='update':!j.latest)}catch(e){}VER_BUSY[k]=0}
@@ -2124,7 +2127,8 @@ function goUpd(id){go('设置');setTimeout(()=>{const b=$('#'+id),g=b&&b.closest
 const SEL='🚀 节点选择',G_MANUAL='\u{1F590}\uFE0F 手动选择';
 // /proxies 只返回 config 里的节点和策略组；订阅（proxy-providers）节点及其延迟在 /providers/proxies 里，需合并
 function hcUrl(){return STATE.check_url||STATE.tcp_check_url||(STATE.groups_cfg||{}).url||(STATE.honk_cfg||{}).check_url||HCURL}
-async function testGroupDelay(g){try{await core(`/group/${encodeURIComponent(g)}/delay?url=${encodeURIComponent(hcUrl())}&timeout=5000`)}catch(e){}}
+// 整组测速错误不吞：返回错误文本给调用方提示（旧写法 catch 后装成功，503 排队/核心没运行也显示测完）
+async function testGroupDelay(g){try{await core(`/group/${encodeURIComponent(g)}/delay?url=${encodeURIComponent(hcUrl())}&timeout=5000`);return ''}catch(e){return g+'：'+errText(e)}}
 // 面板合并 /proxies 与订阅节点，并用缓存补上核心暂时没有的延迟（重载 / 重启后核心记录会清空）
 async function loadPX(){const j=await api('/api/px');return j.proxies||{}}
 // 概览出口卡：分组标签页（节点选择 + 各服务组，带成员数），点节点即切换该组出口；
@@ -2165,8 +2169,8 @@ async function qsPick(n){if(typeof n!=='string'||!n)return;const g=QS_G;
     loadQS()}catch(e){toast(errText(e))}}
 async function qsTest(b){b.disabled=true;b.classList.add('busy');b.textContent='测速中…';
   const gs=[QS_G].concat((PROXIES[QS_G]?.all||[]).filter(n=>PROXIES[n]?.all));
-  for(let k=0;k<gs.length;k+=2)await Promise.all(gs.slice(k,k+2).map(testGroupDelay));  // 每次最多 2 组（后端整组测速名额也是 2 个）：以前十几个组同时发，超出 honk 的 10 个测速名额，多出来的直接回 503 记成超时
-  b.disabled=false;b.classList.remove('busy');b.textContent='测速';loadQS()}
+  const errs=[];for(let k=0;k<gs.length;k+=2)errs.push(...await Promise.all(gs.slice(k,k+2).map(testGroupDelay)));  // 每次最多 2 组（后端整组测速名额也是 2 个）：以前十几个组同时发，超出 honk 的 10 个测速名额，多出来的直接回 503 记成超时
+  b.disabled=false;b.classList.remove('busy');b.textContent='测速';const bad=errs.filter(Boolean);if(bad.length)toast('测速未完成：'+bad.join('；'));loadQS()}
 // 迷你曲线：平滑折线 + 渐变填充，null 视为缺数据跳过
 function spark(vals,col,empty){let pts=vals.map((v,i)=>[i,v]).filter(p=>p[1]!=null);
   if(!pts.length)return `<div class="spk mut small" style="display:grid;place-items:center">${empty||'暂无数据'}</div>`;
@@ -2287,17 +2291,17 @@ const flagOf=c=>c&&c.length===2?String.fromCodePoint(...[...c.toUpperCase()].map
 const GEO_CN={CN:'中国',HK:'香港',MO:'澳门',TW:'台湾',US:'美国',JP:'日本',SG:'新加坡',DE:'德国',GB:'英国',NL:'荷兰',KR:'韩国',AU:'澳大利亚',CA:'加拿大',FR:'法国',IN:'印度',BR:'巴西',RU:'俄罗斯',IT:'意大利',ES:'西班牙',CH:'瑞士',SE:'瑞典',NO:'挪威',DK:'丹麦',FI:'芬兰',PL:'波兰',AT:'奥地利',BE:'比利时',IE:'爱尔兰',PT:'葡萄牙',CZ:'捷克',HU:'匈牙利',RO:'罗马尼亚',BG:'保加利亚',GR:'希腊',TR:'土耳其',UA:'乌克兰',ID:'印度尼西亚',MY:'马来西亚',TH:'泰国',VN:'越南',PH:'菲律宾',MM:'缅甸',KH:'柬埔寨',LA:'老挝',BN:'文莱',NZ:'新西兰',AE:'阿联酋',SA:'沙特阿拉伯',IL:'以色列',QA:'卡塔尔',KW:'科威特',OM:'阿曼',BH:'巴林',JO:'约旦',LB:'黎巴嫩',IR:'伊朗',IQ:'伊拉克',PK:'巴基斯坦',BD:'孟加拉国',LK:'斯里兰卡',NP:'尼泊尔',KZ:'哈萨克斯坦',UZ:'乌兹别克斯坦',MN:'蒙古',KP:'朝鲜',ZA:'南非',EG:'埃及',NG:'尼日利亚',KE:'肯尼亚',MA:'摩洛哥',DZ:'阿尔及利亚',TN:'突尼斯',MX:'墨西哥',AR:'阿根廷',CL:'智利',CO:'哥伦比亚',PE:'秘鲁',VE:'委内瑞拉',IS:'冰岛',LU:'卢森堡',EE:'爱沙尼亚',LV:'拉脱维亚',LT:'立陶宛',SK:'斯洛伐克',SI:'斯洛文尼亚',HR:'克罗地亚',RS:'塞尔维亚',BY:'白俄罗斯',GE:'格鲁吉亚',AM:'亚美尼亚',AZ:'阿塞拜疆',AF:'阿富汗',FJ:'斐济',GU:'关岛'};
 const GEO_EN_CN={'The Netherlands':'荷兰','Netherlands':'荷兰','United States':'美国','United Kingdom':'英国','South Korea':'韩国','Hong Kong':'香港','Taiwan':'台湾','China':'中国','Japan':'日本','Singapore':'新加坡','Germany':'德国','Australia':'澳大利亚','Canada':'加拿大','France':'法国','India':'印度','Brazil':'巴西','Russia':'俄罗斯'};
 const geoName=c=>GEO_CN[(c.code||'').toUpperCase()]||GEO_EN_CN[c.name]||c.name||'未知';
-function geoMap(cs){const W=360,H=180,px=(lon,lat)=>[(lon+180)/360*W,(90-lat)/180*H];
- const home=px(106.5,29.5),lit={};
+function geoMap(cs,total,homeGeo){const W=360,H=180,px=(lon,lat)=>[(lon+180)/360*W,(90-lat)/180*H];
+ const home=(homeGeo&&isFinite(homeGeo.lat)&&isFinite(homeGeo.lon))?px(+homeGeo.lon,+homeGeo.lat):null,lit={};  // 家标记走后端配置 home_geo，没配不标（旧写法写死重庆坐标）
  cs.forEach(c=>{if((c.bytes||0)<=0)return;let code=(c.code||'').toUpperCase();if(!code&&/本地|内网|中国/.test(c.name||''))code='CN';if(code)lit[code]=c});
- const tot=Math.max(cs.reduce((a,c)=>a+(c.bytes||0),0),1);
+ const tot=Math.max(total||cs.reduce((a,c)=>a+(c.bytes||0),0),1);  // 分母用后端总量：countries 只回前 30，拿截断列表求和会让占比虚高
  const share=c=>(c.bytes||0)/tot;
  const land=Object.keys(GEO_PATHS).map(code=>{const c=lit[code];
   if(!c)return '<path d="'+GEO_PATHS[code]+'" fill="#242c38" stroke="#3d4859" stroke-width=".45"/>';
   const direct=(c.direct||0)>(c.proxy||0),sh=share(c),op=(.12+.88*Math.pow(sh,.35)).toFixed(2);
   return '<path d="'+GEO_PATHS[code]+'" fill="'+(direct?'#16a34a':'#2563eb')+'" fill-opacity="'+op+'" stroke="'+(direct?'#4ade80':'#93c5fd')+'" stroke-width="'+(.7+1.2*Math.sqrt(sh)).toFixed(2)+'" stroke-opacity="'+(.25+.75*Math.sqrt(sh)).toFixed(2)+'"><title>'+esc(geoName(c))+' '+fmtB(c.bytes)+'</title></path>'}).join('');
  const pts=cs.filter(c=>c.lat!=null&&c.lon!=null&&(c.bytes||0)>0).slice(0,16);
- const arcs=pts.map(c=>{
+ const arcs=!home?'':pts.map(c=>{
   const[x,y]=px(c.lon,c.lat),mx2=(home[0]+x)/2,my=Math.max(5,Math.min(home[1],y)-Math.max(14,Math.abs(x-home[0])*.22));
   const col=(c.proxy||0)>=(c.direct||0)?'#5b8cff':'#2fd67a',sh=share(c);
   return '<path d="M'+home[0].toFixed(1)+','+home[1].toFixed(1)+' Q'+mx2.toFixed(1)+','+my.toFixed(1)+' '+x.toFixed(1)+','+y.toFixed(1)+'" fill="none" stroke="'+col+'" stroke-width="'+(1+1.9*Math.sqrt(sh)).toFixed(2)+'" opacity="'+(.5+.5*Math.sqrt(sh)).toFixed(2)+'"/>'}).join('');
@@ -2313,20 +2317,21 @@ function geoMap(cs){const W=360,H=180,px=(lon,lat)=>[(lon+180)/360*W,(90-lat)/18
   const lx=Math.min(Math.max(x,34),326),ly=Math.max(11,y-11);
   label='<text x="'+lx.toFixed(1)+'" y="'+ly.toFixed(1)+'" text-anchor="middle" font-size="9" font-weight="700" fill="#dbeafe" stroke="#0b1220" stroke-width="2.6" paint-order="stroke">'+esc(geoName(top))+' '+(share(top)*100).toFixed(1)+'%</text>'}
  // viewBox 留边距完整显示：陆地 y 6~146（只裁南极）、x 0~360，上下左右不裁切
- return '<div class="geomap-wrap"><svg class="geomap" viewBox="-3 1 366 149" preserveAspectRatio="xMidYMid meet" role="img" aria-label="流量出口地区地图"><rect x="-3" y="1" width="366" height="149" fill="#0b1220"/>'+land+arcs+marks+label+'<circle cx="'+home[0]+'" cy="'+home[1]+'" r="7" fill="#fff" opacity=".16"/><circle cx="'+home[0]+'" cy="'+home[1]+'" r="4.4" fill="#fff" stroke="#0b1220" stroke-width="1.2"/><text x="'+home[0]+'" y="'+(home[1]+2.5)+'" text-anchor="middle" font-size="6.5" fill="#0b1220">⌂</text></svg></div>'}
+ const homeMark=!home?'':'<circle cx="'+home[0]+'" cy="'+home[1]+'" r="7" fill="#fff" opacity=".16"/><circle cx="'+home[0]+'" cy="'+home[1]+'" r="4.4" fill="#fff" stroke="#0b1220" stroke-width="1.2"/><text x="'+home[0]+'" y="'+(home[1]+2.5)+'" text-anchor="middle" font-size="6.5" fill="#0b1220">⌂</text>';
+ return '<div class="geomap-wrap"><svg class="geomap" viewBox="-3 1 366 149" preserveAspectRatio="xMidYMid meet" role="img" aria-label="流量出口地区地图"><rect x="-3" y="1" width="366" height="149" fill="#0b1220"/>'+land+arcs+marks+label+homeMark+'</svg></div>'}
 function renderGeo(g){GEO_DATA=g;const el=document.querySelector('#ovgeo-body');if(!el)return;
- const cs=g.countries||[],tot=(g.totals?.direct||0)+(g.totals?.proxy||0);
+ const cs=g.countries||[],tot=(g.totals?.direct||0)+(g.totals?.proxy||0)+(g.totals?.blocked||0);
  const n=document.querySelector('#ovgeo-n');if(n)n.textContent=cs.length||'';
  document.querySelectorAll('#ovgeo-range button').forEach(b=>b.classList.toggle('on',b.dataset.r===GEO_RANGE));
  if(!cs.length||!tot){el.innerHTML='<div class="mut small" style="padding:10px 0">暂无累计数据（后台每分钟采样活动连接增量，跑一会儿就有；面板重启后重新建基线）</div>';}
  else{
   const show=GEO_ALL?cs:cs.slice(0,8);
-  el.innerHTML='<div class="gtot"><div><i class="gdot gp"></i>代理累计<b class="gp-t">'+fmtB(g.totals.proxy)+'</b></div><div><i class="gdot gd"></i>直连累计（不完整）<b class="gd-t">'+fmtB(g.totals.direct)+'</b></div></div>'
-   +geoMap(cs)
+  el.innerHTML='<div class="gtot"><div><i class="gdot gp"></i>代理累计<b class="gp-t">'+fmtB(g.totals.proxy)+'</b></div><div><i class="gdot gd"></i>直连累计（不完整）<b class="gd-t">'+fmtB(g.totals.direct)+'</b></div>'+(g.totals.blocked?'<div>拦截（未出站）<b>'+fmtB(g.totals.blocked)+'</b></div>':'')+'</div>'
+   +geoMap(cs,tot,g.home)
    +'<div class="mut small" style="margin:4px 0">按节点出口国家统计；直连流量 honk 不进连接计数，直连累计只有极少部分</div>'
    +'<div class="ghead"><span>出口地区</span><span>直连</span><span>代理</span><span>占比</span><span>连接</span></div>'
    +show.map(c=>{const pct=tot?(c.bytes/tot*100):0;const col=(c.proxy||0)>=(c.direct||0)?'#4f7cff':'#22c55e';
-     return '<div class="grow"><span class="gname">'+flagOf(c.code)+' '+esc(geoName(c))+'</span><span class="gd-t">'+(c.direct?fmtB(c.direct):'—')+'</span><span class="gp-t">'+(c.proxy?fmtB(c.proxy):'—')+'</span><span class="gpct">'+pct.toFixed(1)+'%<i><em style="width:'+Math.max(2,pct)+'%;background:'+col+'"></em></i></span><span>'+(c.conns||0)+'</span></div>'}).join('')
+     return '<div class="grow"><span class="gname">'+flagOf(c.code)+' '+esc(geoName(c))+'</span><span class="gd-t">'+(c.direct?fmtB(c.direct):'—')+'</span><span class="gp-t">'+(c.proxy?fmtB(c.proxy):c.blocked?fmtB(c.blocked)+' 拦截':'—')+'</span><span class="gpct">'+pct.toFixed(1)+'%<i><em style="width:'+Math.max(2,pct)+'%;background:'+col+'"></em></i></span><span>'+(c.conns||0)+'</span></div>'}).join('')
    +(cs.length>8?'<a class="small gmore" onclick="GEO_ALL=!GEO_ALL;renderGeo(GEO_DATA)">'+(GEO_ALL?'收起':'展开全部 '+cs.length+' 个地区')+'</a>':'');
  }
  const db=document.querySelector('#ovdom-body');
@@ -2338,21 +2343,29 @@ async function loadGeoCards(){try{
  const g=await api('/api/geo-traffic?range='+GEO_RANGE);renderGeo(g);
  const d=await api('/api/device-traffic');const db=document.querySelector('#ovdev-body');if(db)db.innerHTML=rankHTML(d.devices);
  const t=await api('/api/delay-history');const tb=document.querySelector('#ovtrend-body');
- if(tb){tb.innerHTML='<div class="trend">'+(t.nodes||[]).slice(0,6).map(n=>{const h=n.history.filter(x=>x>0);if(h.length<2)return '';
-  const mx=Math.max(...h),mn=Math.min(...h),rg=Math.max(mx-mn,1);
-  const pts=h.map((v,i)=>(i/(h.length-1)*100)+','+(32-(v-mn)/rg*28)).join(' ');
-  return '<div class="tc"><div class="row"><b class="sp">'+esc(n.name)+'</b><span class="mut small">'+h[h.length-1]+' ms</span></div><svg viewBox="0 0 100 36" preserveAspectRatio="none"><polyline points="'+pts+'" fill="none" stroke="#4f7cff" stroke-width="2"/></svg></div>'}).join('')+'</div>'}
+ if(tb){tb.innerHTML='<div class="trend">'+(t.nodes||[]).slice(0,6).map(n=>{const all=n.history||[],h=all.filter(x=>x>0);if(all.length<2||!h.length)return '';
+  // 失败（0）不藏：旧写法 filter(x>0) 把超时样本全滤掉，趋势看着一直健康、末值还是上次成功值
+  const mx=Math.max(...h),mn=Math.min(...h),rg=Math.max(mx-mn,1),fails=all.filter(x=>!(x>0)).length;
+  const X=i=>all.length<2?50:i/(all.length-1)*100;
+  const pts=all.map((v,i)=>v>0?X(i)+','+(32-(v-mn)/rg*28):null).filter(Boolean).join(' ');
+  const dots=all.map((v,i)=>v>0?'':'<circle cx="'+X(i)+'" cy="33" r="2.2" fill="#f87171"><title>测速失败/超时</title></circle>').join('');
+  const last=all[all.length-1];
+  return '<div class="tc"><div class="row"><b class="sp">'+esc(n.name)+'</b><span class="mut small">'+(last>0?last+' ms':'<span class="bad">超时</span>')+(fails?' · 失败 '+fails+'/'+all.length:'')+(n.age!=null&&n.age>900?' · '+ageTxtS(n.age):'')+'</span></div><svg viewBox="0 0 100 36" preserveAspectRatio="none"><polyline points="'+pts+'" fill="none" stroke="#4f7cff" stroke-width="2"/>'+dots+'</svg></div>'}).join('')+'</div>'}
 }catch(e){}}
 document.addEventListener('click',e=>{const b=e.target.closest&&e.target.closest('#ovgeo-range button');if(!b)return;
  GEO_RANGE=b.dataset.r;localStorage.setItem('shunt_geo_range',GEO_RANGE);document.querySelectorAll('#ovgeo-range button').forEach(x=>x.classList.toggle('on',x===b));loadGeoCards()});
 const UI_KEYS=['shunt_ov_layout','mp_skin','mp_theme','mp_layout','mp_bg','shunt_ov_group'];
-async function uiLayoutSync(){try{const o={};UI_KEYS.forEach(k=>{const v=localStorage.getItem(k);if(v!=null)o[k]=v});
- await api('/api/ui-layout','POST',o)}catch(e){}}
+let UI_SYNCED='';  // 上次与服务端一致的快照：没变就不写，免得旧设备每 30 秒把新设备改的布局冲掉
+function uiLayoutLocal(){const o={};UI_KEYS.forEach(k=>{const v=localStorage.getItem(k);if(v!=null)o[k]=v});return o}
+async function uiLayoutSync(){try{const o=uiLayoutLocal();if(!Object.keys(o).length)return;  // 本机空布局绝不写服务端（换设备/清缓存曾把服务端布局冲成空）
+ const j=JSON.stringify(o);if(j===UI_SYNCED)return;await api('/api/ui-layout','POST',o);UI_SYNCED=j}catch(e){}}
 async function uiLayoutRestore(){try{const o=await api('/api/ui-layout');let ch=false;
- UI_KEYS.forEach(k=>{if(o&&o[k]!=null&&localStorage.getItem(k)!==o[k]){localStorage.setItem(k,o[k]);ch=true}});
- if(ch)location.reload()}catch(e){}}
+ // 只补本机缺的键（新设备恢复服务端布局），本机已有的不覆盖；补完以合并结果为同步基线
+ UI_KEYS.forEach(k=>{if(o&&o[k]!=null&&localStorage.getItem(k)==null){localStorage.setItem(k,o[k]);ch=true}});
+ UI_SYNCED=JSON.stringify(uiLayoutLocal());
+ if(ch&&!sessionStorage.getItem('shunt_ui_restored')){sessionStorage.setItem('shunt_ui_restored','1');location.reload()}}catch(e){}}
 setInterval(loadGeoCards,15000);setInterval(uiLayoutSync,30000);
-document.addEventListener('DOMContentLoaded',()=>{loadGeoCards();uiLayoutSync()});
+document.addEventListener('DOMContentLoaded',async()=>{loadGeoCards();await uiLayoutRestore();uiLayoutSync()});
 // 概览卡片自定义布局（v9.4.50 重做）：拖左上角标签换位置（松手自动对齐补空），拖四边/四角调大小。
 // 宽度按 12 列吸附；高度默认跟内容走，上下拖动只设最小高度——内容更高时自动长高不裁切，
 // 拖回内容高度以下即恢复自动高度（双击手柄也可恢复）。旧版保存的死高度在迁移时清掉。
@@ -2436,7 +2449,6 @@ function ovlWatch(){if(OVL_OBS||typeof MutationObserver==='undefined')return;
 function ovlEdit(on){if(on){if(!OVL.cfg)OVL.cfg={v:3,order:OVL_IDS.slice(),w:{},h:{}};ovlFlatten();ovlSave()}OVL.edit=!!on;ovlBar();ovlRedraw()}
 function ovlReset(){OVL.edit=false;OVL.cfg=null;try{localStorage.removeItem(OVL_KEY)}catch(e){}ovlRestore();ovlBar();ovlRedraw();toast('已恢复默认布局')}
 function ovlRedraw(){clearTimeout(OVL.t);OVL.t=setTimeout(()=>dispatchEvent(new Event('resize')),60)}
-function ovlOrder(){OVL.cfg.order=[...$('#ov').children].map(x=>x.dataset?.ovk).filter(Boolean);ovlSave()}
 // 自由拖动：按住标签拖到任意位置（x 按百分比、y 按像素保存，刷新后还在）
 function ovlCapturePos(){const ov=$('#ov'),c=OVL.cfg,or=ov.getBoundingClientRect();c.pos={};
   OVL_IDS.forEach(id=>{const b=ovlBlock(id);if(!b)return;const br=b.getBoundingClientRect();
@@ -2528,7 +2540,8 @@ async function testSites(force){if(SITES_BUSY){if(force)SITES_AGAIN=true;return}
       const bars=Array(30-h.length).fill('<i class="e"></i>').join('')+h.map(v=>`<i class="${dcls(v)}" style="height:${v>0?Math.max(8,v/mx*100):100}%" title="${dtxt(v)}"></i>`).join('');
       const l=(s.name||'?').trim().charAt(0).toUpperCase();
       const rng=(s.range&&s.range.length===2&&s.range[0]!==s.range[1])?`（3 次中位，范围 ${s.range[0]}–${s.range[1]}ms）`:'';
-      return `<div class="card stile" title="${esc(s.name)}：${dtxt(s.ms)}${rng}" onclick="testSites(1)"><div class="fv" data-l="${esc(l)}"><img src="/api/favicon?u=${encodeURIComponent(s.url||'')}" alt="" onerror="favFail(this)"></div>
+      const mnote=s.mode==='direct'?'（直连模式：未经代理）':s.mode==='global'?'（全局模式：全部经代理）':s.mode?'':'（核心模式未知）';
+      return `<div class="card stile" title="${esc(s.name)}：${dtxt(s.ms)}${rng}${mnote}${s.error?' 失败原因：'+esc(s.error):''}" onclick="testSites(1)"><div class="fv" data-l="${esc(l)}"><img src="/api/favicon?u=${encodeURIComponent(s.url||'')}" alt="" onerror="favFail(this)"></div>
         <div class="sb">${bars}</div><div class="si"><div class="sn">${esc(s.name)}</div><div class="sv ${dcls(s.ms)}">${ok?s.ms+'<small>ms</small>':'超时'}</div></div></div>`}).join('')}
   catch(e){el.innerHTML=`<div class="card bad" style="margin:0;padding:16px">${esc(e.message)}</div>`}finally{SITES_BUSY=false;if(typeof ovlDecorateAll==='function')ovlDecorateAll();if(SITES_AGAIN){SITES_AGAIN=false;testSites(1)}}}
 async function testUnlock(){const b=$('#unlock-btn');b.disabled=true;b.textContent='检测中…';$('#unlock').innerHTML='<span class="mut" style="grid-column:1/-1">检测中，约需 10 秒…</span>';
@@ -2663,7 +2676,7 @@ function renderGroups(){
         const s2=sg?`<div class="sub2">${esc(GT[PROXIES[n].type]||'')}${PROXIES[n].now?' → '+esc(PROXIES[n].now):''}</div>`:'';
         const unh=hLevel(n)==='hidden'?`<button class="btn g sm" onclick="event.stopPropagation();unhideNode(${jsq(n)})">取消隐藏</button>`:'';
         return `<div class="node ${n===p.now&&!lb&&!(K&&!K.sel)?'sel':''} ${lb?'lbm':''}" onclick="pick(${i},${j})" title="${esc(n)}">
-        <div class="n">${hIcon(n)}${sg?'📁 ':''}${esc(n)}${sg?'':riskTag(n)}</div>${s2}<div class="d"><span class="mut nt">${esc(sg?'分组':((STATE.node_meta||{})[n]?.label||PROXIES[n]?.type||''))}</span>${!sg&&(STATE.node_meta||{})[n]?.hint?` <span class="mut small nhint" title="封装层多、握手往返多，同延迟下打开网页更慢；不自动删节点">${esc(STATE.node_meta[n].hint)}</span>`:''} ${PROXIES[n]?._score!=null?` <span class="mut small nscore" title="综合分（0-100）：最近 12 次测速的平均延迟 40% + 抖动 30% + 成功率 30%。只显示参考、不决定入组：全部节点都进组，核心 urltest 按滑动平均选最低延迟">分 ${PROXIES[n]._score}</span>`:''} ${KA[n]!=null?` <span class="mut small navg" title="内核自动选择用的滑动平均延迟（每轮健康检查取（上次平均 + 本次）÷ 2，上轮健康检查的值；手动测速会让内核立即按新结果重选，这个数下一轮健康检查才刷新）。右边是面板最近一次单次测速">均 ${KA[n]}</span>`:''} <span class="${dClsAge(delayInfo(n))} nd">${dtxt(d)}${dAgeHTML(delayInfo(n))}</span></div>${dbar(d)}${unh}</div>`}).join('')}</div>`).join('')}</div></div>`}).join('')||(filt?'<div class="card empty"><div class="et">没有匹配的节点</div><div class="mut small">换个关键词，或清除地区筛选</div><button class="btn g sm" onclick="NF={q:\'\',r:\'\'};$(\'#nf-q\').value=\'\';renderGroups()">清除筛选</button></div>':emptyNodes());
+        <div class="n">${hIcon(n)}${sg?'📁 ':''}${esc(n)}${sg?'':riskTag(n)}</div>${s2}<div class="d"><span class="mut nt">${esc(sg?'分组':((STATE.node_meta||{})[n]?.label||PROXIES[n]?.type||''))}</span>${!sg&&(STATE.node_meta||{})[n]?.hint?` <span class="mut small nhint" title="封装层多、握手往返多，同延迟下打开网页更慢；不自动删节点">${esc(STATE.node_meta[n].hint)}</span>`:''} ${PROXIES[n]?._score!=null?` <span class="mut small nscore" title="综合分（0-100）：最近 12 次测速的平均延迟 40% + 抖动 30% + 成功率 30%${PROXIES[n]._score_n?`；基于 ${PROXIES[n]._score_n} 个样本，最新样本 ${ageTxtS(PROXIES[n]._score_age)||'时间未知'}`:''}。只显示参考、不决定入组：全部节点都进组，核心 urltest 按滑动平均选最低延迟">分 ${PROXIES[n]._score}${PROXIES[n]._score_n?` · ${PROXIES[n]._score_n}样本${PROXIES[n]._score_age>900?' · '+ageTxtS(PROXIES[n]._score_age):''}`:''}</span>`:''} ${KA[n]!=null?` <span class="mut small navg" title="内核自动选择用的滑动平均延迟（每轮健康检查取（上次平均 + 本次）÷ 2，上轮健康检查的值；手动测速会让内核立即按新结果重选，这个数下一轮健康检查才刷新）。右边是面板最近一次单次测速">均 ${KA[n]}</span>`:''} <span class="${dClsAge(delayInfo(n))} nd">${dtxt(d)}${dAgeHTML(delayInfo(n))}</span></div>${dbar(d)}${unh}</div>`}).join('')}</div>`).join('')}</div></div>`}).join('')||(filt?'<div class="card empty"><div class="et">没有匹配的节点</div><div class="mut small">换个关键词，或清除地区筛选</div><button class="btn g sm" onclick="NF={q:\'\',r:\'\'};$(\'#nf-q\').value=\'\';renderGroups()">清除筛选</button></div>':emptyNodes());
   // 按钮文字表示当前状态（以前开启后改成「显示超时」，看着像没生效）：开启时高亮并显示隐藏了多少个，再点一次恢复显示
   const hb=$('#hidedead');hb.classList.toggle('on',HIDEDEAD);hb.textContent=HIDEDEAD?`已隐藏 ${DS.size} 个超时`:`隐藏超时${DS.size?`（${DS.size}）`:''}`;
   hb.title=HIDEDEAD?'已隐藏测速超时的节点，再点一次恢复显示（当前选中的节点照常显示）':'隐藏测速超时、以及组里测过速却没有延迟（显示 --）的节点；当前选中的节点照常显示';
@@ -2733,12 +2746,12 @@ async function pickName(i,n){const g=GL[i],p=PROXIES[g];if(!p)return;
     toast(`${g} → ${n}`);loadProxies()}catch(e){toast(e.message)}}
 function pick(i,j){pickName(i,GALL[i][j])}
 async function testGroup(i,btn){btn.disabled=true;btn.classList.add('busy');btn.textContent='测速中…';
-  await testGroupDelay(GL[i]);
-  btn.disabled=false;btn.classList.remove('busy');btn.textContent='测速';loadProxies()}
+  const err=await testGroupDelay(GL[i]);
+  btn.disabled=false;btn.classList.remove('busy');btn.textContent='测速';if(err)toast('测速未完成：'+err);loadProxies()}
 async function testAll(btn){btn.disabled=true;btn.classList.add('busy');btn.textContent='测速中…';
   // 「🖐️ 手动选择」含全部节点（GLOBAL 在 honk 里不是组，整组测速回 404）
-  if(PROXIES[G_MANUAL])await testGroupDelay(G_MANUAL);
-  btn.disabled=false;btn.classList.remove('busy');btn.textContent='全部测速';loadProxies()}
+  const err=PROXIES[G_MANUAL]?await testGroupDelay(G_MANUAL):'';
+  btn.disabled=false;btn.classList.remove('busy');btn.textContent='全部测速';if(err)toast('测速未完成：'+err);loadProxies()}
 
 // 订阅节点管理：勾选一个或多个订阅节点「从订阅删除」（按订阅 + 节点原名记入该订阅的已删除名单）
 // SNS：本次打开时的订阅快照。SN 是和策略组页共用的全局变量，切到策略组页会被重新加载，不能直接用来渲染 / 按序号取订阅
@@ -2972,7 +2985,7 @@ async function renderNodes(){let px={};try{px=await loadPX()}catch(e){}
 async function importNodes(){const links=$('#node-links').value.trim();if(!links)return toast('请粘贴节点链接');
   try{toast('正在导入…');const j=await api('/api/nodes','POST',{links});toast(j.message);$('#node-links').value='';loadSubs()}catch(e){toast(e.message)}}
 async function delNode(n){if(!confirm('删除节点 '+decodeURIComponent(n)+'？'))return;try{await api('/api/nodes','DELETE',{name:decodeURIComponent(n)});toast('已删除');loadSubs()}catch(e){toast(e.message)}}
-async function testNode(n,btn){btn.disabled=true;try{const r=await core(`/proxies/${n}/delay?url=${encodeURIComponent('https://www.gstatic.com/generate_204')}&timeout=5000`);toast(decodeURIComponent(n)+'：'+r.delay+' ms')}catch(e){toast(decodeURIComponent(n)+'：'+(/timeout|超时|HTTP 50[34]/i.test(e.message)?'超时':e.message))}btn.disabled=false;renderNodes()}
+async function testNode(n,btn){btn.disabled=true;try{const r=await core(`/proxies/${n}/delay?url=${encodeURIComponent(hcUrl())}&timeout=5000`);toast(decodeURIComponent(n)+'：'+r.delay+' ms')}catch(e){toast(decodeURIComponent(n)+'：'+(/timeout|超时|HTTP 50[34]/i.test(e.message)?'超时':e.message))}btn.disabled=false;renderNodes()}
 
 // 从订阅删除的节点：查看、单个恢复、全部恢复（按节点名恢复，不按序号：STATE 每 15 秒刷新，序号可能已指向别的节点）
 function showRemoved(n){RMV=decodeURIComponent(n);renderRemoved();$('#sub-removed').scrollIntoView({behavior:'smooth',block:'nearest'})}
@@ -2989,6 +3002,7 @@ async function restoreNodes(n,btn){const s=STATE.subs.find(x=>x.name===RMV);if(!
 async function loadRules(){loadScenes();  // 场景卡不依赖 STATE，先发请求，不等 loadState
   try{await loadState()}catch(e){return toast(e.message)}
   $('#r-target').innerHTML=STATE.groups.concat(['DIRECT','REJECT']).map(g=>`<option>${esc(g)}</option>`).join('');
+  const rt=$('#r-type');if(rt&&![...rt.options].some(o=>o.value==='IP-CIDR6')){const o=document.createElement('option');o.textContent='IP-CIDR6';rt.appendChild(o)}  // 规则页补 IP-CIDR6 入口（模板下拉里没有）
   $('#myrules').innerHTML=STATE.rules.map((r,i)=>`<tr><td class="w">${esc(r)}</td><td style="text-align:right"><button class="btn r sm" onclick="delRule(${jsq(r)})">删除</button></td></tr>`).join('')||'<tr><td class="mut">暂无自定义规则</td></tr>';
   $('#r-bulk').value=STATE.rules.join('\n');
   loadRCheck();
@@ -3017,7 +3031,7 @@ async function saveRules(rules){if(rulesBusy())return;RULES_BUSY=true;
     const w=$('#r-warn');if(w)w.innerHTML='<div class="bad small">'+esc(errText(e))+'</div>'+warnHTML(e.data)}
   RULES_BUSY=false;loadRules()}
 function addRule(){if(rulesBusy())return;const t=$('#r-type').value,v=$('#r-val').value.trim(),g=$('#r-target').value;if(!v)return toast('请填写内容');
-  let r=`${t},${v},${g}`;if(['IP-CIDR','GEOIP'].includes(t))r+=',no-resolve';$('#r-val').value='';saveRules(STATE.rules.concat([r]))}
+  let r=`${t},${v},${g}`;if(['IP-CIDR','IP-CIDR6','GEOIP'].includes(t))r+=',no-resolve';$('#r-val').value='';saveRules(STATE.rules.concat([r]))}
 // 按规则内容删除（不按序号）：STATE 每 15 秒在后台刷新而列表不重画，别的窗口改过规则后序号会指向另一条规则
 function delRule(v){const r=STATE.rules.slice(),i=r.indexOf(v);if(i<0){toast('该规则已不存在，列表已刷新');return loadRules()}if(!confirm('删除规则 '+v+'？'))return;r.splice(i,1);saveRules(r)}
 // 批量编辑是整体替换：清空文本框再保存会删掉全部自定义规则，先确认
@@ -3054,8 +3068,8 @@ async function routeVerify(){const t=$('#rt-target').value.trim();if(!t)return t
 // 场景规则优先级（规则页）：拖动 ≡ 排序（越靠上越先匹配）、开关、AI / 流媒体出口组、点开追加域名。
 // 保存走 /api/honk/preset（只提交场景相关字段），后端按顺序生成 routing 并重载核心
 const SC_UI={
-  private:['局域网与私有地址直连','自动放行内网设备与面板端口，防止环路失联','主体（内网 IP 10/8、172.16/12、192.168/16、100.64/10 等与 geosite:private）位置固定在场景规则之前、始终直连防失联，拖动只改变下方追加域名的顺序；开关控制 geosite:private 域名直连。','direct'],
-  ads:['广告域名拦截','屏蔽常见追踪器与广告请求，保持页面清爽','订阅的广告小列表（默认四源：秋风广告+隐私 + AdAway + AdGuard Popup（悬浮弹窗）+ EasyList China，均可在下方「广告列表管理」里单独开关）内联拦截（DNS 与流量），白名单作为例外不改变出口；单列表超过 2 万条自动跳过。主体位置固定在场景规则之前，拖动只改变追加域名的顺序；这里追加的域名直接拦截。','block'],
+  private:['局域网与私有地址直连','自动放行内网设备与面板端口，防止环路失联','主体（内网 IP 10/8、172.16/12、192.168/16、100.64/10 等与 geosite:private）按拖动顺序生成：拖到「中国大陆直连」之后，国内 IP 段先命中直连、其余内网段仍靠本条放行；关掉开关则不生成主体（分流预设关闭时仍保留局域网直连防失联）。','direct'],
+  ads:['广告域名拦截','屏蔽常见追踪器与广告请求，保持页面清爽','订阅的广告小列表（默认四源：秋风广告+隐私 + AdAway + AdGuard Popup（悬浮弹窗）+ EasyList China，均可在下方「广告列表管理」里单独开关）内联拦截（DNS 与流量），白名单作为例外不改变出口；单列表超过 2 万条自动跳过。主体按拖动顺序生成：拖到「中国大陆直连」之后，属于 geosite:cn 的广告域名会被国内直连先命中（流量层漏拦，DNS 层仍可拦），建议保持在它之前；这里追加的域名直接拦截。','block'],
   quic:['屏蔽海外 UDP 443（QUIC）','迫使浏览器回退 TCP，提升视频加载稳定性','非国内 IP 的 UDP 443 拦截。端口规则，不能追加域名；不受分流预设开关影响。',''],
   ai:['AI 服务专用分流','OpenAI、Claude、Gemini 等大模型走指定策略组','geosite:openai / anthropic / google-gemini / category-ai-!cn，chatgpt.com、claude.ai、claude.com、gemini.google.com、cursor.com 等。','target'],
   media:['国际流媒体解锁','Netflix、YouTube、Disney+、Spotify 走指定流媒体策略组','geosite:youtube / netflix / disney / spotify / bahamut。出口选「默认」时 YouTube、Netflix 各走自己的组，其余走 🎬 其他流媒体。','target'],
@@ -3099,13 +3113,16 @@ function scName(k){return SC_N[k]||(SC.svc[k]?SC.svc[k][1]:k)}
 function renderScOrderNote(order){const el=$('#sc-order-note');if(!el)return;const c=SC.cfg||{};
   const eff=c.scenario_order_effective||c.effective_order||c.generated_order||SC.effective_order;
   const notes=[];
+  // 后端按拖动顺序生成（private/ads 主体也跟随拖动），只有 Google/Telegram 固定排在国内直连前；
+  // 旧文案称主体位置固定，与实际生成不符，ads 拖到 china 后被影子也没有警告
   if(Array.isArray(eff)&&eff.length&&eff.join()!==order.join())
-    notes.push('拖动顺序与实际生成顺序不同，实际命中顺序为：'+eff.map(scName).join(' → ')+'（局域网 / 广告主体固定在前，AI / 流媒体 / 服务集强制在中国大陆直连之前）');
-  else{const ci=order.indexOf('china');
-    if(ci>=0&&order.slice(ci+1).some(k=>k==='ai'||k==='media'||k.startsWith('svc:')))
-      notes.push('AI / 流媒体 / 服务集会被强制排到「中国大陆直连」之前生成，与当前拖动顺序不同（防国内直连影子掉国外域名）');
-    for(const k of ['private','ads'])if(order.indexOf(k)>0)
-      notes.push('「'+scName(k)+'」主体固定在场景规则之前，拖到后面也只改变其追加域名的顺序');}
+    notes.push('拖动顺序与实际生成顺序不同，实际命中顺序为：'+eff.map(scName).join(' → '));
+  const ci=order.indexOf('china');
+  if(ci>=0){
+    if(order.indexOf('ads')>ci)notes.push('「广告拦截」在「中国大陆直连」之后：属于 geosite:cn 的广告域名会被国内直连先命中，流量层漏拦（DNS 层仍可拦），建议拖到它之前');
+    if(order.indexOf('private')>ci)notes.push('「局域网直连」在「中国大陆直连」之后：内网段靠国内直连兜底的部分没问题，但 geosite:private 域名可能先被其他场景命中，建议拖到前面');
+    const after=order.slice(ci+1).filter(k=>k==='ai'||k==='media'||k.startsWith('svc:'));
+    if(after.length)notes.push(after.map(scName).join('、')+' 在「中国大陆直连」之后：其中属于 geosite:cn / geoip:cn 的域名与 IP 会被国内直连先命中，不走上面选的出口组')}
   const ws=warnList(c).concat(warnList(SC.raw||{}));
   el.innerHTML=[...new Set(notes)].map(x=>'<div class="warn small" style="margin-bottom:6px">'+esc(x)+'</div>').join('')+warnHTML({warnings:ws})}
 function renderScenes(){const c=SC.cfg,sc=c.scenarios||{},ex=c.scenario_extra||{},el=$('#sc-list');
@@ -3117,7 +3134,7 @@ function renderScenes(){const c=SC.cfg,sc=c.scenarios||{},ex=c.scenario_extra||{
       <div class="sc-main" onclick="scToggleOpen('${k}')">
         <span class="sc-h" title="按住拖动排序" onpointerdown="scDrag(event)" onclick="event.stopPropagation()">≡</span>
         <span class="sc-i num0">${i+1}</span>
-        <span class="sc-t"><b>${esc(u[0])}</b>${(k==='private'||k==='ads')?' <span class="tag" title="主体规则位置固定在场景规则之前，拖动只改变追加域名顺序">主体固定在前</span>':''}${n?` <span class="tag">+${n}</span>`:''}<span class="sc-d">${esc(u[1])}</span></span>
+        <span class="sc-t"><b>${esc(u[0])}</b>${n?` <span class="tag">+${n}</span>`:''}<span class="sc-d">${esc(u[1])}</span></span>
         ${u[3]==='target'?scTargetSel(k):''}
         <label class="sw" onclick="event.stopPropagation()"><input type="checkbox" aria-label="${esc(u[0])}" ${on?'checked':''} onchange="scSetOn('${k}',this.checked)"><span></span></label>
         <span class="sc-c">›</span></div>
@@ -3353,12 +3370,12 @@ async function loadStats(){loadOutbounds();try{STATS=await api('/api/stats');awa
   setNum($('#st-peak'),sm.peak?fmt(sm.peak.up+sm.peak.down):'-');$('#st-peak-d').textContent=sm.peak?sm.peak.date.slice(5).replace('-','/')+(sm.avg?` · 日均的 ${((sm.peak.up+sm.peak.down)/sm.avg).toFixed(1)} 倍`:''):'-';
   document.querySelectorAll('#st-period button').forEach(b=>{const on=b.dataset.p===ST_P;b.classList.toggle('on',on);b.setAttribute('aria-pressed',String(on));b.onclick=()=>{ST_P=b.dataset.p;loadStats()}});
   const p=STATS[ST_P]||{},arp=STATS.arp||{};
-  // 占比按本表各行合计算（明细不含存活不足 5 秒的短连接，用总量当分母会对不上；两张表各自加起来是 100%）
+  // 占比分母用后端全量 *_total（明细只回前 100，拿截断列表求和占比虚高；明细与总量口径差短连接，故不拿 up+down 当分母）
   const share0=tot=>v=>`<td class="num shr"><span>${pctTxt(v,tot)}</span><i style="--w:${tot?Math.min(100,v/tot*100).toFixed(2):0}%"></i></td>`;
-  const rowsTot=a=>(a||[]).reduce((t,[,u,d])=>t+(+u||0)+(+d||0),0);let share=share0(rowsTot(p.dev));
-  const none='<tr><td colspan="5"><div class="empty"><div class="et">暂无数据</div><div class="mut small">有连接经过旁路由后，每 5 秒累计一次</div></div></td></tr>';
+  const rowsTot=a=>(a||[]).reduce((t,[,u,d])=>t+(+u||0)+(+d||0),0);let share=share0(p.dev_total||rowsTot(p.dev));
+  const none='<tr><td colspan="5"><div class="empty"><div class="et">暂无数据</div><div class="mut small">有连接经过旁路由后，每 2 秒累计一次</div></div></td></tr>';
   $('#st-dev').innerHTML=(p.dev||[]).map(([n,u,d])=>`<tr><td class="w">${devCell(n)}${!dname(n)&&arp[n]?'<div class="mut" style="font-size:11px">'+esc(arp[n])+'</div>':''}</td><td class="num">${fmt(u)}</td><td class="num">${fmt(d)}</td><td class="num"><b>${fmt(u+d)}</b> <button class="icon" style="font-size:12px;padding:0 6px;margin-left:4px" title="设置备注" aria-label="设置备注" onclick="editDev(${jsq(n)})">✎</button></td>${share(u+d)}</tr>`).join('')||none;
-  share=share0(rowsTot(p.node));
+  share=share0(p.node_total||rowsTot(p.node));
   $('#st-node').innerHTML=(p.node||[]).map(([n,u,d])=>`<tr><td class="w">${esc(n)}</td><td class="num">${fmt(u)}</td><td class="num">${fmt(d)}</td><td class="num"><b>${fmt(u+d)}</b></td>${share(u+d)}</tr>`).join('')||none;
   drawDays()}
 // 每日流量：堆叠柱（下载在下、上传在上）、左侧刻度 + 水平网格、虚线日均线、今天的柱高亮；悬停 / 点按显示当天读数
@@ -3666,7 +3683,7 @@ function honkNote(j){const cfg=j.honk_cfg||{preset:true};
   +'<span class="small">容差（ms）</span><input id="honk-tol" type="number" min="0" max="1000" value="'+(cfg.tolerance==null?20:cfg.tolerance)+'" style="width:80px">'
   +'<button class="btn g sm" onclick="honkPreset()">保存测速设置</button></div>'
   +'<div class="mut small">全部节点直接进组：服务组 / 地区组 / 节点选择等自动组范围内全部节点都进核心 urltest（故障转移 / 负载均衡同样全进、不裁剪），核心每轮测速检查全部成员选最低延迟；节点卡综合分只显示、不决定入组。名单只在订阅更新 / 保存设置时变，不再周期换血热重载。</div>'
-  +'<div class="mut small">最低延迟（urltest）每隔测速间隔测一轮，按滑动平均（上次平均 + 本次）÷ 2 排序，别的节点比当前节点快过容差才切换。切换只影响新连接，已建立的视频、游戏、下载不会断；容差太大会出现「明明有更低延迟的节点却不用」（旧默认 50 ms 就会这样），太小出口 IP 换得勤。默认 60 秒 / 20 ms。</div>'
+  +'<div class="mut small">最低延迟（urltest）每隔测速间隔测一轮，按滑动平均（上次平均 + 本次）÷ 2 排序，别的节点比当前节点快过容差才切换。切换只影响新连接，已建立的视频、游戏、下载不会断；容差太大会出现「明明有更低延迟的节点却不用」（旧默认 50 ms 就会这样），太小出口 IP 换得勤。默认 600 秒 / 20 ms。</div>'
   +'<div class="row mt" style="gap:8px;flex-wrap:wrap"><label class="small"><input type="checkbox" id="honk-dnscache" '+(cfg.dns_cache===false?'':'checked')+'> DNS 乐观缓存</label>'
   +'<span class="small">缓存时长（秒）</span><input id="honk-dnsttl" type="number" min="0" max="86400" value="'+(cfg.dns_cache_ttl==null?600:cfg.dns_cache_ttl)+'" style="width:80px">'
   +'<span class="small">国外 DNS</span><select id="honk-dnsmode"><option value="doh"'+(cfg.dns_remote_mode==='udp'?'':' selected')+'>DoH（稳）</option><option value="udp"'+(cfg.dns_remote_mode==='udp'?' selected':'')+'>UDP（快，需节点支持 UDP）</option></select>'
@@ -3696,7 +3713,9 @@ const HIST={up:[],down:[]},HIST_N=300;
 // 打开页面时用内核记录的近 5 分钟流量补满曲线（honk 原生接口 /runtime/traffic/history），不再从空白开始；
 // 顺带取近 10 分钟核心内存峰值放进内存的悬停提示。内核没开原生接口时静默跳过
 let MEM_PEAK=0;
-async function prefillHist(){try{const j=await api('/api/honk/history');const t=(j.traffic||[]).slice(-HIST_N);
+async function prefillHist(){try{const j=await api('/api/honk/history');
+    // 内核采样间隔 step 秒/点：按 step 展开成每秒一点再截 300，旧写法忽略 step，横轴时长标错 step 倍
+    const rep=Math.max(1,Math.round(+j.step||1)),t=(j.traffic||[]).flatMap(x=>Array(rep).fill(x)).slice(-HIST_N);
     if(t.length&&HIST.up.length<t.length){HIST.up.splice(0,0,...t.slice(0,t.length-HIST.up.length).map(x=>x.up||0));HIST.down.splice(0,0,...t.slice(0,t.length-HIST.down.length).map(x=>x.down||0));
       HIST.up.splice(0,Math.max(0,HIST.up.length-HIST_N));HIST.down.splice(0,Math.max(0,HIST.down.length-HIST_N));if(TAB==='概览')drawChart()}
     MEM_PEAK=Math.max(0,...(j.memory||[]).map(x=>x.rss||0))}catch(e){}}
@@ -3736,15 +3755,16 @@ function renderConflicts(){const el=$('#r-conflicts');if(!el)return;
   el.innerHTML=(cs.length?cs.map(x=>`<div class="warn small">⚠ <code>${esc(x.rule||'')}</code>：${esc(x.note||'')}</div>`).join(''):'')+warnHTML(RCHK)}
 // 设置扩展
 function fillSettings(){$('#tests').value=(STATE.tests||[]).map(t=>t.name+'|'+t.url).join('\n');
-  $('#sub-int').value=String(STATE.sub_interval||86400);if(typeof fillSubSched==='function')fillSubSched();
+  const _si=$('#sub-int');if(_si&&![..._si.options].some(o=>o.value==='0'))_si.insertAdjacentHTML('afterbegin','<option value="0">关闭（不自动更新）</option>');
+  if(_si)_si.value=String(STATE.sub_interval==null?86400:STATE.sub_interval);if(typeof fillSubSched==='function')fillSubSched();
   $('#tg-token').value=STATE.tg_token||'';$('#tg-chat').value=STATE.tg_chat||''}
 async function saveSettings(o,msg){try{toast('保存中…');const j=await api('/api/settings','PUT',o);if(j&&j.ok===false)throw Object.assign(new Error(j.message||'保存失败'),{data:j});toastRes(j,msg||j.message);STATE_VER=-1;await loadState();fillSettings()}catch(e){toast(errText(e));throw e}}
 function saveTests(){const t=$('#tests').value.split('\n').map(l=>l.split('|')).filter(a=>a.length>=2&&a[1].trim().startsWith('http')).map(a=>({name:a[0].trim(),url:a.slice(1).join('|').trim()}));
   if(!t.length)return toast('格式：名称|网址');saveSettings({tests:t},'已保存').then(()=>testSites(1)).catch(()=>{})}
 function saveGroupOpts(){saveSettings({sub_interval:+$('#sub-int').value},'已应用').catch(()=>{})}
-async function backup(){try{const j=await api('/api/backup');const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(j,null,2)],{type:'application/json'}));
+async function backup(){if(!confirm('⚠️ 备份含敏感信息：订阅链接（含面板登录 token）、手动节点密码、Telegram Token。拿到备份文件等于拿到全部节点，请勿外发或上传网盘。继续下载？'))return;try{const j=await api('/api/backup');const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(j,null,2)],{type:'application/json'}));
   a.download='shunt-backup-'+new Date().toISOString().slice(0,10)+'.json';a.click()}catch(e){toast(e.message)}}
-async function restore(){const inp=$('#restore-file'),f=inp.files[0];inp.value='';if(!f)return;if(!confirm(`用「${f.name}」恢复设置？当前设置会先保存为配置快照。`))return;try{const j=JSON.parse(await f.text());const r=await api('/api/restore','POST',j);toast(r.message);loadState().then(fillSettings)}catch(e){toast('恢复失败：'+e.message)}}
+async function restore(){const inp=$('#restore-file'),f=inp.files[0];inp.value='';if(!f)return;if(!confirm(`用「${f.name}」恢复设置？备份含订阅链接、节点密码等敏感信息，请确认文件来源可信。当前设置会先保存为配置快照。`))return;try{const j=JSON.parse(await f.text());const r=await api('/api/restore','POST',j);toast(r.message);loadState().then(fillSettings)}catch(e){toast('恢复失败：'+e.message)}}
 let _rz=0;addEventListener('resize',()=>{clearTimeout(_rz);_rz=setTimeout(()=>{drawChart();if(TAB==='统计')drawDays()},120)});
 async function start(){
   try{await loadState()}catch(e){if(e.message==='未登录')return;toast('面板服务连接失败：'+e.message)}
@@ -3777,12 +3797,12 @@ function spdCard(k){const el=$('#spd-'+k+' .spb');if(!el||!SPD)return;const run=
     const st=SPD.phase==='download'?`下载中 · ${lv.mb} MB${lv.src?' · '+esc(lv.src):''}`:SPD.phase==='connect'?'连接下载源…':'测延迟…';
     el.innerHTML=`<div class="spv ${spdCls(lv.mbps)}">${SPD.phase==='download'?lv.mbps:'--'}<small>Mbps</small></div>
       <div class="spbar"><i style="width:${pg}%"></i></div><div class="mut small">${st}${lv.ms!=null?` · 延迟 ${dtxt(lv.ms)}`:''}</div>`;return}
-  const wait=SPD.running&&!run&&SPD.kind==='cn'&&k==='intl';
+  const wait=SPD.running&&!run&&SPD.kind==='cn'&&k==='intl';const warn=r&&r.warn?`<div class="warn small">${esc(r.warn)}</div>`:'';
   if(!r){el.innerHTML=`<div class="spv mut">--<small>Mbps</small></div><div class="spbar"></div><div class="mut small">${wait?'等待国内测速完成…':'还没有测速'}</div>`;return}
   el.innerHTML=(r.ok?`<div class="spv ${spdCls(r.mbps)}">${r.mbps}<small>Mbps</small></div><div class="spbar"><i style="width:100%"></i></div>
     <div class="spm"><span><b>${r.peak}</b> 峰值 Mbps</span><span><b>${dtxt(r.ms)}</b> 延迟</span><span><b>${r.mb} MB</b> 已下载</span></div>
     <div class="mut small">${esc(r.src||'')}${r.conns?' · '+r.conns+' 条连接':''} · ${ago(r.t)}${wait?' · 等待国内测速完成…':''}</div>`
-    :`<div class="spv bad">失败</div><div class="spbar"></div><div class="bad small w">${esc(r.error||'')}</div><div class="mut small">${ago(r.t)}</div>`)+spdTrendHtml(k)}
+    :`<div class="spv bad">失败</div><div class="spbar"></div><div class="bad small w">${esc(r.error||'')}</div><div class="mut small">${ago(r.t)}</div>`)+warn+spdTrendHtml(k)}
 function renderSpeed(){if(!SPD)return;spdCard('cn');spdCard('intl');
   document.querySelectorAll('section[data-tab="测速"] button').forEach(b=>b.disabled=SPD.running);
   const h=SPD.hist||[],hm=Math.max(1,...h.map(r=>r.ok?+r.peak||+r.mbps||0:0));$('#spd-hist').innerHTML=h.length?h.map(r=>`<tr><td class="num0">${spdTime(r.t)}</td><td><span class="tag">${SPD_K[r.kind]||esc(r.kind)}</span></td>
@@ -3923,10 +3943,6 @@ function renderOvTopo(){const el=$('#ovtp-body'),sub=$('#ovtp-sub');if(!el)retur
 // 界面小工具：空状态按钮的跳转、设置项定位、快捷键提示（Mac 显示 ⌘K）
 // 「添加订阅」：去订阅页，滚到添加表单并聚焦名称框
 function goAddSub(){go('订阅');setTimeout(()=>{const n=$('#sub-name');if(!n)return;n.scrollIntoView({block:'center'});n.focus({preventScroll:true})},120)}
-// 定位到设置页的某一项（只滚动、高亮，不点击；goUpd 会点按钮，用在「检查更新」）
-function goSet(id){go('设置');setTimeout(()=>{const b=$('#'+id),g=b&&b.closest('[data-sg]');if(!b)return;
-  if(g&&g.dataset.sg!==SG){SG=g.dataset.sg;localStorage.setItem('mp_sg',SG);renderSG()}
-  const c=b.closest('.card')||b;c.scrollIntoView({block:'center'});c.classList.add('flash');setTimeout(()=>c.classList.remove('flash'),1600)},150)}
 const IS_MAC=/Mac|iPhone|iPad/.test(navigator.platform||navigator.userAgent||'');
 {const k=$('#cmdk-kbd');if(k)k.textContent=IS_MAC?'⌘K':'Ctrl K'}
 // 命令面板（Ctrl+K / ⌘K，或顶栏「搜索」）：跳转页面、搜索节点并切换、切换策略组选中、常用操作（重载配置、重启核心、切换模式等）。
@@ -4011,8 +4027,6 @@ function setNum(el,txt,suf){if(!el)return;const [n,u]=numParts(txt),unit=u+(suf|
 function setRing(id,p,cls,label,unit){const r=$(id);if(!r)return;p=Math.max(0,Math.min(1,+p||0));
   r.style.setProperty('--p',p.toFixed(3));r.classList.toggle('zero',p<=0);['ok','warn','bad','mut','pri'].forEach(k=>r.classList.toggle(k,k===(cls||'pri')));
   if(label!==undefined){const t=r.querySelector('.rv');if(t)t.textContent=label}if(unit!==undefined){const u=r.querySelector('small');if(u)u.textContent=unit}}
-let CONN_PEAK=64;
-function ringConns(n){n=+n||0;CONN_PEAK=Math.max(CONN_PEAK,Math.ceil(n*1.25/16)*16);setRing('#rg-conn',n/CONN_PEAK,n>CONN_PEAK*.85?'warn':'pri')}
 // 出口链路图：设备 → 分流组 → 节点 → 出口 IP（链路来自 nowChain，IP 来自「当前出口」卡片已显示的内容）
 const RT_ICO={dev:'<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',grp:'<path d="M12 3 3 8l9 5 9-5-9-5z"/><path d="m3 13 9 5 9-5"/>',
   node:'<circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>',exit:'<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>'};
