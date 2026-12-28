@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "10.2.8"
+PANEL_VERSION = "10.2.9"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -414,7 +414,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "10.2.8"
+PANEL_VERSION = "10.2.9"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 # 地区代码大小写不敏感：hk01/sg01/us01/tw01/jp38 这类小写命名也是对应地区节点
 # （以前只有 jp 修过，其余小写代码全漏判「其他」，进不了媒体/AI 范围）。
@@ -5413,11 +5413,27 @@ def honk_group_tags(d):
 
 
 
+_AB_READ_CACHE = {}  # fn → ((mtime_ns, size), (frozenset, frozenset))：列表没变不重读重解析（v10.2.9）
+
+
 def _honk_ab_read(fn):
-    """读广告拦截合成文件（+.a.com 后缀 / a.com 精确）→ (suffix set, exact set)；不存在为空"""
+    """读广告拦截合成文件（+.a.com 后缀 / a.com 精确）→ (suffix set, exact set)；不存在为空。
+    按文件 mtime+size 缓存解析结果：每次保存/订阅更新生成配置都要读 16 个列表文件，
+    文件没变时直接复用；列表更新/删除改了 mtime 或文件消失，缓存自动失效。
+    返回副本，调用方合并/修改不污染缓存"""
+    path = os.path.join(AB_DIR, fn)
+    try:
+        st = os.stat(path)
+        key = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        _AB_READ_CACHE.pop(fn, None)
+        return set(), set()
+    hit = _AB_READ_CACHE.get(fn)
+    if hit is not None and hit[0] == key:
+        return set(hit[1][0]), set(hit[1][1])
     suf, ex = set(), set()
     try:
-        with open(os.path.join(AB_DIR, fn), encoding="utf-8", errors="ignore") as f:
+        with open(path, encoding="utf-8", errors="ignore") as f:
             for line in f:
                 line = line.strip().lower()
                 if line.startswith("+."):
@@ -5429,7 +5445,11 @@ def _honk_ab_read(fn):
                     if d:
                         ex.add(d)
     except OSError:
-        pass
+        _AB_READ_CACHE.pop(fn, None)
+        return set(), set()
+    if len(_AB_READ_CACHE) > 64:
+        _AB_READ_CACHE.clear()
+    _AB_READ_CACHE[fn] = (key, (frozenset(suf), frozenset(ex)))
     return suf, ex
 
 
@@ -5583,9 +5603,20 @@ def _honk_suffix_boundary(text):
     out = []
     for line in text.split("\\n"):
         if "domain(" in line and not line.lstrip().startswith("#"):
-            line = _ROUTE_DOMAIN_RX.sub(_honk_route_domain_call, line)
+            if len(line) > 512:  # 广告大集的长行每次生成都一样，缓存改写结果（v10.2.9）
+                hit = _SUFFIX_LINE_CACHE.get(line)
+                if hit is None:
+                    if len(_SUFFIX_LINE_CACHE) > 256:
+                        _SUFFIX_LINE_CACHE.clear()
+                    hit = _SUFFIX_LINE_CACHE[line] = _ROUTE_DOMAIN_RX.sub(_honk_route_domain_call, line)
+                line = hit
+            else:
+                line = _ROUTE_DOMAIN_RX.sub(_honk_route_domain_call, line)
         out.append(line)
     return "\\n".join(out)
+
+
+_SUFFIX_LINE_CACHE = {}
 
 
 def _honk_ab_args(domains):
@@ -5594,6 +5625,10 @@ def _honk_ab_args(domains):
     同一集合内删掉不改变匹配结果（白名单/例外/$important 各集合独立归一，优先级不变）。
     四万多条订阅列表里大量是同父域子域，归一后规则数明显减少、核心匹配更快。"""
     suf, ex = domains
+    cache_key = (frozenset(suf), frozenset(ex))  # 同一域名集 routing/DNS/例外多处重复归一，缓存（v10.2.9）
+    hit = _AB_ARGS_CACHE.get(cache_key)
+    if hit is not None:
+        return list(hit)
     suf = {x for x in suf if x}
     keep = set()
     for x in suf:
@@ -5609,7 +5644,14 @@ def _honk_ab_args(domains):
         if any(".".join(parts[i:]) in keep for i in range(0, len(parts) - 1)):
             continue  # suffix 已覆盖（含同名）
         ex_keep.add(x)
-    return ["suffix: " + x for x in sorted(keep)] + ["full: " + x for x in sorted(ex_keep)]
+    out = ["suffix: " + x for x in sorted(keep)] + ["full: " + x for x in sorted(ex_keep)]
+    if len(_AB_ARGS_CACHE) > 64:
+        _AB_ARGS_CACHE.clear()
+    _AB_ARGS_CACHE[cache_key] = tuple(out)
+    return out
+
+
+_AB_ARGS_CACHE = {}
 
 
 def _honk_ab_union(*sets):
@@ -17376,9 +17418,9 @@ import copy, re, time
 
 from . import stats
 from .base import GROUP_TYPES, G_AUTO, G_MANUAL, G_OTHER, G_SEL, G_STREAM, GROUPS_CFG_DEAD, PRIMARY_REGIONS, REGIONS, test_url
-from .data import auto_name, lb_names, load, update
+from .data import _data_key, auto_name, config_version, lb_names, load, update
 from .links import add_links
-from .groups import all_node_names, builtin_member_names, clean_custom_group, clean_keywords, gcfg, honk_groups, kw_match, region_plan, rx
+from .groups import all_node_names, builtin_member_names, clean_custom_group, clean_keywords, gcfg, honk_groups, kw_match, provider_nodes, provider_rev, region_plan, rx
 from .core import conns_snapshot, last_warnings, refresh_regions, reload_core
 from .latency import RETEST, proxies_merged, px_slim
 from .stats import arp_table
@@ -17389,11 +17431,25 @@ from .devices import device_map, read_leases
 from .update_guard import rename_policy
 from .webapi_base import api_route, validate_groups
 
+_GROUPS_CACHE = {}  # {"v": ((config_version, provider_rev), payload)}
+
 
 class NodesAPI:
     """路由处理方法：@api_route 在类定义时登记到 ROUTES，方法里的 self 是 webapi.H 的实例"""
 
     def groups_info(self):
+        # 数据版本缓存（v10.2.9）：配置保存自增 config_version、订阅节点名单变化推进
+        # provider_rev，两者都没变时直接返回上次组装结果，不再每次全量组装（22.6ms→约 2ms）
+        provider_nodes()
+        key = (config_version(), provider_rev(), _data_key())  # 外部改 data.json 也失效
+        hit = _GROUPS_CACHE.get("v")
+        if hit is not None and hit[0] == key:
+            return self.send(200, hit[1])
+        payload = self._groups_payload()
+        _GROUPS_CACHE["v"] = (key, payload)
+        return self.send(200, payload)
+
+    def _groups_payload(self):
         d = load()
         names = all_node_names(d)
         plan = region_plan(d, names, [s["name"] for s in d.get("subs") or []])
@@ -17442,14 +17498,14 @@ class NodesAPI:
         _fixed = [hc["proxy_node"]] + list(hc["group_nodes"].values())
         for _fn in dict.fromkeys(x for x in _fixed if x and names and x not in names):
             gwarn.append(f"固定节点「{_fn}」已不存在，切换该组策略时会自动清除，也可手动取消固定")
-        return self.send(200, {"cfg": cfg, "warnings": gwarn, "region_groups": d["region_groups"], "custom": d["custom_groups"],
+        return {"cfg": cfg, "warnings": gwarn, "region_groups": d["region_groups"], "custom": d["custom_groups"],
                                "regions": regions, "groups": gnames, "manual": names, "nodes": names,
                                "meta": meta, "core": "honk", "types": GROUP_TYPES,
                                "builtin": builtin, "honk_policies": list(HONK_POLICIES),
                                "proxy_policy": hc["proxy_policy"], "proxy_scope": hc["proxy_scope"], "proxy_node": hc["proxy_node"],
                                "group_policies": gp, "group_nodes": gn,
                                "region_names": [r[0] for r in REGIONS], "primary": PRIMARY_REGIONS, "selector": gnames,
-                               "test_url": test_url(d)})
+                               "test_url": test_url(d)}
 
     def save_proxy_policy(self, b):
         """🚀 节点选择 / 内置组策略切换：保存后重新生成 config.dae 并重载核心（校验失败自动撤销）。
@@ -19482,7 +19538,14 @@ class H(NodesAPI, SubsAPI, RulesAPI, SysAPI, NativeAPI, BaseHTTPRequestHandler):
         pass
 
     def gzip_ok(self):
-        return "gzip" in (self.headers.get("Accept-Encoding") or "")
+        # 解析 Accept-Encoding：gzip;q=0 是明确拒绝压缩，不能只看子串（v10.2.9 核实：
+        # index.html 本就有 gzip+ETag+no-cache，测量时未带 Accept-Encoding 才显得未压缩）
+        for part in (self.headers.get("Accept-Encoding") or "").split(","):
+            name, _, params = part.strip().partition(";")
+            if name.strip().lower() in ("gzip", "*"):
+                q = params.replace(" ", "").lower()
+                return not q.startswith("q=0") or q not in ("q=0", "q=0.0", "q=0.00", "q=0.000")
+        return False
 
     def sec_headers(self):
         self.send_header("X-Frame-Options", "SAMEORIGIN")  # 防点击劫持
@@ -19519,7 +19582,8 @@ class H(NodesAPI, SubsAPI, RulesAPI, SysAPI, NativeAPI, BaseHTTPRequestHandler):
         if not f:
             return self.send(404, {"message": "not found"})
         raw, gz, etag, ctype = f
-        if self.headers.get("If-None-Match") == etag:  # 浏览器已有最新版本，不再传输
+        inm = [x.strip().removeprefix("W/") for x in (self.headers.get("If-None-Match") or "").split(",")]
+        if etag in inm or "*" in inm:  # 浏览器已有最新版本，不再传输（ETag 是内容哈希，面板更新后必变）
             self.send_response(304)
             self.send_header("ETag", etag)
             self.send_header("Cache-Control", "no-cache")
