@@ -1953,9 +1953,15 @@ async function doLogin(ev){if(ev)ev.preventDefault();const b=$('#login-btn'),m=$
   try{const j=await api('/api/auth/login','POST',{password:$('#login-pw').value});if(j.password_warn)alert(j.password_warn);location.reload()}catch(e){m.textContent=e.message;b.disabled=false;$('#login-pw').select()}}
 async function logout(){try{await api('/api/auth/logout','POST')}catch(e){}location.reload()}
 // 允许外网 / 额外域名访问却没有设置密码：顶部一直显示提醒；设置页显示密码状态
+let NOPW_SHOW=false,NOPW_DONE=false;
 function authUI(){const a=STATE.auth||{},w=$('#auth-warn');
-  // 常驻提醒：外网暴露 warn、无密码 no_password_warn、旧短密码/旧哈希 password_warn 都常驻展示，不只在登录时闪一下
-  const warns=[a.warn,a.no_password_warn,a.password_warn].filter(Boolean);
+  // 无密码提醒只提示一次：首次显示 12 秒后自动隐藏，本地标记已看过，刷新/重开不再显示（设了密码后端不发此字段，自然不显示）
+  // 外网暴露 warn、旧短密码/旧哈希 password_warn 仍常驻展示
+  if(a.no_password_warn&&!NOPW_DONE){NOPW_DONE=true;
+    let seen=false;try{seen=localStorage.getItem('mp_nopw_seen')==='1'}catch(e){}
+    if(!seen){NOPW_SHOW=true;try{localStorage.setItem('mp_nopw_seen','1')}catch(e){}
+      setTimeout(()=>{NOPW_SHOW=false;authUI()},12000)}}
+  const warns=[a.warn,NOPW_SHOW?a.no_password_warn:'',a.password_warn].filter(Boolean);
   if(w){w.textContent=warns.length?'⚠️ '+warns.join('；'):'';w.classList.toggle('hide',!warns.length)}
   const st=$('#pw-state');if(st){st.textContent=a.enabled?'已设置':'未设置';st.className='tag'+(a.enabled?' ok':'')}
   const cur=$('#pw-cur-row');if(cur)cur.classList.toggle('hide',!a.enabled);const lo=$('#pw-logout');if(lo)lo.classList.toggle('hide',!a.enabled);
