@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "10.2.6"
+PANEL_VERSION = "10.2.7"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -334,9 +334,9 @@ AB_VIDEO_ALLOW += ["wxsnsdy.tc.qq.com", "wxsnsdythumb.wxs.qq.com", "wxsnsdyvip.w
 # 内置预设：按「国内 / 国外 × 视频 / 网页 / 隐私」分组，前端按 cat 分行显示
 BM = "https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/"
 AB_PRESETS = [
-    {"cat": "国内 · 视频 / App", "name": "秋风纯广告（小列表）",
-     "url": "https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/Filters/AWAvenue-Ads-Rule-Adguard-Only.Ads.txt",
-     "dsc": "国内 App 开屏、广告 SDK 纯广告版，有效约 650 条，默认已订阅，可关"},
+    {"cat": "国内 · 视频 / App", "name": "秋风广告+隐私（小列表）",
+     "url": "https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/Filters/AWAvenue-Ads-Rule-Adguard-No.Unwelcome.txt",
+     "dsc": "国内 App 开屏、广告 SDK + 隐私追踪（不含不受欢迎类推送），有效约 900 条，默认已订阅，可关"},
     {"cat": "国内 · 视频 / App", "name": "秋风广告规则（完整版）", "url": "https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/AWAvenue-Ads-Rule.txt",
      "dsc": "完整防护：广告 + 隐私 + 不受欢迎（推送 / PCDN 等），比纯广告版更激进"},
     {"cat": "国内 · 视频 / App", "name": "小米电视广告", "url": BM + "AdvertisingMiTV/AdvertisingMiTV.list", "dsc": "小米电视 / 盒子开机与界面广告"},
@@ -360,7 +360,8 @@ AB_PRESETS = [
     {"cat": "国外 · 隐私", "name": "EasyPrivacy", "url": "https://easylist.to/easylist/easyprivacy.txt", "dsc": "国外统计与追踪"},
     {"cat": "国外 · 隐私", "name": "Frogeye 一方追踪", "url": "https://hostfiles.frogeye.fr/firstparty-trackers.txt",
      "dsc": "伪装成网站子域名的追踪器"}]
-# 默认订阅的最优小列表组合（四源，实测有效条数均 ≤2 万内联上限）：秋风纯广告约 650 条（国内）+ AdAway 约 6540 条（国外）
+# 默认订阅的最优小列表组合（四源，实测有效条数均 ≤2 万内联上限）：秋风广告+隐私约 900 条（国内，No.Unwelcome 版，
+# 广告 671 + 隐私 232，不含不受欢迎类推送；v10.2.7 由纯广告 Only.Ads 升级，存量设备原地换 URL）+ AdAway 约 6540 条（国外）
 # + AdGuard 悬浮弹窗约 1004 条 + EasyList China 约 5800 条（国内网页，rev3 加入）；生成 honk 配置时四源合并去重、
 # 父域吸收后约 1.1 万条量级，白名单（AB_VIDEO_ALLOW）优先。
 # OISD Small（约 6.9 万）、EasyList（约 4.8 万）、CJX Lite（整域名仅 1 条）都不适合，不加。
@@ -368,12 +369,15 @@ AB_PRESETS = [
 AB_SEED = [
     {"name": "AdAway（小列表）", "url": "https://adguardteam.github.io/HostlistsRegistry/assets/filter_2.txt", "rev": 1, "suffix": True},
     {"name": "AdGuard 悬浮弹窗", "url": "https://adguardteam.github.io/HostlistsRegistry/assets/filter_59.txt", "rev": 1, "suffix": True},
-    {"name": "秋风纯广告（小列表）", "rev": 2, "suffix": True,
-     "url": "https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/Filters/AWAvenue-Ads-Rule-Adguard-Only.Ads.txt"},
+    # rev4（v10.2.7）：秋风纯广告（rev2）升级为广告+隐私 No.Unwelcome 版；存量条目由 data.normalize 原地换 URL/名称
+    # （保留 id 与开关状态），删过纯广告的设备不复活，新设备直接订新版
+    {"name": "秋风广告+隐私（小列表）", "rev": 4, "suffix": True,
+     "url": "https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/Filters/AWAvenue-Ads-Rule-Adguard-No.Unwelcome.txt"},
     # rev3（v9.4.41）：国内网页广告联盟（百度联盟 cpro、广点通 gdt、阿里妈妈 tanx 等）前三个小列表都没收，网页悬浮广告漏拦；
     # EasyList China 整域名规则约 5800 条，与现有组合几乎不重叠，仍在单列表 2 万条内联上限内
     {"name": "EasyList China", "url": "https://easylist-downloads.adblockplus.org/easylistchina.txt", "rev": 3, "suffix": True}]
 AB_SEED_REV = max(int(x["rev"]) for x in AB_SEED)
+AB_AW_OLD_URL = "https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/main/Filters/AWAvenue-Ads-Rule-Adguard-Only.Ads.txt"  # rev2 纯广告版，v10.2.7 迁移识别用
 # urltest 切换容差（ms）：honk 按滑动平均选，当前节点只有被快过容差才换。v9.4.43 前默认 50，
 # 实测 120 ms 的节点会一直挡住 80 ms 的节点（用户反馈「延迟最低的不用」）；切换只影响新连接（interrupt_connections
 # 默认关，已建立的连接不断），50 防断流的理由不成立，改 20。保存值恰好是旧默认 50 的设备由 data.normalize 迁移一次（tol_rev）
@@ -410,7 +414,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "10.2.6"
+PANEL_VERSION = "10.2.7"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -558,7 +562,7 @@ import copy, hashlib, json, os, re, secrets, threading, time
 
 from .base import (
     AUTO_SUFFIX, AUTO_TAIL, AUTO_TAIL_OLD, DATA_FILE, DEFAULT, G_AUTO, G_OTHER, G_SEL, LB_PREFIX, LB_SUFFIX, LB_TAIL, LEGACY_AUTO, LOCK,
-    AB_SEED, AB_SEED_REV, GROUPS_CFG_DEAD, PANEL_DIR, TOL_DEFAULT, REGIONS, SCHEMA, TESTS
+    AB_AW_OLD_URL, AB_SEED, AB_SEED_REV, GROUPS_CFG_DEAD, PANEL_DIR, TOL_DEFAULT, REGIONS, SCHEMA, TESTS
 )
 from .ruleutil import dns_policy_of, rule_policy_index
 OLD_PW_KEYS = ("password", "pw_hash", "pw_default")
@@ -717,12 +721,30 @@ def normalize(d):
         d["sched_rev"] = 2
         dirty = True
     ab_rev = int(d.get("ab_rev") or 0)
-    if ab_rev < AB_SEED_REV:  # 默认小列表组合一次性加入：v9.4.20 国外 + 悬浮弹窗（rev1），v9.4.21 补秋风纯广告（rev2），v9.4.41 补 EasyList China（rev3）；
+    if ab_rev < AB_SEED_REV:  # 默认小列表组合一次性加入：v9.4.20 国外 + 悬浮弹窗（rev1），v9.4.21 补秋风纯广告（rev2），
+        # v9.4.41 补 EasyList China（rev3），v10.2.7 秋风升级广告+隐私（rev4，原地换 URL）；
         # 只补 rev 比设备 ab_rev 新的源，已删掉的旧源不回加，用户自定义列表不动
         ab = d.get("adblock") if isinstance(d.get("adblock"), dict) else None
         if ab is not None and isinstance(ab.get("lists"), list):
+            aw_seed = next((x for x in AB_SEED if int(x.get("rev") or 0) == 4), None)
+            had_aw_old = any(isinstance(l, dict) and str(l.get("url") or "") == AB_AW_OLD_URL for l in ab["lists"])
+            if aw_seed and had_aw_old:
+                if any(isinstance(l, dict) and str(l.get("url") or "") == aw_seed["url"] for l in ab["lists"]):
+                    # 用户已手动订过广告+隐私版：去掉旧纯广告条目防重复覆盖，新版开关状态保留
+                    ab["lists"] = [l for l in ab["lists"]
+                                   if not (isinstance(l, dict) and str(l.get("url") or "") == AB_AW_OLD_URL)]
+                else:
+                    # 原地升级：保留 id（缓存文件不孤儿，下次更新覆盖）与 enabled 状态，只换 URL/名称
+                    for l in ab["lists"]:
+                        if isinstance(l, dict) and str(l.get("url") or "") == AB_AW_OLD_URL:
+                            l["url"] = aw_seed["url"]
+                            if str(l.get("name") or "") == "秋风纯广告（小列表）":
+                                l["name"] = aw_seed["name"]
+                            l["suffix"] = True
             have = {str(l.get("url") or "") for l in ab["lists"] if isinstance(l, dict)}
             for seed in AB_SEED:
+                if int(seed.get("rev") or 1) == 4 and ab_rev >= 2 and not had_aw_old:
+                    continue  # 删过秋风纯广告的存量设备：广告+隐私版不复活（新设备 ab_rev<2 正常订）
                 if int(seed.get("rev") or 1) > ab_rev and seed["url"] not in have:
                     entry = {"id": hashlib.md5(seed["url"].encode()).hexdigest()[:8],
                              "name": seed["name"], "url": seed["url"], "enabled": True}
@@ -17065,7 +17087,7 @@ class RulesAPI:
                                "custom_cn_hits": rep["lists"].get("customcn", 0), "custom_proxy_hits": rep["lists"].get("customproxy", 0),
                                "loaded": loaded, "effective": eff["effective"], "scenario_ads": eff["scenario_ads"],
                                "preset": eff["preset"], "warnings": warnings,
-                               # 默认四源（秋风纯广告+AdAway+AdGuard 悬浮弹窗+EasyList China），前端文案按此显示，别再写三源
+                               # 默认四源（秋风广告+隐私+AdAway+AdGuard 悬浮弹窗+EasyList China），前端文案按此显示，别再写三源
                                "default_sources": [x["name"] for x in AB_SEED]})
 
     @api_route("/api/adblock", "PUT")
