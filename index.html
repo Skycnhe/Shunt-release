@@ -3055,7 +3055,7 @@ async function routeVerify(){const t=$('#rt-target').value.trim();if(!t)return t
 // 保存走 /api/honk/preset（只提交场景相关字段），后端按顺序生成 routing 并重载核心
 const SC_UI={
   private:['局域网与私有地址直连','自动放行内网设备与面板端口，防止环路失联','主体（内网 IP 10/8、172.16/12、192.168/16、100.64/10 等与 geosite:private）位置固定在场景规则之前、始终直连防失联，拖动只改变下方追加域名的顺序；开关控制 geosite:private 域名直连。','direct'],
-  ads:['广告域名拦截','屏蔽常见追踪器与广告请求，保持页面清爽','订阅的广告小列表（默认四源：秋风纯广告 + AdAway + AdGuard Popup（悬浮弹窗）+ EasyList China，均可在下方「广告列表管理」里单独开关）内联拦截（DNS 与流量），白名单作为例外不改变出口；单列表超过 2 万条自动跳过。主体位置固定在场景规则之前，拖动只改变追加域名的顺序；这里追加的域名直接拦截。','block'],
+  ads:['广告域名拦截','屏蔽常见追踪器与广告请求，保持页面清爽','订阅的广告小列表（默认四源：秋风广告+隐私 + AdAway + AdGuard Popup（悬浮弹窗）+ EasyList China，均可在下方「广告列表管理」里单独开关）内联拦截（DNS 与流量），白名单作为例外不改变出口；单列表超过 2 万条自动跳过。主体位置固定在场景规则之前，拖动只改变追加域名的顺序；这里追加的域名直接拦截。','block'],
   quic:['屏蔽海外 UDP 443（QUIC）','迫使浏览器回退 TCP，提升视频加载稳定性','非国内 IP 的 UDP 443 拦截。端口规则，不能追加域名；不受分流预设开关影响。',''],
   ai:['AI 服务专用分流','OpenAI、Claude、Gemini 等大模型走指定策略组','geosite:openai / anthropic / google-gemini / category-ai-!cn，chatgpt.com、claude.ai、claude.com、gemini.google.com、cursor.com 等。','target'],
   media:['国际流媒体解锁','Netflix、YouTube、Disney+、Spotify 走指定流媒体策略组','geosite:youtube / netflix / disney / spotify / bahamut。出口选「默认」时 YouTube、Netflix 各走自己的组，其余走 🎬 其他流媒体。','target'],
@@ -3170,7 +3170,7 @@ function scDrag(ev){const h=ev.currentTarget,row=h.closest('.sc-row'),list=row.p
   addEventListener('pointermove',move);addEventListener('pointerup',up);addEventListener('pointercancel',up)}
 
 // 广告列表管理（规则页场景卡内展开，不改卡片排列）：对接 /api/adblock GET/PUT、/api/adblock/update、/api/adblock/check
-// 默认四源：秋风纯广告 + AdAway + AdGuard Popup（悬浮弹窗）+ EasyList China，每个列表可单独关（含 EasyList China）
+// 默认四源：秋风广告+隐私 + AdAway + AdGuard Popup（悬浮弹窗）+ EasyList China，每个列表可单独关（含 EasyList China）
 let AB=null,AB_BUSY=false,AB_POLL=0;
 function toggleAdblock(){const el=$('#ab-box');if(!el)return;const open=el.classList.contains('hide');
   el.classList.toggle('hide',!open);if(open){loadAdblock();el.scrollIntoView({behavior:'smooth',block:'nearest'})}}
@@ -3197,14 +3197,14 @@ function renderAdblock(){const el=$('#ab-box');if(!el||!AB)return;const a=AB,st=
       ${scopeSel(l)}
       <label class="sw sm"><input type="checkbox" aria-label="启用 ${esc(l.name||l.id)}" ${l.enabled?'checked':''} onchange="abToggleList(${jsq(l.id)},this.checked)"><span></span></label>
       <button class="btn r sm" onclick="abDelList(${jsq(l.id)})">删除</button></div>`).join('')
-    ||'<div class="mut small">还没有订阅任何广告列表，从下方预设添加（默认四源：秋风纯广告、AdAway、AdGuard Popup、EasyList China）</div>';
+    ||'<div class="mut small">还没有订阅任何广告列表，从下方预设添加（默认四源：秋风广告+隐私、AdAway、AdGuard Popup、EasyList China）</div>';
   const presetOpts=presets.map((pr,i)=>`<option value="${i}"${have.has(pr.url)?' disabled':''}>${esc(pr.cat||'')} · ${esc(pr.name)}${pr.big?'（'+esc(pr.big)+'）':''}${have.has(pr.url)?'（已添加）':''}</option>`).join('');
   const bw=(k,label,ph)=>`<div class="lbl">${label}</div><textarea id="ab-${k}" rows="3" placeholder="${ph}">${esc((a[k]||[]).join('\n'))}</textarea>`;
   el.innerHTML=`<div class="row"><b class="sp">广告列表管理</b>
       <span class="mut small">${a.updating?'正在更新列表…':esc(a.msg||'')}</span>
       <button class="btn g sm" onclick="abUpdate(this)" ${a.updating?'disabled':''}>手动更新列表</button>
       <button class="btn g sm" onclick="loadAdblock()">刷新</button></div>
-    <div class="mut small" style="margin-top:4px">默认四源：秋风纯广告 + AdAway + AdGuard Popup（悬浮弹窗）+ EasyList China，每个都可单独关闭。列表内联进生成配置拦截（DNS 与流量）；单列表超过 2 万条自动跳过。总开关与上方场景「广告域名拦截」开关共同决定是否拦截。</div>
+    <div class="mut small" style="margin-top:4px">默认四源：秋风广告+隐私 + AdAway + AdGuard Popup（悬浮弹窗）+ EasyList China，每个都可单独关闭。列表内联进生成配置拦截（DNS 与流量）；单列表超过 2 万条自动跳过。总开关与上方场景「广告域名拦截」开关共同决定是否拦截。</div>
     ${warnHTML(a)}
     <div class="opt"><div class="sp"><div class="t">广告拦截总开关</div>
       <div class="dsc">关掉后所有列表与黑名单都不拦截（白名单例外也随之停用）${st.today!=null?'；今日已拦截 '+st.today+' 次':''}${a.custom_hits?'；自定义黑名单今日命中 '+a.custom_hits+' 次':''}</div></div>
