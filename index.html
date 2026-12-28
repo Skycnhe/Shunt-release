@@ -1253,7 +1253,7 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
    <div class="cols">
     <div>
     <div class="card"><div class="opt" style="padding-top:0"><div class="sp"><div class="t" style="font-size:16px">地区分组</div>
-        <div class="dsc">按节点名称识别地区，只为确实有节点的地区生成「🇯🇵 日本竞技」分组（每分钟测速，始终用延迟最低的节点），节点 ≥2 个的地区再生成「⚖️ 日本哈希」负载均衡组（一致性哈希）。「🚀 节点选择」只包含：各地区竞技 → 各地区负载均衡 → 🖐️ 手动选择 → ⚡ 全局自动选择 → 🏠 直连。</div></div>
+        <div class="dsc">按节点名称识别地区，只为确实有节点的地区生成「🇯🇵 日本竞技」分组（默认每 600 秒测速，始终用延迟最低的节点），节点 ≥2 个的地区再生成「⚖️ 日本哈希」负载均衡组（一致性哈希）。「🚀 节点选择」只包含：各地区竞技 → 各地区负载均衡 → 🖐️ 手动选择 → ⚡ 全局自动选择 → 🏠 直连。</div></div>
         <label class="sw"><input type="checkbox" id="gc-on"><span></span></label></div>
       <div id="gc-box">
       <div class="opt"><div class="sp"><div class="t">「负载均衡」组</div><div class="dsc">节点 ≥2 个的地区各生成一个 <code>⚖️ 日本哈希</code>：一致性哈希，同一目标域名固定走同一节点，会话稳定，不会因 IP 变化被要求重新登录<br>「竞技」组始终生成（url-test）<div class="warn hide" id="gc-lb-sb">当前内核是官方 sing-box：没有负载均衡组，地区的哈希组并入同地区「竞技」；换成「内核更新 → sing-box 魔改版」即可多节点聚合</div><div class="ok small hide" id="gc-lb-fork">当前是魔改版 sing-box 内核：哈希组按 loadbalance 运行（多节点聚合）</div></div></div><label class="sw sm"><input type="checkbox" id="gc-lb"><span></span></label></div>
@@ -1268,6 +1268,9 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
         <input id="gc-tol" type="number" min="0" max="1000" style="width:86px" title="容差 ms"><span class="mut small">ms</span></div>
       <div class="opt"><div class="sp"><div class="t">测速地址</div></div><input id="gc-url" style="width:min(100%,300px)"></div>
       </div>
+      <div class="lbl">服务组策略（honk 版口径）</div>
+      <div class="mut small">每个服务组可选：手动选择（默认，原行为）/ 最低延迟（全部节点进组，核心自动选最快）/ 故障转移 / 哈希 / 轮询。非手动时全部节点直接进组，不做 TopN 裁剪；测速间隔默认 600 秒、容差 20 ms（上方设置）。官方 sing-box 下故障转移 / 哈希 / 轮询按最低延迟运行。</div>
+      <div id="gc-svc"></div>
       <div class="row mt"><span class="sp mut small">保存前先校验配置，失败自动撤销</span><button class="btn" onclick="saveGC()">保存并应用</button></div></div>
     </div>
     <div>
@@ -1363,8 +1366,8 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
         <select id="rs-target"></select><button class="btn" onclick="addRS()">添加</button></div>
       <div class="opt" id="hs-opt"><div class="sp"><div class="t">切换不断连</div><div class="dsc">打开后，规则集在「原目标 / 直连 / 拒绝」之间切换只改写一份小小的开关规则集，内核不重启：下载、视频、SSH 等已建立的连接不断，新连接 1 秒内按新线路走（mihomo / sing-box 都支持）。关着时切换会重新生成配置：mihomo 热重载，sing-box 重启（连接会断）。</div><div class="small mt" id="hs-st"></div></div><label class="sw sm"><input type="checkbox" id="hs-on" onchange="hsEnable(this)"><span></span></label></div>
       <div class="tw"><table><thead><tr><th>名称</th><th>类型</th><th>策略</th><th>切换</th><th>规则数</th><th>更新</th><th></th></tr></thead><tbody id="rulesets"></tbody></table></div></div>
-    <div class="card"><div class="row"><h3 class="sp" style="margin:0">当前生效规则 <span class="mut small" id="r-count" style="font-weight:400"></span></h3><input id="r-filter" placeholder="搜索 类型 / 内容 / 策略" aria-label="搜索生效规则" oninput="renderActiveRules()"></div>
-      <div class="tw"><table style="margin-top:10px"><thead><tr><th class="num0">#</th><th>类型</th><th>内容</th><th>策略</th></tr></thead><tbody id="rule-list"></tbody></table></div></div>
+    <div class="card"><div class="row"><h3 class="sp" style="margin:0">当前生效规则 <span class="mut small" id="r-count" style="font-weight:400"></span></h3><input id="r-filter" placeholder="搜索 类型 / 内容 / 策略" aria-label="搜索生效规则" oninput="RPAGE=0;renderActiveRules()"></div>
+      <div class="tw"><table style="margin-top:10px"><thead><tr><th class="num0">#</th><th>类型</th><th>内容</th><th>策略</th></tr></thead><tbody id="rule-list"></tbody></table></div><div class="row mt" id="r-pager" style="gap:8px;flex-wrap:wrap"></div></div>
   </section>
   <!-- 广告拦截 -->
   <section data-tab="广告拦截">
@@ -2216,6 +2219,8 @@ function toggleG(i){const g=GL[i];GOPEN[g]=!gOpen(g);saveOpen();document.getElem
 function setAllOpen(v){GL.forEach(g=>GOPEN[g]=v);saveOpen();document.querySelectorAll('.gcard').forEach(e=>e.classList.toggle('open',v))}
 function gTag(g){const p=PROXIES[g],m=(STATE.group_meta||{})[g]||{};
   return `<span class="tag ${GTC[p.type]||''}">${esc(GT[p.type]||p.type)}</span>`+(m.kind==='custom'?'<span class="tag k-cus">自定义</span>':'')}
+let GPAGE={};const GPS=60;
+function gPage(i,d){const g=GL[i];GPAGE[g]=Math.max(0,(GPAGE[g]||0)+d);renderGroups();document.getElementById('gc'+i)?.scrollIntoView({block:'start'})}
 function renderGroups(){
   GL=groupOrder();GALL=[];const DS=new Set();  // DS：可隐藏（测速超时、非当前选中）的节点，多个组里重复的只算一次
  
@@ -2240,11 +2245,13 @@ function renderGroups(){
       <div class="gt"><div class="gname">${esc(g)} ${gTag(g)} ${pin}</div><div class="gsub">${sub}${sub&&cnt?' · ':''}${cnt}</div><div class="dots">${dots}</div></div>
       ${dl!==undefined?`<span class="gdl ${dcls(dl)}"${lb?' title="成员中最快的可用节点"':''}>${lb&&dl>0?'最快 ':''}${dtxt(dl)}</span>`:''}
       <button class="btn g sm" onclick="event.stopPropagation();testGroup(${i},this)">测速</button></div>
-      <div class="gbody">${nodeSections(allH,g).map(([h,ns])=>(h?`<div class="rsec-h">${esc(h)}<span>${ns.length}</span></div>`:'')+`<div class="grid ngrid">${ns.map(n=>{const j=all0.indexOf(n),d=lastDelay(n),sg=isGroup(n);
+      <div class="gbody">${(()=>{const pages=Math.max(1,Math.ceil(allH.length/GPS));let pg=Math.min(GPAGE[g]||0,pages-1);GPAGE[g]=pg;
+        const pageH=allH.slice(pg*GPS,pg*GPS+GPS);
+        return nodeSections(pageH,g).map(([h,ns])=>(h?`<div class="rsec-h">${esc(h)}<span>${ns.length}</span></div>`:'')+`<div class="grid ngrid">${ns.map(n=>{const j=all0.indexOf(n),d=lastDelay(n),sg=isGroup(n);
         const s2=sg?`<div class="sub2">${esc(GT[PROXIES[n].type]||'')}${PROXIES[n].now?' → '+esc(PROXIES[n].now):''}</div>`:'';
         const unh=hLevel(n)==='hidden'?`<button class="btn g sm" onclick="event.stopPropagation();unhideNode(${jsq(n)})">取消隐藏</button>`:'';
         return `<div class="node ${n===p.now&&!lb?'sel':''} ${lb?'lbm':''}" onclick="pick(${i},${j})" title="${esc(n)}">
-        <div class="n">${hIcon(n)}${sg?'📁 ':''}${esc(n)}</div>${s2}<div class="d"><span class="mut nt">${esc(sg?'分组':PROXIES[n]?.type||'')}</span> <span class="${dcls(d)} nd">${dtxt(d)}</span> ${bwTxt(n)}</div>${dbar(d)}${unh}</div>`}).join('')}</div>`).join('')}</div></div>`}).join('')||(filt?'<div class="card empty"><div class="et">没有匹配的节点</div><div class="mut small">换个关键词，或清除地区筛选</div><button class="btn g sm" onclick="NF={q:\'\',r:\'\'};$(\'#nf-q\').value=\'\';renderGroups()">清除筛选</button></div>':emptyNodes());
+        <div class="n">${hIcon(n)}${sg?'📁 ':''}${esc(n)}</div>${s2}<div class="d"><span class="mut nt">${esc(sg?'分组':PROXIES[n]?.type||'')}</span> <span class="${dcls(d)} nd">${dtxt(d)}</span> ${bwTxt(n)}</div>${dbar(d)}${unh}</div>`}).join('')}</div>`).join('')+(pages>1?`<div class="row mt" style="gap:8px;flex-wrap:wrap"><button class="btn g sm" ${pg?'':'disabled'} onclick="event.stopPropagation();gPage(${i},-1)">上一页</button><span class="mut small">第 ${pg+1} / ${pages} 页 · 共 ${allH.length} 个</span><button class="btn g sm" ${pg<pages-1?'':'disabled'} onclick="event.stopPropagation();gPage(${i},1)">下一页</button></div>`:'')})()}</div></div>`}).join('')||(filt?'<div class="card empty"><div class="et">没有匹配的节点</div><div class="mut small">换个关键词，或清除地区筛选</div><button class="btn g sm" onclick="NF={q:\'\',r:\'\'};$(\'#nf-q\').value=\'\';renderGroups()">清除筛选</button></div>':emptyNodes());
   // 按钮文字表示当前状态（以前开启后改成「显示超时」，看着像没生效）：开启时高亮并显示隐藏了多少个，再点一次恢复显示
   const hb=$('#hidedead');hb.classList.toggle('on',HIDEDEAD);hb.textContent=HIDEDEAD?`已隐藏 ${DS.size} 个超时`:`隐藏超时${DS.size?`（${DS.size}）`:''}`;
   hb.title=HIDEDEAD?'已隐藏测速超时的节点，再点一次恢复显示（当前选中的节点照常显示）':'隐藏测速超时、以及组里测过速却没有延迟（显示 --）的节点；当前选中的节点照常显示';
@@ -2320,7 +2327,7 @@ let GI=null,CGF=null,GCF={},_pv=0,SN={subs:[]};
 const TYN={'select':'手动选择','url-test':'自动测速','fallback':'故障转移','load-balance':'负载均衡'};
 const TYC={'select':'k-sel','url-test':'k-auto','fallback':'k-fb','load-balance':'k-lb'};
 async function loadGroupsPage(){try{[GI]=await Promise.all([api('/api/groups'),loadState().catch(()=>{}),loadSN()])}catch(e){return toast(e.message)}
-  GCF=Object.assign({},GI.cfg,{on:GI.region_groups});renderGC();renderRegions();renderCGList();if(CGF)renderCGSChosen();$('#gc-rr-sb').classList.toggle('hide',GI.core!=='singbox'||!!GI.fork);$('#gc-rr-fork').classList.toggle('hide',GI.core!=='singbox'||!GI.fork);$('#gc-lb-sb').classList.toggle('hide',GI.core!=='singbox'||!!GI.fork);$('#gc-lb-fork').classList.toggle('hide',!GI.fork);ggLoad()}
+  GCF=Object.assign({},GI.cfg,{on:GI.region_groups});renderGC();renderSvc();renderRegions();renderCGList();if(CGF)renderCGSChosen();$('#gc-rr-sb').classList.toggle('hide',GI.core!=='singbox'||!!GI.fork);$('#gc-rr-fork').classList.toggle('hide',GI.core!=='singbox'||!GI.fork);$('#gc-lb-sb').classList.toggle('hide',GI.core!=='singbox'||!!GI.fork);$('#gc-lb-fork').classList.toggle('hide',!GI.fork);ggLoad()}
 // 🛡️ Google 专用组开关：后端早有 /api/gguard，以前页面上没有入口，关不掉
 async function ggLoad(){const cb=$('#gc-gg');if(!cb)return;let j;try{j=await api('/api/gguard')}catch(e){return}cb.checked=!!j.on;
   cb.onchange=async e=>{const on=e.target.checked;cb.disabled=true;toast('正在校验并应用…');try{const r=await api('/api/gguard','POST',{action:on?'on':'off'});toast(r.message)}catch(x){toast(x.message);cb.checked=!on}cb.disabled=false}}
@@ -2337,8 +2344,11 @@ function renderGC(){const c=GCF;$('#gc-on').checked=c.on;$('#gc-on').onchange=e=
   iv.value=String(c.interval);iv.onchange=e=>GCF.interval=+e.target.value;$('#gc-tol').value=c.tolerance;$('#gc-tol').onchange=e=>GCF.tolerance=+e.target.value;
   $('#gc-url').value=c.url;$('#gc-url').onchange=e=>GCF.url=e.target.value.trim()}
 async function lgbmUpdate(b){b.disabled=true;toast('正在下载 LightGBM 模型…');try{const j=await api('/api/coreupdate','POST',{action:'lgbm',core:'smart'});toast(j.message)}catch(e){toast(e.message)}b.disabled=false}
+const SVCP={'selector':'手动选择','urltest':'最低延迟（自动测速）','fallback':'故障转移','loadbalance':'哈希（一致性）','roundrobin':'轮询'};
+function renderSvc(){const el=$('#gc-svc');if(!el)return;const cur=GI.svc_policies||{};
+  el.innerHTML=(GI.svc_groups||[]).map(g=>`<div class="opt"><div class="sp"><div class="t">${esc(g)}</div></div><select data-svc="${esc(g)}" style="max-width:190px">${Object.keys(SVCP).map(p=>`<option value="${p}" ${cur[g]===p?'selected':''}>${SVCP[p]}</option>`).join('')}</select></div>`).join('')}
 async function saveGC(){const c=GCF;const body={region_groups:c.on,lb:c.lb,rr:c.rr,extra:c.extra,other:c.other,lazy:c.lazy,lgbm:!!c.lgbm,
-    interval:+$('#gc-int').value,tolerance:+$('#gc-tol').value,url:$('#gc-url').value.trim()};
+    interval:+$('#gc-int').value,tolerance:+$('#gc-tol').value,url:$('#gc-url').value.trim(),group_policies:Object.fromEntries([...document.querySelectorAll('[data-svc]')].map(s=>[s.dataset.svc,s.value]))};
   try{toast('正在校验并应用…');const j=await api('/api/groups/cfg','PUT',body);toast(j.message);await loadGroupsPage();
     if(body.lgbm&&!GI.cfg.lgbm)toast('LightGBM 开关没有保存成功：面板服务端还是旧版本，请确认「面板更新」显示 6.8.1 并重启面板服务')}catch(e){toast(e.message);loadGroupsPage()}}
 function renderRegions(){$('#gc-regions').innerHTML=GI.regions.map(r=>`<tr><td><b style="font-weight:600">${esc(r.name)}</b></td>
@@ -2474,11 +2484,15 @@ async function loadRules(){try{await loadState()}catch(e){return toast(e.message
   try{ACTIVE_RULES=(await core('/rules')).rules||[]}catch(e){ACTIVE_RULES=[]}renderActiveRules()}
 // 搜索只匹配类型 / 内容 / 策略三列的值：以前匹配整条规则的 JSON，搜「proxy」「payload」「type」「size」会命中全部规则
 const ruleHay=r=>[r.type,r.payload,r.proxy].map(v=>String(v??'')).join('\n').toLowerCase();
+let RPAGE=0;const RPS=100;
+function rPage(d){RPAGE=Math.max(0,RPAGE+d);renderActiveRules()}
 function renderActiveRules(){const f=$('#r-filter').value.trim().toLowerCase(),hit=ACTIVE_RULES.map((r,i)=>[i,r]).filter(([i,r])=>!f||ruleHay(r).includes(f));
-  $('#rule-list').innerHTML=hit.slice(0,500)
+  const pages=Math.max(1,Math.ceil(hit.length/RPS));if(RPAGE>=pages)RPAGE=pages-1;
+  $('#rule-list').innerHTML=hit.slice(RPAGE*RPS,RPAGE*RPS+RPS)
     .map(([i,r])=>`<tr><td class="mut num0">${i+1}</td><td>${esc(r.type)}</td><td class="w">${esc(r.payload)}</td><td>${esc(r.proxy)}</td></tr>`).join('')||
     `<tr><td colspan="4"><div class="empty"><div class="et">${ACTIVE_RULES.length?'没有匹配的规则':'没有读到生效规则'}</div><div class="mut small">${ACTIVE_RULES.length?`共 ${ACTIVE_RULES.length} 条，没有包含「${esc(f)}」的`:'核心未运行或正在重启时读不到，启动后刷新本页'}</div></div></td></tr>`;
-  const n=$('#r-count');if(n)n.textContent=f?`匹配 ${hit.length} / ${ACTIVE_RULES.length} 条${hit.length>500?'，只显示前 500 条':''}`:`共 ${ACTIVE_RULES.length} 条${ACTIVE_RULES.length>500?'，只显示前 500 条':''}`}
+  const n=$('#r-count');if(n)n.textContent=f?`匹配 ${hit.length} / ${ACTIVE_RULES.length} 条`:`共 ${ACTIVE_RULES.length} 条`;
+  const pg=$('#r-pager');if(pg)pg.innerHTML=pages>1?`<button class="btn g sm" ${RPAGE?'':'disabled'} onclick="rPage(-1)">上一页</button><span class="mut small">第 ${RPAGE+1} / ${pages} 页</span><button class="btn g sm" ${RPAGE<pages-1?'':'disabled'} onclick="rPage(1)">下一页</button>`:''}
 // 规则 / 规则集都按当前 STATE 拼出整份列表提交：上一次保存（含重载核心）没完成时再提交，拼出的列表还是旧的，会把上一次的修改覆盖掉
 let RULES_BUSY=false;
 function rulesBusy(){if(RULES_BUSY)toast('正在应用上一次修改，请稍候再试');return RULES_BUSY}

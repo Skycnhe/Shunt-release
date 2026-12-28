@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.45"
+PANEL_VERSION = "9.2.46"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -362,15 +362,15 @@ AB_PRESETS = [
      "dsc": "伪装成网站子域名的追踪器"}]
 TUN_DEFAULT = {"stack": "auto", "device": "Meta", "auto_redirect": True, "strict_route": False,
                "mtu": 9000, "quic_block": True, "mss_clamp": False}
-GROUPS_DEFAULT = {"type": "url-test", "lb": True, "rr": True, "auto": True, "strategy": "consistent-hashing", "interval": 60,
-                  "tolerance": 50, "url": "https://www.gstatic.com/generate_204", "extra": True, "other": True, "lazy": True,
+GROUPS_DEFAULT = {"type": "url-test", "lb": True, "rr": True, "auto": True, "strategy": "consistent-hashing", "interval": 600,
+                  "tolerance": 20, "url": "https://www.gstatic.com/generate_204", "extra": True, "other": True, "lazy": True,
                   "lgbm": False}
 SCHED_DEFAULT = {"sub_update": "04:00", "core_restart": "", "geo_update": "", "latency": 0}
 DEFAULT = {"secret": "", "mode": "rule", "tproxy": True, "subs": [], "rules": [],
            "rulesets": [], "bypass": [], "tests": None, "sub_interval": 86400, "region_groups": True,
            "nodes": [], "ipv6": False, "https": False, "allow_public": False, "allow_hosts": [], "watchdog": True, "tg_token": "", "tg_chat": "",
            "proxy_mode": "", "tun": TUN_DEFAULT, "log_limit": 5, "adblock": AB_DEFAULT, "dns": DNS_DEFAULT,
-           "devices": {}, "schedule": SCHED_DEFAULT, "groups_cfg": GROUPS_DEFAULT, "custom_groups": [], "sniffer": True,
+           "devices": {}, "schedule": SCHED_DEFAULT, "groups_cfg": GROUPS_DEFAULT, "custom_groups": [], "group_policies": {}, "sniffer": True,
            "gh_proxy": "", "gh_token": "", "core": "mihomo", "schema": 0, "sysopt": [], "sysopt_orig": {}, "sysopt_mods": []}
 TESTS = [
     {"name": "Google", "url": "https://www.google.com/generate_204"},
@@ -390,7 +390,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.45"
+PANEL_VERSION = "9.2.46"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -422,6 +422,9 @@ LB_SUFFIX, AUTO_SUFFIX = "均衡", "自动"  # 旧版（v5）地区组后缀，�
 GROUP_TYPES = ("select", "url-test", "fallback", "load-balance")
 LB_STRATEGIES = ("consistent-hashing", "round-robin")  # 自定义负载均衡组：一致性哈希（同一域名固定节点）/ 轮询（每条新连接换下一个节点）
 SIDE_GROUPS = [G_YT, G_GG, G_TG, G_AI, G_NF, G_FINAL]
+# 服务组策略（honk 版口径移植）：selector 手动（默认，存量行为不变）/ urltest 最低延迟 / fallback 故障转移 /
+# loadbalance 哈希 / roundrobin 轮询；非手动时全部节点直接进组（不做 TopN 裁剪），间隔/容差用 groups_cfg 全局值
+SVC_POLICIES = ("selector", "urltest", "fallback", "loadbalance", "roundrobin")
 BUILTIN_POLICIES = {"DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"}
 HC = "https://www.gstatic.com/generate_204"
 # 直连测速用国内地址（DIRECT 是国内直连，测谷歌没有意义）；第一个不可用时试下一个
@@ -717,6 +720,22 @@ def normalize(d):
             if isinstance(g, dict) and g.get("type") == "load-balance":
                 g["strategy"] = "consistent-hashing"
         d["schema"] = SCHEMA
+        dirty = True
+    if not d.get("ci_rev"):  # honk 口径：测速间隔默认 600 秒（节点多时 60 秒检查会把订阅/Workers 额度打爆）；恰好旧默认 60 的一次性改 600，改过其他值的不动
+        gc2 = d.get("groups_cfg") if isinstance(d.get("groups_cfg"), dict) else None
+        if gc2 is not None and gc2.get("interval") == 60:
+            gc2["interval"] = 600
+        d["ci_rev"] = 1
+        dirty = True
+    if not d.get("tol_rev"):  # honk 口径：容差默认 20 ms（50 会挡住更低延迟节点）；恰好旧默认 50 的一次性改 20
+        gc2 = d.get("groups_cfg") if isinstance(d.get("groups_cfg"), dict) else None
+        if gc2 is not None and gc2.get("tolerance") == 50:
+            gc2["tolerance"] = 20
+        d["tol_rev"] = 1
+        dirty = True
+    gp = d.get("group_policies")
+    if not isinstance(gp, dict):
+        d["group_policies"] = {}
         dirty = True
     if map_old_rr(d):
         dirty = True
@@ -2023,7 +2042,7 @@ _SRC['shunt.groups'] = '''"""策略组"""
 import json, os, re, time
 
 from .errlog import log_err
-from .base import GROUPS_DEFAULT, GROUP_TYPES, G_OTHER, LB_STRATEGIES, PANEL_DIR, PRIMARY_REGIONS, REGIONS
+from .base import GROUPS_DEFAULT, GROUP_TYPES, G_OTHER, LB_STRATEGIES, PANEL_DIR, PRIMARY_REGIONS, REGIONS, SIDE_GROUPS, SVC_POLICIES
 from .corehttp import core_json
 from .data import load, read_json, safe, write_json
 from .links import reserved_names
@@ -2200,7 +2219,7 @@ def gcfg(d):
     return gc
 
 
-URLTEST_TOL = 50
+URLTEST_TOL = 20  # honk 口径：容差默认 20 ms
 
 
 def group_opts(t, gc, extra=None):
@@ -2213,7 +2232,7 @@ def group_opts(t, gc, extra=None):
             g["tolerance"] = int(e.get("tolerance") if e.get("tolerance") not in (None, "") else gc["tolerance"])
             if t == "url-test" and e.get("tolerance") in (None, "") and g["tolerance"] <= 0:
                 # 容差 0：mihomo 只要有节点快 1 ms 就换节点（每 60 秒测一次，延迟抖动下几乎每轮都换），新连接出口 IP 来回变，
-                # 网站掉登录、视频 / 游戏 / 长连接重连，表现为断流。sing-box 的 urltest 容差 0 本来就按 50 ms 处理，两个内核统一成 50。
+                # 网站掉登录、视频 / 游戏 / 长连接重连，表现为断流。honk 口径统一成 20 ms。
                 # 只改全局默认（旧版本默认就是 0，几乎没人改过）；单个策略组明确写了 0 的照用户的
                 g["tolerance"] = URLTEST_TOL
         if t == "load-balance":
@@ -2222,6 +2241,12 @@ def group_opts(t, gc, extra=None):
         if t == "smart":  # Smart 内核：按延迟 / 丢包 / 速度综合打分，可用 LightGBM 模型预测权重
             g.update({"uselightgbm": bool(gc.get("lgbm")), "collectdata": False})
     return g
+
+
+def svc_policies(d):
+    """服务组策略 {组名: policy}：只认 SIDE_GROUPS 与 SVC_POLICIES，缺失/非法 = selector（手动，存量行为）"""
+    gp = d.get("group_policies") if isinstance(d.get("group_policies"), dict) else {}
+    return {g: (gp.get(g) if gp.get(g) in SVC_POLICIES else "selector") for g in SIDE_GROUPS}
 
 
 def region_plan(d, names, use):
@@ -2604,7 +2629,7 @@ from .base import (
 )
 from .data import LB_KINDS, auto_name, lb_name, region_label, rs_file, safe
 from . import gguard, hotswitch, landing, ruledup
-from .groups import LB_TOL, bw_resolve, clean_custom_group, gcfg, group_opts, lb_delays, lb_members, kw_match, kw_rx, names_rx, pick_plan, region_plan, rx, rx_or, sub_orig_nodes, sub_removed
+from .groups import LB_TOL, bw_resolve, clean_custom_group, gcfg, group_opts, lb_delays, lb_members, kw_match, kw_rx, names_rx, pick_plan, region_plan, rx, rx_or, sub_orig_nodes, sub_removed, svc_policies
 from .ruleutil import AB_RULE_ONLY, DOMAIN_RX, LOGICAL_RX, adblock_providers, adblock_scopes, complete_rule, dns_policy_of, norm_rule, \\
     rule_policy_index, split_rule
 from .sb_common import active_core
@@ -2975,8 +3000,16 @@ def build_config(d, strict=False):
         alias = {rn: auto_name(rn) for rn in ("🇯🇵 日本", "🇺🇸 美国") if auto_name(rn) in region_set}
         alias[None] = G_AUTO
         gg = gguard.groups(d, pool, warpn, use, with_src, lambda t: group_opts(t, gc), race, rx, REGIONS, alias)
+    _svc = svc_policies(d)
     for g in SIDE_GROUPS:
-        groups.append(with_src({"name": g, "type": "select"}, ([gguard.G_GOOG] if gg and g in (G_GG, G_YT) else []) + list(side)))
+        pol = _svc[g]
+        if pol == "selector" or not have:
+            groups.append(with_src({"name": g, "type": "select"}, ([gguard.G_GOOG] if gg and g in (G_GG, G_YT) else []) + list(side)))
+        else:  # honk 口径：全部节点直接进组（不做 TopN 裁剪），核心 url-test/fallback/load-balance 自己选；sing-box 官方版 fallback/负载均衡降级 urltest（sb_config 已有提示）
+            t, ex = {"urltest": (race, None), "fallback": ("fallback", None),
+                     "loadbalance": ("load-balance", {"strategy": "consistent-hashing"}),
+                     "roundrobin": ("load-balance", {"strategy": "round-robin"})}[pol]
+            groups.append(with_src(dict({"name": g}, **group_opts(t, gc, ex)), pool))
     groups += gg
     known = {g["name"] for g in groups} | region_set | set(cnames) | BUILTIN_POLICIES | set(names)
     for g in custom_groups:
@@ -18696,7 +18729,7 @@ def removed_only_left(name, flt, exc, gone):
 
 RESTORE_KEYS = ("mode", "tproxy", "subs", "rules", "rulesets", "bypass", "tests", "sub_interval", "region_groups",
                 "nodes", "ipv6", "watchdog", "tg_token", "tg_chat", "proxy_mode", "tun", "log_limit", "adblock", "dns",
-                "devices", "schedule", "groups_cfg", "custom_groups", "sniffer", "gh_proxy")
+                "devices", "schedule", "groups_cfg", "custom_groups", "group_policies", "sniffer", "gh_proxy")
 
 
 def renames_note(renames):
@@ -18723,10 +18756,10 @@ _SRC['shunt.webapi_nodes'] = '''"""HTTP 接口：节点 / 策略组 / 连接 / �
 import copy, os, re, threading, time
 
 from . import stats
-from .base import BUILTIN_POLICIES, GROUP_TYPES, G_SEL, LB_STRATEGIES, PRIMARY_REGIONS, REGIONS
+from .base import BUILTIN_POLICIES, GROUP_TYPES, G_SEL, LB_STRATEGIES, PRIMARY_REGIONS, REGIONS, SIDE_GROUPS, SVC_POLICIES
 from .data import auto_name, lb_names, load, update
 from .links import add_links
-from .groups import all_node_names, clean_custom_group, clean_keywords, gcfg, kw_match, prio_groups, region_plan, rx
+from .groups import all_node_names, clean_custom_group, clean_keywords, gcfg, kw_match, prio_groups, region_plan, rx, svc_policies
 from .mihomo import build_config
 from .core import conns_snapshot, refresh_regions, reload_core
 from .sb_common import active_core
@@ -18763,7 +18796,8 @@ class NodesAPI:
         return self.send(200, {"cfg": gcfg(d), "region_groups": d["region_groups"], "custom": d["custom_groups"],
                                "regions": regions, "groups": gnames, "manual": names, "nodes": all_node_names(d),
                                "meta": meta, "core": active_core(d), "fork": sb and sb_is_fork(), "types": GROUP_TYPES, "strategies": LB_STRATEGIES,
-                               "region_names": [r[0] for r in REGIONS], "primary": PRIMARY_REGIONS, "selector": sel})
+                               "region_names": [r[0] for r in REGIONS], "primary": PRIMARY_REGIONS, "selector": sel,
+                               "svc_groups": SIDE_GROUPS, "svc_policies": svc_policies(d), "svc_policy_types": SVC_POLICIES})
 
     def save_groups_cfg(self, b):
         gc = gcfg(load())
@@ -18787,10 +18821,18 @@ class NodesAPI:
                 return self.send(400, {"message": "测速地址必须是 http(s) 链接"})
             gc["url"] = u
 
+        svc = None
+        if "group_policies" in b:
+            if not isinstance(b["group_policies"], dict):
+                return self.send(400, {"message": "服务组策略格式不对"})
+            svc = {g: (b["group_policies"].get(g) if b["group_policies"].get(g) in SVC_POLICIES else "selector") for g in SIDE_GROUPS}
+
         def fn(d):
             d["groups_cfg"] = gc
             if "region_groups" in b:
                 d["region_groups"] = bool(b["region_groups"])
+            if svc is not None:
+                d["group_policies"] = svc
         test = load()
         fn(test)
         errs = validate_groups(test)
