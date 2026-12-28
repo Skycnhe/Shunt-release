@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.4.7-preview.1116+2d5292f"
+PANEL_VERSION = "9.4.8"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -405,7 +405,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.4.7-preview.1116+2d5292f"
+PANEL_VERSION = "9.4.8"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -670,6 +670,37 @@ def _atomic_write(path, raw, mode=0o600, sync=False):
         raise
 
 
+_CFG_MIGRATED = [False]  # normalize 本次真的改了测速间隔 / 容差（启动迁移要据此重载核心，见 migrate.startup_migrate）
+
+
+def pop_cfg_migrated():
+    """取走「测速参数刚被迁移」标记（取后清掉，只重载一次）"""
+    v = _CFG_MIGRATED[0]
+    _CFG_MIGRATED[0] = False
+    return v
+
+
+def remigrate_restored(d, src):
+    """恢复旧备份 / 旧快照后按备份的迁移标记再迁一次（L5）：备份没有 ci_rev / tol_rev<2 说明它生成时还没迁过，
+    带回的旧默认 60 秒 / 容差 0·50 要改成 600 / 20；备份标记齐全时是用户自己改的值，不动。
+    d 是已套用恢复内容的设置（原地改），src 是备份 / 快照原文"""
+    if not isinstance(src, dict):
+        return
+    gc = d.get("groups_cfg") if isinstance(d.get("groups_cfg"), dict) else None
+    if gc is None:
+        return
+    if not src.get("ci_rev") and gc.get("interval") == 60:
+        gc["interval"] = 600
+        d["ci_rev"] = 1
+    try:
+        tol_rev = int(src.get("tol_rev") or 0)
+    except (TypeError, ValueError):
+        tol_rev = 0
+    if tol_rev < 2 and gc.get("tolerance") in (0, 50):
+        gc["tolerance"] = 20
+        d["tol_rev"] = 2
+
+
 def normalize(d):
     """补默认值 + 旧版迁移（原地修改 d）。返回是否有需要写回 data.json 的变化。版本备份恢复时也用它处理备份里的 data.json"""
     for k, v in DEFAULT.items():
@@ -750,13 +781,19 @@ def normalize(d):
         gc2 = d.get("groups_cfg") if isinstance(d.get("groups_cfg"), dict) else None
         if gc2 is not None and gc2.get("interval") == 60:
             gc2["interval"] = 600
+            _CFG_MIGRATED[0] = True  # 值真的变了：启动后要重载核心，否则界面 600、核心仍按旧配置 60 测（M1）
         d["ci_rev"] = 1
         dirty = True
-    if not d.get("tol_rev"):  # honk 口径：容差默认 20 ms（50 会挡住更低延迟节点）；恰好旧默认 50 的一次性改 20
+    try:
+        _tol_rev = int(d.get("tol_rev") or 0)
+    except (TypeError, ValueError):
+        _tol_rev = 0
+    if _tol_rev < 2:  # honk 口径：容差默认 20 ms。旧默认有两代（50 与更早的 0），v9.4.7 只迁了 50→20，0 还留在界面上与核心实际值不一致（M3）；tol_rev 升到 2 再迁一次 0/50→20
         gc2 = d.get("groups_cfg") if isinstance(d.get("groups_cfg"), dict) else None
-        if gc2 is not None and gc2.get("tolerance") == 50:
+        if gc2 is not None and gc2.get("tolerance") in (0, 50):
             gc2["tolerance"] = 20
-        d["tol_rev"] = 1
+            _CFG_MIGRATED[0] = True
+        d["tol_rev"] = 2
         dirty = True
     gp = d.get("group_policies")
     if not isinstance(gp, dict):
@@ -2350,6 +2387,12 @@ def gcfg(d):
     gc.update({k: v for k, v in (d.get("groups_cfg") or {}).items() if k in GROUPS_DEFAULT})
     gc["type"] = "url-test"  # v6：地区「自动优选」组固定为 url-test（旧的地区主组类型设置不再使用）
     gc["strategy"] = "consistent-hashing"  # 只支持一致性哈希
+    try:  # 全局容差统一口径：0 / 负数 / 非数字一律按 20 ms（界面、mihomo、sing-box 三处一致；单个组明确写的 0 不受影响）
+        gc["tolerance"] = int(gc["tolerance"])
+    except (TypeError, ValueError):
+        gc["tolerance"] = 20
+    if gc["tolerance"] <= 0:
+        gc["tolerance"] = 20
     return gc
 
 
@@ -2806,8 +2849,12 @@ override.dialer-proxy，原 provider 用 exclude-filter 排除，避免同名重
 自环 / 互环 / 前置不存在的条目整条跳过并记日志，绝不让整份配置校验失败。
 """
 from .errlog import log_err
-from .base import BUILTIN_POLICIES, G_AUTO, G_MANUAL, G_SEL
-from .groups import keep_name, kw_match, name_match, names_rx, rx
+from .base import (
+    BUILTIN_POLICIES, G_AUTO, G_BW, G_DIRECT, G_MANUAL, G_OTHER, G_SEL, PRIMARY_REGIONS, REGIONS, SIDE_GROUPS,
+)
+from .data import auto_name, lb_names
+from .gguard import CN_RX, G_GAUTO, G_GJP, G_GUS, G_GOOG
+from .groups import gcfg, keep_name, kw_match, name_match, names_rx, rx, svc_policies
 
 VIA_DIRECT = "DIRECT"
 VIA_MAX = 2000  # 映射条目上限（防手改 data.json 塞爆）
@@ -2877,39 +2924,93 @@ def _custom(d):
 
 
 def group_members(d, name, manual, sub_names, seen=None):
-    """自定义组的成员节点名集合（递归展开子组；filter 匹配手动 + 订阅节点名，subs=False 时只匹配手动）。
-    sub_names：订阅节点名集合（mihomo 原名 / sing-box 显示名，调用方按当前内核给）"""
-    seen = seen if seen is not None else set()
-    if name in seen:
-        return set()
-    seen.add(name)
-    a = _agg(d).get(name)
-    if a:  # 聚合名被当作组引用时展开为成员出口
-        pool = set(manual) | set(sub_names)
-        return {x for x in (name_match(m, pool) for m in a["members"]) if x is not None}
-    g = _custom(d).get(name)
-    if not g:
-        return set()
-    out = set()
-    for m in g.get("proxies") or []:
-        if m in _custom(d):
-            out |= group_members(d, m, manual, sub_names, seen)
-        elif m in manual or m in sub_names:
-            out.add(m)
-    for x in g.get("sub_nodes") or []:  # 勾选的订阅节点按原名存；显示名不同（去重改名）时由调用方的名字解析兜底
-        if isinstance(x, dict) and x.get("name"):
-            out.add(x["name"])
-    flt = g.get("filter")
-    kw = g.get("keywords") or ""
-    if flt or kw:
-        r = rx(flt) if flt else None
-        if r or kw:
-            pool = set(manual) | (set(sub_names) if g.get("subs", True) else set())
-            # 动态组关键词与筛选正则取交集（v9.4.6），与生成配置同口径，via 前置展开 / 环路检测不漏
-            out |= {n for n in pool if (r is None or r.search(n))
-                    and (not kw or kw_match(n, kw, g.get("kw_mode") or "any"))}
+    """自定义组 / 聚合的成员节点名集合（展开子组与聚合；filter 匹配手动 + 订阅节点名，subs=False 时只匹配手动）。
+    sub_names：订阅节点名集合（mihomo 原名 / sing-box 显示名，调用方按当前内核给）。
+    迭代展开：子组嵌套再深也不递归（长链 / 深嵌套曾 RecursionError）"""
+    manual, sub_names = set(manual), set(sub_names)
+    pool = manual | sub_names
+    custom, aggs = _custom(d), _agg(d)
+    visited = set(seen) if seen else set()
+    out, stack = set(), [name]
+    while stack:
+        cur = stack.pop()
+        if cur in visited:
+            continue
+        visited.add(cur)
+        a = aggs.get(cur)
+        if a:  # 聚合名被当作组引用时展开为成员出口
+            out |= {x for x in (name_match(m, pool) for m in a["members"]) if x is not None}
+            continue
+        g = custom.get(cur)
+        if not g:
+            continue
+        for m in g.get("proxies") or []:
+            if m in custom or m in aggs:
+                stack.append(m)
+            elif m in pool:
+                out.add(m)
+        for x in g.get("sub_nodes") or []:  # 勾选的订阅节点按原名存；显示名不同（去重改名）时由调用方的名字解析兜底
+            if isinstance(x, dict) and x.get("name"):
+                out.add(x["name"])
+        flt = g.get("filter")
+        kw = g.get("keywords") or ""
+        if flt or kw:
+            r = rx(flt) if flt else None
+            if r or kw:
+                cand = manual | (sub_names if g.get("subs", True) else set())
+                # 动态组关键词与筛选正则取交集（v9.4.6），与生成配置同口径，via 前置展开 / 环路检测不漏
+                out |= {n for n in cand if (r is None or r.search(n))
+                        and (not kw or kw_match(n, kw, g.get("kw_mode") or "any"))}
+    if seen is not None:
+        seen.update(visited)
     return out
 
+
+def builtin_members(d, name, manual, sub_names, landing_names=()):
+    """内置组（地区竞技 / 哈希 / 轮询、服务组、带宽择优、全局自动、节点选择 / 手动选择、Google 专用、直连）
+    的成员节点集合，与 mihomo.build_config 的生成口径一致；不是内置组返回 None。
+    环路检测必须展开这些组：前置选了地区组 / 服务组、组里又含目标节点时等于自环，
+    以前只展开手动 / 全局自动 / 节点选择三个大组，其余内置组检测不到（v9.4.8 高-1）"""
+    manual, sub_names = set(manual), set(sub_names)
+    nodes = manual | sub_names
+    chain = {n["proxy"]["name"] for n in d.get("nodes") or []
+             if isinstance(n, dict) and isinstance(n.get("proxy"), dict) and (n.get("warp") or n.get("landing"))}
+    chain |= set(landing_names or ())
+    pool = (manual - chain) | sub_names  # 地区 / 竞技 / 服务组自动策略的成员：手动节点不含 WARP / 落地，订阅全含
+    if name == G_DIRECT:
+        return {"DIRECT"}
+    if name in (G_SEL, G_MANUAL):
+        return set(nodes)
+    if name == G_AUTO:
+        return set(pool)
+    if name == G_BW:
+        want = [keep_name(n) for n in ((d.get("bw_cfg") or {}).get("nodes") or []) if keep_name(n)]
+        hit = {x for x in (name_match(n, nodes) for n in want) if x is not None}
+        return hit if hit else set(nodes)  # 没指定 / 指定全失效时带宽择优组含全部节点
+    if name in SIDE_GROUPS:
+        # 手动选择时分流组含全部节点（+ 各组候选）；最低延迟 / 故障转移 / 哈希 / 轮询时全部节点直接进组（不含 WARP / 落地）
+        return set(nodes) if svc_policies(d).get(name) == "selector" else set(pool)
+    if name in (G_GOOG, G_GJP, G_GUS, G_GAUTO):
+        cr = rx(CN_RX)
+        clean = {n for n in pool if not cr.search(n)}
+        if name == G_GOOG:
+            return clean | (chain & manual)  # Google 专用还含 WARP / 落地（手动可选）
+        if name == G_GAUTO:
+            return clean
+        rname = "🇯🇵 日本" if name == G_GJP else "🇺🇸 美国"
+        r = rx(dict(REGIONS)[rname])
+        return {n for n in clean if r.search(n)}
+    if d.get("region_groups", True):
+        gc = gcfg(d)
+        regs = REGIONS if gc.get("extra") else REGIONS[:PRIMARY_REGIONS]
+        for rname, flt in regs:
+            if name == auto_name(rname) or name in lb_names(rname):
+                r = rx(flt)
+                return {n for n in pool if r.search(n)}
+        if gc.get("other") and (name == auto_name(G_OTHER) or name in lb_names(G_OTHER)):
+            alls = [rx(f) for _, f in regs]
+            return {n for n in pool if not any(r.search(n) for r in alls)}
+    return None
 
 def effective(d, manual, sub_names, group_names, landing_names=()):
     """展开 + 校验后的 {节点名: 前置名}。manual / sub_names / group_names 是当前配置里真实存在的名字集合。
@@ -2929,13 +3030,14 @@ def effective(d, manual, sub_names, group_names, landing_names=()):
             return n
         return name_match(n, nodes) or n
 
-    vm = {(tgt if tgt in _custom(d) else fix(tgt)): fix(via) for tgt, via in vm.items()}
+    custom, aggs = _custom(d), _agg(d)
+    vm = {(tgt if tgt in custom else fix(tgt)): fix(via) for tgt, via in vm.items()}
     ae = {fix(m): fix(front) for m, front in ae.items()}
     for tgt, via in vm.items():  # 先节点自己的，再组展开（不覆盖已有的）
         if tgt in nodes and tgt not in landing_names:
             eff[tgt] = via
     for tgt, via in vm.items():
-        if tgt in _custom(d):
+        if tgt in custom:
             for m in group_members(d, tgt, manual, sub_names):
                 if m in nodes and m not in landing_names and m not in eff:
                     eff[m] = via
@@ -2946,30 +3048,42 @@ def effective(d, manual, sub_names, group_names, landing_names=()):
     dial = {n["proxy"]["name"]: n["proxy"].get("dialer-proxy")
             for n in d.get("nodes") or [] if isinstance(n.get("proxy"), dict) and n["proxy"].get("dialer-proxy")}
 
-    def reaches(start, goal, seen):
-        """从 start 出发（节点→前置；组→成员）能不能走到 goal"""
-        if start == goal:
-            return True
-        if start in seen:
-            return False
-        seen.add(start)
-        nxt = []
-        if start in eff:
-            nxt.append(eff[start])
-        elif start in dial:
-            nxt.append(dial[start])
-        if start in _custom(d) or start in _agg(d):
-            nxt += list(group_members(d, start, manual, sub_names))
-        elif start in (G_MANUAL, G_AUTO, G_SEL):  # 内置大组含全部节点：前置指向它们等于可能绕回自己
-            nxt += list(nodes)
-        return any(reaches(n, goal, seen) for n in nxt)
+    _gm_cache, _bm_cache = {}, {}
+
+    def _members(name):
+        """组 → 成员节点集合（自定义组 / 聚合 / 全部内置组；认不出的已生成组保守按全部节点，宁可误拒不生成自环）"""
+        if name in custom or name in aggs:
+            if name not in _gm_cache:
+                _gm_cache[name] = group_members(d, name, manual, sub_names)
+            return _gm_cache[name]
+        if name not in _bm_cache:
+            bm = builtin_members(d, name, manual, sub_names, landing_names)
+            _bm_cache[name] = bm if bm is not None else (set(nodes) if name in group_names else set())
+        return _bm_cache[name]
+
+    def reaches(start, goal):
+        """从 start 出发（节点→前置；组→成员）能不能走到 goal。迭代 DFS：1500 长链也不递归"""
+        seen, stack = set(), [start]
+        while stack:
+            cur = stack.pop()
+            if cur == goal:
+                return True
+            if cur in seen:
+                continue
+            seen.add(cur)
+            if cur in eff:
+                stack.append(eff[cur])
+            elif cur in dial:
+                stack.append(dial[cur])
+            stack.extend(_members(cur))
+        return False
 
     for tgt in list(eff):
         via = eff[tgt]
         if via not in known or via in ("REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"):
             bad.append(f"「{tgt}」的前置「{via}」不存在")
             del eff[tgt]
-        elif reaches(via, tgt, set()):
+        elif reaches(via, tgt):
             bad.append(f"「{tgt}」经前置「{via}」会形成环路")
             del eff[tgt]
     if bad:
@@ -2987,6 +3101,8 @@ def via_check(d, name, via, manual, sub_names, group_names, landing_names=()):
     if via == name:
         return "前置不能是自己"
     known = set(manual) | set(sub_names) | set(group_names) | set(BUILTIN_POLICIES)
+    if name not in set(manual) | set(sub_names) and not name_match(name, set(manual) | set(sub_names)) and name not in _custom(d):
+        return f"目标「{name}」不存在（只能给节点或自定义策略组设前置）"
     if via not in known or via in ("REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"):
         return f"前置「{via}」不存在"
     before = effective(d, manual, sub_names, group_names, landing_names)
@@ -3134,13 +3250,23 @@ LB_HYST = 1.2        # 组内节点超过门槛 20% 才算超标（回差）
 LB_STREAK = 2        # 连续 2 轮达标才加入、连续 2 轮超标才移出
 LB_APPLY_MIN = 3600  # 两次因成员调整的重载至少隔 1 小时
 LB_FRESH = 1200      # 只用 20 分钟内的测速结果
-LB_PROBE_AGE = 480   # 候选节点超过 8 分钟没有测速结果时由面板补测
+LB_PROBE_AGE = 480   # 面板补测的最小年龄阈值（秒）；实际阈值见 probe_age：必须大于测速间隔，否则核心还没测面板先补测、额度翻倍（M2）
 LB_PROBE_BUDGET = 45
 LB_DEFAULTS = {"lb_low": True, "lb_ratio": 1.5, "lb_cap": 300, "lb_keep": 2}
 LB_RATIO_RANGE = (1.1, 5.0)
 LB_CAP_RANGE = (0, 2000)    # 0 = 不设绝对上限
 LB_KEEP_RANGE = (1, 10)
 CANDS = {}  # {组名: [候选节点]}：最近一次生成配置时记下（lb_tick / reseed 用）
+
+
+def probe_age(gc):
+    """面板补测年龄阈值：max(480, 测速间隔 + 60)。间隔 600 时阈值 660——核心每 600 秒测一遍，
+    面板只补核心漏掉的（年龄超过一个间隔还没新结果），不再抢在核心前面重复测"""
+    try:
+        iv = int((gc or {}).get("interval") or 600)
+    except (TypeError, ValueError):
+        iv = 600
+    return max(LB_PROBE_AGE, iv + 60)
 
 
 def lb_cfg(gc):
@@ -3346,7 +3472,7 @@ def lb_tick(gc, samples_fn, probe_fn=None, now=None, lat_hold=0):
     samples = samples_fn()
     if probe_fn:
         stale = list(dict.fromkeys(n for v in groups.values() for n in v
-                                   if not samples.get(n) or now - samples[n][1] > LB_PROBE_AGE))
+                                   if not samples.get(n) or now - samples[n][1] > probe_age(gc)))
         if stale:
             probe_fn(stale)
             samples = samples_fn()
@@ -3423,6 +3549,7 @@ import time
 from .base import PANEL_DIR
 from .data import read_json, write_json
 from .errlog import log_err
+from .lbsel import probe_age
 
 LAT_DEFAULTS = {"lat_on": True, "lat_max": 300}
 LAT_RANGE = (50, 2000)
@@ -3430,7 +3557,7 @@ LAT_TYPES = ("load-balance", "url-test", "smart")  # 参与筛选的组类型（
 LAT_FRESH = 1200      # 只用 20 分钟内的测速
 LAT_STREAK = 2        # 连续 2 轮达标才加入、连续 2 轮不达标才移出
 LAT_APPLY_MIN = 3600  # 因成员调整的重载至少隔 1 小时（组内全部不通时例外）
-LAT_PROBE_AGE = 480   # 候选节点超过 8 分钟没有测速时由面板补测（与 lbsel 一致）
+LAT_PROBE_AGE = 480   # 面板补测最小年龄阈值（与 lbsel 一致；实际阈值 probe_age 大于测速间隔，M2）
 LCANDS = {}           # {组: [候选节点]}：最近一次生成配置时记下（只含节点，不含组 / DIRECT）
 LKIND = {}            # {组: "lb" | "race"}
 _LAT_MISS = object()
@@ -3602,10 +3729,10 @@ def _lat_same(cands, a, b):
     return lat_effective(cands, a)[0] == lat_effective(cands, b)[0]
 
 
-def _lat_stale(groups, samples, now):
-    """测速超过 LAT_PROBE_AGE 的候选节点，最久没测的排前面（补测预算有限时轮流补）"""
+def _lat_stale(groups, samples, now, age=LAT_PROBE_AGE):
+    """测速超过年龄阈值的候选节点，最久没测的排前面（补测预算有限时轮流补）"""
     names = list(dict.fromkeys(n for v in groups.values() for n in v
-                               if not samples.get(n) or now - samples[n][1] > LAT_PROBE_AGE))
+                               if not samples.get(n) or now - samples[n][1] > age))
     return sorted(names, key=lambda n: (samples.get(n) or (0, 0))[1])
 
 
@@ -3619,7 +3746,7 @@ def lat_tick(gc, samples_fn, probe_fn=None, pinned=None, now=None, lb_applied=0)
     groups = {g: list(v) for g, v in LCANDS.items() if len(v) >= 2}
     samples = samples_fn()
     if probe_fn:
-        stale = _lat_stale(groups, samples, now)
+        stale = _lat_stale(groups, samples, now, probe_age(gc))
         if stale:
             probe_fn(stale)
             samples = samples_fn()
@@ -3986,12 +4113,14 @@ def manual_groups(groups, proxies, cands):
 
 
 def build_config(d, strict=False):
+    gc = gcfg(d)
     providers = {}
     for s in d["subs"]:
         pv = {
             "type": "http", "url": s["url"], "path": f"./providers/{safe(s['name'])}.yaml",
             "interval": int(d.get("sub_interval") or 86400),
-            "health-check": {"enable": True, "url": HC, "interval": 300},
+            # health-check 跟随测速间隔（默认 600）：写死 300 时每个订阅节点每 5 分钟被多测一遍，额度翻倍（M2）
+            "health-check": {"enable": True, "url": HC, "interval": max(int(gc.get("interval") or 600), 30)},
         }
         if s.get("filter"):
             pv["filter"] = s["filter"]
@@ -4008,7 +4137,6 @@ def build_config(d, strict=False):
     # WARP 与 SOCKS5 落地节点（预览）：直接放进 🚀 节点选择 / 🖐️ 手动选择 / 各分流组，但不进地区竞技 / 全局自动（免得自动测速把流量切过去）
     warpn = landing.chain_names(d)
     pool = [n for n in names if n not in warpn]
-    gc = gcfg(d)
     race = "smart" if active_core(d) == "smart" else "url-test"  # 竞技组：mihomo 用 url-test，Smart 内核用 smart
 
     def with_src(g, members, src=True):
@@ -5550,8 +5678,10 @@ def _reload_core(prev, force=False):
         return ok, msg
     wd_hold(45, "mihomo 重载配置")
     code, body = core("PUT", "/configs?force=true", {"path": final}, timeout=30)
-    if code == 502:  # 核心没在跑，尝试启动
-        svc_restart()
+    if code == 502:  # 核心没在跑，尝试启动；启动失败真报错（以前不看结果恒报成功，界面以为已生效其实核心没起来）
+        rc, out = svc_restart()
+        if rc != 0:
+            return False, "配置已写入，但重启 mihomo 失败：" + (str(out or "").strip()[-300:] or f"退出码 {rc}")
         return True, "已写入配置并重启 mihomo"
     text = body.decode(errors="ignore") if isinstance(body, (bytes, bytearray)) else str(body or "")
     if code >= 300:
@@ -5574,8 +5704,11 @@ def _same_file(a, b):
 
 def group_sig(cfg):
     # use / exclude-filter 也要比：订阅节点勾选（v8.4.0）按 use 引用订阅，只比 proxies 会漏掉引用的订阅变化
+    # interval / tolerance / strategy 也要比：测速参数迁移（60→600、容差→20）或改策略后，
+    # 只比成员会判定「无变化」不重载，核心继续按旧参数测速（M1）
     return [(g["name"], g["type"], g.get("filter", ""), g.get("exclude-filter", ""), tuple(g.get("use") or []),
-             tuple(g.get("proxies") or [])) for g in cfg.get("proxy-groups") or []]
+             tuple(g.get("proxies") or []), g.get("interval"), g.get("tolerance"), g.get("strategy"))
+            for g in cfg.get("proxy-groups") or []]
 
 
 def refresh_regions():
@@ -17692,15 +17825,21 @@ def sub_job(sources=("manual",), names=None, dedup=False, wait=0):
         sel = _selections()
         sb = active_core(d) == "singbox"
         okl, bad = sb_update_subs(todo, d=d) if sb else mh_update_subs(todo)
+        rok, rmsg = True, ""
         try:  # 一次下载只核对一次配置：有变化才重载（以前两套调度各重载一次）
-            refresh_regions()
+            rok, rmsg = refresh_regions()
         except Exception as e:
             log_err("订阅更新：刷新地区分组", e)
+            rok, rmsg = False, str(e)[:200]
         _restore_selections(sel)  # 更新订阅后重新生成配置：保留各选择组的选择
         failed = [e.split("：", 1)[0] for e in bad]
+        # 刷新地区分组 / 重载失败不能报假成功（M4）：订阅下载成功但新节点没进配置时要看得出来。
+        # 核心未运行不算失败（手动停止时不拉起核心），只在消息里注明
+        rnote = "" if rok or not rmsg or "无变化" in rmsg else ("；核心未运行，启动后按新订阅生效" if rmsg == "核心未运行" else "；地区分组更新失败：" + rmsg)
+        rfail = not rok and rmsg != "核心未运行"
         if not bad:
-            return True, "订阅已更新" + note, []
-        return False, "以下订阅更新失败：" + ("；".join(bad) if sb else "、".join(failed)) + note, failed
+            return not rfail, "订阅已更新" + note + rnote, []
+        return False, "以下订阅更新失败：" + ("；".join(bad) if sb else "、".join(failed)) + note + rnote, failed
     finally:
         SUB_BUSY.update(what=prev_what)
         SUB_LOCK.release()
@@ -18952,7 +19091,7 @@ import os, time
 from urllib.parse import quote
 
 from .base import CONF_DIR, PANEL_DIR
-from .data import legacy_map, load, read_json, write_json
+from .data import legacy_map, load, pop_cfg_migrated, read_json, write_json
 from .core import reload_core
 from .corehttp import core, core_json
 from .sb_common import active_core
@@ -19002,6 +19141,9 @@ def startup_migrate():
         time.sleep(2)
     else:
         return
+    if pop_cfg_migrated():  # 测速间隔 / 容差刚被一次性迁移（60→600、0/50→20）：核心还在跑旧配置，不重载界面与实际不一致（M1/M3）
+        ok, msg = reload_core()
+        print(time.strftime("%F %T"), "[upgrade] 测速参数迁移后已重载核心：", ok, msg[:120], flush=True)
     cur = {} if active_core() == "singbox" else read_json(os.path.join(CONF_DIR, "config.yaml"), None) or {}
     old = set(legacy_map())
     if any(g.get("name") in old for g in cur.get("proxy-groups") or []):
@@ -21629,9 +21771,12 @@ def removed_only_left(name, flt, exc, gone):
     return bool(left) and left <= set(gone)
 
 
+# via / aggregates 必须在内（高-2）：导出是全量，恢复时缺这两键会静默丢掉全部链式代理前置与节点聚合还报已恢复；
+# 形状校验走 validate.CLEANERS 的 clean_via / clean_aggregates。旧备份没有这两键时保留当前设置（clean_fields 只取出现的键）
 RESTORE_KEYS = ("mode", "tproxy", "subs", "rules", "rulesets", "bypass", "tests", "sub_interval", "region_groups",
                 "nodes", "ipv6", "watchdog", "tg_token", "tg_chat", "proxy_mode", "tun", "log_limit", "adblock", "dns",
-                "devices", "schedule", "groups_cfg", "custom_groups", "group_policies", "sniffer", "gh_proxy")
+                "devices", "schedule", "groups_cfg", "custom_groups", "group_policies", "sniffer", "gh_proxy",
+                "via", "aggregates")
 
 
 def renames_note(renames):
@@ -21776,6 +21921,8 @@ class NodesAPI:
             return self.send(400, {"message": "测速间隔应在 30–86400 秒之间"})
         if not 0 <= gc["tolerance"] <= 1000:
             return self.send(400, {"message": "容差应在 0–1000 ms 之间"})
+        if gc["tolerance"] <= 0:
+            gc["tolerance"] = 20  # 全局容差 0 按 20 存（与 gcfg 口径一致，界面 / 两内核不再三处不一致）
         if "url" in b:
             u = str(b["url"]).strip()
             if not re.match(r"^https?://\\S+$", u):
@@ -21893,6 +22040,9 @@ class NodesAPI:
         if not name:
             return self.send(400, {"message": "缺少目标名称"})
         d = load()
+        if not via or via == "DIRECT":  # 取消一个本来就没有前置的目标：真报错，不假报已取消
+            if name not in via_mod.via_map(d):
+                return self.send(404, {"message": f"「{name}」没有前置设置，无需取消"})
         cfg = build_config(d)
         manual = [x["name"] for x in cfg["proxies"]]
         landing_names = {n["proxy"]["name"] for n in d.get("nodes") or [] if n.get("landing")}
@@ -22147,17 +22297,20 @@ from .webapi_base import api_route, mask_url, unmask, parse_node_items, sub_node
 
 
 def _subs_update(self, names):
-    """更新订阅并核对地区分组（持 schedule.SUB_LOCK 调用）"""
+    """更新订阅并核对地区分组（持 schedule.SUB_LOCK 调用）。refresh_regions 失败真报错（M4），
+    核心未运行只注明不算失败（手动停止时不拉起核心）"""
     if active_core() == "singbox":
         okl, bad = sb_update_subs(names)
-        ok2, msg2 = refresh_regions()
-        msg = ("已更新：" + "；".join(okl) if not bad else "更新失败：" + "；".join(bad)) + ("；" + msg2 if msg2 and "无变化" not in msg2 else "")
-        return self.reply(not bad, msg)
-    okl, bad = mh_update_subs(names)
+        head = "已更新：" + "；".join(okl) if not bad else "更新失败：" + "；".join(bad)
+    else:
+        okl, bad = mh_update_subs(names)
+        head = ("已更新：" + "；".join(okl) if okl else "已更新") if not bad else "更新失败：" + "；".join(bad)
     ok2, msg2 = refresh_regions()
-    msg = (("已更新：" + "；".join(okl) if okl else "已更新") if not bad else "更新失败：" + "；".join(bad)) \\
-        + ("；" + msg2 if msg2 and "无变化" not in msg2 else "")
-    return self.reply(not bad, msg)
+    if ok2:
+        return self.reply(not bad, head + ("；" + msg2 if msg2 and "无变化" not in msg2 else ""))
+    if msg2 == "核心未运行":
+        return self.reply(not bad, head + "；核心未运行，启动后按新订阅生效")
+    return self.reply(False, head + "；地区分组更新失败：" + msg2)
 
 
 class SubsAPI:
@@ -22370,7 +22523,7 @@ from . import adblock
 from .legacy_cleanup import lc_after_restore
 from . import ruledup
 from .base import AB_DIR, AB_PRESETS, DNS_DEFAULT, DNS_LISTS, G_SEL, LOCK
-from .data import HISTORY_SKIP, history_list, load, migrate_names, save, update
+from .data import HISTORY_SKIP, history_list, load, migrate_names, remigrate_restored, save, update
 from .ruleutil import AB_SCOPES, complete_rule, norm_rule
 from .mihomo import bad_rule_policies, dns_cfg, rule_policy_names, rules_check, validate_dns
 from .core import reload_core
@@ -22538,9 +22691,14 @@ class RulesAPI:
             save(d)
             sb = active_core(d) == "singbox"
             write_active_config(d)
-        core("PATCH", "/configs", {"mode": mode.capitalize() if sb else mode})
-        if mode == "global":
+        code, body = core("PATCH", "/configs", {"mode": mode.capitalize() if sb else mode})
+        if code >= 300 and code != 502:  # 核心在跑却拒绝切换：真报错，不恒报 ok（L1）；模式已存进配置，下次重载 / 启动仍会按新模式
+            text = body.decode(errors="ignore") if isinstance(body, (bytes, bytearray)) else str(body or "")
+            return self.reply(False, "模式已保存，但核心切换失败：" + (text[:200] or str(code)))
+        if mode == "global" and code < 300:
             fix_global()
+        if code == 502:  # 核心未运行：配置已写好，启动后生效，注明而不是假装已切换
+            return self.send(200, {"message": "模式已保存；核心未运行，启动后生效"})
         return self.send(200, {"message": "ok"})
 
     @api_route("/api/adblock", "GET")
@@ -22633,6 +22791,7 @@ class RulesAPI:
         def apply_snap(d):
             d.update({k: v for k, v in snap["data"].items() if k not in HISTORY_SKIP})
             migrate_names(d)
+            remigrate_restored(d, snap["data"])  # 旧快照带回旧测速默认值时再迁一次（L5）
         prev = update(apply_snap)
         note = sub_refetch(sub_caches_sync(prev, load()))
         ab_compose(load())
@@ -22673,7 +22832,7 @@ from .base import (
     CERT, DEFAULT_EXCLUDE, DNS_DEFAULT, KEY, LOCK, MIHOMO_BIN, PANEL_VERSION, PROXY_MODES, SMART_BIN, TUN_STACKS, UPD_STATE, upd_begin,
     upd_busy_msg, WD_HOLD, WD_INTERVAL
 )
-from .data import config_version, load, migrate_names, normalize, save, update
+from .data import config_version, load, migrate_names, normalize, remigrate_restored, save, update
 from .links import q1
 from .groups import gcfg, keep_name, provider_rev
 from .latsel import lat_status
@@ -23528,6 +23687,7 @@ class SysAPI:
             if d.get("proxy_mode") not in PROXY_MODES:
                 d["proxy_mode"] = "tproxy" if d.get("tproxy", True) else "off"
             migrate_names(d)  # 旧版备份里的地区组名自动换成新名称
+            remigrate_restored(d, b)  # 旧备份带回 60 秒 / 容差 0·50 时按备份的迁移标记再迁一次（L5），不然当前 ci_rev 已是 1、永远不再迁
         test = load()
         apply_backup(test)
         err = probe_data(test)
@@ -23897,8 +24057,10 @@ class H(NodesAPI, SubsAPI, RulesAPI, SysAPI, BaseHTTPRequestHandler):
                 return self.send(200, sb_fake_rule_providers(load()))
             if sub.startswith("/providers/proxies/") and m == "PUT":
                 okl, bad = sb_update_subs([unquote(sub.rsplit("/", 1)[1])])
-                if not bad:
-                    refresh_regions()
+                if not bad:  # 刷新地区分组失败真报错，不报假成功（M4）；核心未运行不算失败
+                    rok, rmsg = refresh_regions()
+                    if not rok and rmsg != "核心未运行":
+                        return self.send(502, {"message": "订阅已下载，但地区分组更新失败：" + rmsg})
                 return self.send(204 if not bad else 502, b"" if not bad else {"message": "；".join(bad)})
             if sub.startswith("/providers/proxies/") and sub.endswith("/healthcheck"):
                 # 只测这个订阅的节点，逐个测（全局限并发）：以前测整个「手动选择」组，sing-box 整组测速同时只测 10 个、
