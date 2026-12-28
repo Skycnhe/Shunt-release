@@ -1221,7 +1221,7 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
   </section>
   <!-- 节点 -->
   <section data-tab="节点">
-    <div class="row ntool" style="margin-bottom:12px"><input class="sp nsearch" id="nf-q" placeholder="搜索节点 / 分组" oninput="NF.q=this.value.trim().toLowerCase();renderGroups()">
+    <div class="row ntool" style="margin-bottom:12px"><input class="sp nsearch" id="nf-q" placeholder="搜索节点 / 分组" oninput="NF.q=this.value.trim().toLowerCase();GPAGE={};renderGroups()">
       <div class="seg" id="nsort"><button data-v="default">默认顺序</button><button data-v="delay">按延迟</button></div>
       <div class="seg" id="hf"><button data-v="all">全部</button><button data-v="normal">只看正常</button><button data-v="bad">只看失效</button><button data-v="hidden">含已隐藏</button></div>
       <button class="btn g" id="hidedead" onclick="toggleDead()" title="隐藏测速超时、以及组里测过速却没有延迟（显示 --）的节点；当前选中的节点照常显示">隐藏超时</button>
@@ -1263,14 +1263,16 @@ td.spdl span{display:block}td.spdl{min-width:110px}td.spdl i::before{background:
       <div class="opt"><div class="sp"><div class="t">LightGBM 模型（仅 mihomo Smart）</div><div class="dsc">Smart 竞技组用模型预测节点权重；开启后自动下载 Model.bin（约 9 MB），其他内核下不生效</div></div><button class="btn g sm" onclick="lgbmUpdate(this)">更新模型</button><label class="sw sm"><input type="checkbox" id="gc-lgbm"><span></span></label></div>
       <div class="opt"><div class="sp"><div class="t">🛡️ Google 专用组</div><div class="dsc">Google / YouTube 只走名字里不带中国 / 中转字样的节点；关闭后不再生成这组，🔍 Google、📹 YouTube 改回默认选项。点了直接保存并重载</div></div><label class="sw sm"><input type="checkbox" id="gc-gg"><span></span></label></div>
       <div class="opt"><div class="sp"><div class="t">懒惰测速（lazy）</div><div class="dsc">分组没有被使用时不做健康检查，节省流量</div></div><label class="sw sm"><input type="checkbox" id="gc-lazy"><span></span></label></div>
-      <div class="opt"><div class="sp"><div class="t">测速间隔 / 容差</div><div class="dsc">容差：新节点比当前节点快超过该值才切换（竞技 / 全局自动选择）；0 = 谁最快就用谁</div></div>
+      <div class="opt"><div class="sp"><div class="t">测速间隔 / 容差</div><div class="dsc">容差：新节点比当前节点快超过该值才切换（竞技 / 全局自动选择）；填 0 按 20 ms 处理（旧默认 0 已自动迁移为 20）</div></div>
         <select id="gc-int"><option value="60">1 分钟</option><option value="180">3 分钟</option><option value="300">5 分钟</option><option value="600">10 分钟</option><option value="1800">30 分钟</option><option value="3600">1 小时</option></select>
         <input id="gc-tol" type="number" min="0" max="1000" style="width:86px" title="容差 ms"><span class="mut small">ms</span></div>
       <div class="opt"><div class="sp"><div class="t">测速地址</div></div><input id="gc-url" style="width:min(100%,300px)"></div>
       </div>
       <div class="lbl">服务组策略（honk 版口径）</div>
-      <div class="mut small">每个服务组可选：手动选择（默认，原行为）/ 最低延迟（全部节点进组，核心自动选最快）/ 故障转移 / 哈希 / 轮询。非手动时全部节点直接进组，不做 TopN 裁剪；测速间隔默认 600 秒、容差 20 ms（上方设置）。官方 sing-box 下故障转移 / 哈希 / 轮询按最低延迟运行。</div>
+      <div class="mut small">每个服务组可选：手动选择（默认，原行为）/ 最低延迟（全部节点进组，核心自动选最快）/ 故障转移 / 哈希 / 轮询。非手动时全部节点（不含 WARP / 落地节点）直接进组，不做 TopN 裁剪；测速间隔默认 600 秒、容差 20 ms（上方设置）。官方 sing-box 下故障转移 / 哈希 / 轮询按最低延迟运行。</div>
       <div id="gc-svc"></div>
+      <div id="gc-svc-dirty" class="warn small hide" style="margin-top:6px">服务组策略已修改，尚未保存——点下方「保存并应用」后才生效，离开本页会丢失这次修改</div>
+      <div id="gc-quota" class="mut small" style="margin-top:6px"></div>
       <div class="row mt"><span class="sp mut small">保存前先校验配置，失败自动撤销</span><button class="btn" onclick="saveGC()">保存并应用</button></div></div>
     </div>
     <div>
@@ -2104,7 +2106,7 @@ function renderHeat(px){const el=$('#heat');if(!el)return;
   el.innerHTML=rows.map(r=>`<div class="hr" role="button" tabindex="0" onclick="heatGo(${jsq(r.g)})" onkeydown="if(event.key==='Enter')heatGo(${jsq(r.g)})" title="${esc(r.g)}：${r.ds.length} 个节点${r.dead?'，'+r.dead+' 个超时':''}">
     <span class="hn">${esc(r.g.slice(0,-2))}</span><span class="hc">${r.ds.map(([n,d])=>`<i class="${heatCls(d)}" title="${esc(n)}：${dtxt(d)}"></i>`).join('')}</span><span class="hb ${dcls(r.best)}">${r.best!==undefined?r.best+' ms':r.dead?'超时':'--'}</span></div>`).join('')
     +`<div class="hl"><span>快</span><i class="h1"></i><i class="h2"></i><i class="h3"></i><i class="h4"></i><i class="h5"></i><span>慢</span><i class="h6"></i><span>超时</span><i class="h0"></i><span>未测</span></div>`}
-function heatGo(g){NF.r=g;NF.q='';const q=$('#nf-q');if(q)q.value='';go('节点')}
+function heatGo(g){NF.r=g;NF.q='';GPAGE={};const q=$('#nf-q');if(q)q.value='';go('节点')}
 // 概览「当前出口」卡片里的带宽择优结果（/api/bwtest，只读）
 async function loadExitBw(){const el=$('#ex-bw'),d=$('#ex-bw-d');if(!el)return;let j;try{j=await api('/api/bwtest')}catch(e){return}
   const c=j.cfg||{},r=j.best&&(j.results||{})[j.best];
@@ -2210,8 +2212,8 @@ function nfVisible(n){const q=NF.q,r=NF.r;
   if(q&&!n.toLowerCase().includes(q))return false;
   if(r){const lab=r.slice(0,-AUTO_TAIL.length).split(' ').pop();if(isGroup(n))return n.includes(lab);return (PROXIES[r]?.all||[]).includes(n)}
   return true}
-function renderNF(){const rg=regionGroups();$('#nf-r').innerHTML=rg.length?[`<button class="chipf ${NF.r?'':'on'}" onclick="NF.r='';renderGroups()">全部</button>`]
-  .concat(rg.map(g=>`<button class="chipf ${NF.r===g?'on':''}" onclick="NF.r=${esc(JSON.stringify(g))};renderGroups()">${esc(g.slice(0,-AUTO_TAIL.length))}</button>`)).join(''):''}
+function renderNF(){const rg=regionGroups();$('#nf-r').innerHTML=rg.length?[`<button class="chipf ${NF.r?'':'on'}" onclick="NF.r='';GPAGE={};renderGroups()">全部</button>`]
+  .concat(rg.map(g=>`<button class="chipf ${NF.r===g?'on':''}" onclick="NF.r=${esc(JSON.stringify(g))};GPAGE={};renderGroups()">${esc(g.slice(0,-AUTO_TAIL.length))}</button>`)).join(''):''}
 // 分流组（YouTube / Google 等）在顶部「策略选择」里用下拉切换，下面不再重复显示卡片
 function policyOnly(g){return g!=='GLOBAL'&&g!==SEL&&g!==G_MANUAL&&PROXIES[g].type==='Selector'&&(PROXIES[g].all||[]).length>1}
 function saveOpen(){localStorage.setItem('mp_gopen',JSON.stringify(GOPEN))}
@@ -2250,8 +2252,8 @@ function renderGroups(){
         return nodeSections(pageH,g).map(([h,ns])=>(h?`<div class="rsec-h">${esc(h)}<span>${ns.length}</span></div>`:'')+`<div class="grid ngrid">${ns.map(n=>{const j=all0.indexOf(n),d=lastDelay(n),sg=isGroup(n);
         const s2=sg?`<div class="sub2">${esc(GT[PROXIES[n].type]||'')}${PROXIES[n].now?' → '+esc(PROXIES[n].now):''}</div>`:'';
         const unh=hLevel(n)==='hidden'?`<button class="btn g sm" onclick="event.stopPropagation();unhideNode(${jsq(n)})">取消隐藏</button>`:'';
-        return `<div class="node ${n===p.now&&!lb?'sel':''} ${lb?'lbm':''}" onclick="pick(${i},${j})" title="${esc(n)}">
-        <div class="n">${hIcon(n)}${sg?'📁 ':''}${esc(n)}</div>${s2}<div class="d"><span class="mut nt">${esc(sg?'分组':PROXIES[n]?.type||'')}</span> <span class="${dcls(d)} nd">${dtxt(d)}</span> ${bwTxt(n)}</div>${dbar(d)}${unh}</div>`}).join('')}</div>`).join('')+(pages>1?`<div class="row mt" style="gap:8px;flex-wrap:wrap"><button class="btn g sm" ${pg?'':'disabled'} onclick="event.stopPropagation();gPage(${i},-1)">上一页</button><span class="mut small">第 ${pg+1} / ${pages} 页 · 共 ${allH.length} 个</span><button class="btn g sm" ${pg<pages-1?'':'disabled'} onclick="event.stopPropagation();gPage(${i},1)">下一页</button></div>`:'')})()}</div></div>`}).join('')||(filt?'<div class="card empty"><div class="et">没有匹配的节点</div><div class="mut small">换个关键词，或清除地区筛选</div><button class="btn g sm" onclick="NF={q:\'\',r:\'\'};$(\'#nf-q\').value=\'\';renderGroups()">清除筛选</button></div>':emptyNodes());
+        return `<div class="node ${n===p.now&&!lb?'sel':''} ${lb?'lbm':''}" ${lb?'':`onclick="pick(${i},${j})"`} title="${esc(n)}${lb?'（负载均衡按策略自动分配连接，不能手动指定节点）':''}">
+        <div class="n">${hIcon(n)}${sg?'📁 ':''}${esc(n)}</div>${s2}<div class="d"><span class="mut nt">${esc(sg?'分组':PROXIES[n]?.type||'')}</span> <span class="${dcls(d)} nd">${dtxt(d)}</span> ${bwTxt(n)}</div>${dbar(d)}${unh}</div>`}).join('')}</div>`).join('')+(pages>1?`<div class="row mt" style="gap:8px;flex-wrap:wrap"><button class="btn g sm" ${pg?'':'disabled'} onclick="event.stopPropagation();gPage(${i},-1)">上一页</button><span class="mut small">第 ${pg+1} / ${pages} 页 · 共 ${allH.length} 个</span><button class="btn g sm" ${pg<pages-1?'':'disabled'} onclick="event.stopPropagation();gPage(${i},1)">下一页</button></div>`:'')})()}</div></div>`}).join('')||(filt?'<div class="card empty"><div class="et">没有匹配的节点</div><div class="mut small">换个关键词，或清除地区筛选</div><button class="btn g sm" onclick="NF={q:\'\',r:\'\'};GPAGE={};$(\'#nf-q\').value=\'\';renderGroups()">清除筛选</button></div>':emptyNodes());
   // 按钮文字表示当前状态（以前开启后改成「显示超时」，看着像没生效）：开启时高亮并显示隐藏了多少个，再点一次恢复显示
   const hb=$('#hidedead');hb.classList.toggle('on',HIDEDEAD);hb.textContent=HIDEDEAD?`已隐藏 ${DS.size} 个超时`:`隐藏超时${DS.size?`（${DS.size}）`:''}`;
   hb.title=HIDEDEAD?'已隐藏测速超时的节点，再点一次恢复显示（当前选中的节点照常显示）':'隐藏测速超时、以及组里测过速却没有延迟（显示 --）的节点；当前选中的节点照常显示';
@@ -2341,12 +2343,25 @@ function renderGC(){const c=GCF;$('#gc-on').checked=c.on;$('#gc-on').onchange=e=
   $('#gc-box').classList.toggle('dim',!c.on);$('#gc-box').style.opacity=c.on?'':'.5';
   [['#gc-lb','lb'],['#gc-rr','rr'],['#gc-extra','extra'],['#gc-other','other'],['#gc-lazy','lazy'],['#gc-lgbm','lgbm']].forEach(([k,f])=>{$(k).checked=!!c[f];$(k).onchange=e=>{GCF[f]=e.target.checked;if(f==='lgbm')saveGC()}});  // LightGBM 开关点了直接保存
   const iv=$('#gc-int');if(![...iv.options].some(o=>o.value===String(c.interval)))iv.insertAdjacentHTML('beforeend',`<option value="${c.interval}">${c.interval} 秒</option>`);
-  iv.value=String(c.interval);iv.onchange=e=>GCF.interval=+e.target.value;$('#gc-tol').value=c.tolerance;$('#gc-tol').onchange=e=>GCF.tolerance=+e.target.value;
+  iv.value=String(c.interval);iv.onchange=e=>{GCF.interval=+e.target.value;svcQuota()};$('#gc-tol').value=c.tolerance;$('#gc-tol').onchange=e=>GCF.tolerance=+e.target.value;
   $('#gc-url').value=c.url;$('#gc-url').onchange=e=>GCF.url=e.target.value.trim()}
 async function lgbmUpdate(b){b.disabled=true;toast('正在下载 LightGBM 模型…');try{const j=await api('/api/coreupdate','POST',{action:'lgbm',core:'smart'});toast(j.message)}catch(e){toast(e.message)}b.disabled=false}
 const SVCP={'selector':'手动选择','urltest':'最低延迟（自动测速）','fallback':'故障转移','loadbalance':'哈希（一致性）','roundrobin':'轮询'};
 function renderSvc(){const el=$('#gc-svc');if(!el)return;const cur=GI.svc_policies||{};
-  el.innerHTML=(GI.svc_groups||[]).map(g=>`<div class="opt"><div class="sp"><div class="t">${esc(g)}</div></div><select data-svc="${esc(g)}" style="max-width:190px">${Object.keys(SVCP).map(p=>`<option value="${p}" ${cur[g]===p?'selected':''}>${SVCP[p]}</option>`).join('')}</select></div>`).join('')}
+  el.innerHTML=(GI.svc_groups||[]).map(g=>`<div class="opt"><div class="sp"><div class="t">${esc(g)}</div></div><select data-svc="${esc(g)}" onchange="svcDirty()" style="max-width:190px">${Object.keys(SVCP).map(p=>`<option value="${p}" ${cur[g]===p?'selected':''}>${SVCP[p]}</option>`).join('')}</select></div>`).join('');svcDirty()}
+// 策略下拉改了不点保存不生效：与已保存值不同就亮提示，改回原值自动消失
+function svcDirty(){const cur=(GI&&GI.svc_policies)||{},dirty=[...document.querySelectorAll('[data-svc]')].some(s=>(cur[s.dataset.svc]||'selector')!==s.value);
+  const el=$('#gc-svc-dirty');if(el)el.classList.toggle('hide',!dirty);svcQuota()}
+// 测速额度估算（上限口径）：节点数 × 自动测速组数 × 每天轮数 + 订阅健康检查（节点数 × 每天轮数）。
+// 地区组只测本地区节点、lazy 组闲置不测、核心可能跨组去重，实际会低于估算；但量级对了就能提前警告额度（如 Workers 免费 10 万次/天）
+function svcQuota(){const el=$('#gc-quota');if(!el||!GI)return;const nodes=(GI.nodes||[]).length;
+  const iv=Math.max(30,+($('#gc-int')?.value||GCF.interval||600)),perDay=86400/iv;
+  let groups=Object.values(GI.meta||{}).filter(m=>m&&m.type&&m.type!=='select').length;
+  const cur=GI.svc_policies||{};  // 按下拉里待保存的策略调整服务组计数
+  document.querySelectorAll('[data-svc]').forEach(s=>{const was=(cur[s.dataset.svc]||'selector')!=='selector',now=s.value!=='selector';if(now&&!was)groups++;if(was&&!now)groups--});
+  const est=Math.round(nodes*Math.max(0,groups)*perDay+nodes*perDay);
+  el.className=(est>100000?'warn':'mut')+' small';el.style.marginTop='6px';
+  el.textContent=nodes?`测速量估算（上限）：${nodes} 个节点 × ${Math.max(0,groups)} 个自动测速组、每 ${iv} 秒一轮，约 ${est.toLocaleString()} 次/天（含订阅健康检查）`+(est>100000?'——已超过 Cloudflare Workers 免费额度量级（10 万次/天），节点走 Workers 时请加大测速间隔或减少非手动服务组':''):'测速量估算：暂无节点'}
 async function saveGC(){const c=GCF;const body={region_groups:c.on,lb:c.lb,rr:c.rr,extra:c.extra,other:c.other,lazy:c.lazy,lgbm:!!c.lgbm,
     interval:+$('#gc-int').value,tolerance:+$('#gc-tol').value,url:$('#gc-url').value.trim(),group_policies:Object.fromEntries([...document.querySelectorAll('[data-svc]')].map(s=>[s.dataset.svc,s.value]))};
   try{toast('正在校验并应用…');const j=await api('/api/groups/cfg','PUT',body);toast(j.message);await loadGroupsPage();

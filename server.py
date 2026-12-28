@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "9.2.46"
+PANEL_VERSION = "9.2.47"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -390,7 +390,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "9.2.46"
+PANEL_VERSION = "9.2.47"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 REGIONS = [  # (分组名, 正则)；正则同时在 Python 与 mihomo(regexp2) 中使用，只用两者都支持的语法
     ("🇭🇰 香港", f"🇭🇰|(?i:香港|港|Hong ?Kong)|{L}HKG?{R}"),
@@ -534,6 +534,19 @@ from .base import (
 )
 from .ruleutil import dns_policy_of, rule_policy_index
 OLD_PW_KEYS = ("password", "pw_hash", "pw_default")
+MIGRATION_RELOAD = [False]  # normalize 迁移改了测速间隔 / 容差：核心还跑着旧值，启动迁移 / 下一次重载要把新值写进核心配置
+
+
+def migration_reload_pending():
+    return MIGRATION_RELOAD[0]
+
+
+def migration_reload_mark():
+    MIGRATION_RELOAD[0] = True
+
+
+def migration_reload_clear():
+    MIGRATION_RELOAD[0] = False
 
 
 def load():
@@ -725,13 +738,16 @@ def normalize(d):
         gc2 = d.get("groups_cfg") if isinstance(d.get("groups_cfg"), dict) else None
         if gc2 is not None and gc2.get("interval") == 60:
             gc2["interval"] = 600
+            migration_reload_mark()  # 只改 data.json 核心不会自己变：启动时重载（migrate.startup_migrate），周期 refresh_regions 靠 group_sig 也能发现
         d["ci_rev"] = 1
         dirty = True
-    if not d.get("tol_rev"):  # honk 口径：容差默认 20 ms（50 会挡住更低延迟节点）；恰好旧默认 50 的一次性改 20
+    if int(d.get("tol_rev") or 0) < 2:  # honk 口径：容差默认 20 ms；旧默认 50（挡住更低延迟节点）与更早的旧默认 0 都一次性改 20
+        # v9.2.46 只迁了 50，容差 0 的存量 UI 显示 0、mihomo 生成强制 20、sing-box 降级组取 0，三处不一致（tol_rev 升到 2 补迁 0）
         gc2 = d.get("groups_cfg") if isinstance(d.get("groups_cfg"), dict) else None
-        if gc2 is not None and gc2.get("tolerance") == 50:
+        if gc2 is not None and gc2.get("tolerance") in (0, 50):
             gc2["tolerance"] = 20
-        d["tol_rev"] = 1
+            migration_reload_mark()
+        d["tol_rev"] = 2
         dirty = True
     gp = d.get("group_policies")
     if not isinstance(gp, dict):
@@ -2230,7 +2246,7 @@ def group_opts(t, gc, extra=None):
         g.update({"url": e.get("url") or gc["url"], "interval": int(e.get("interval") or gc["interval"]), "lazy": bool(gc["lazy"])})
         if t in ("url-test", "smart"):
             g["tolerance"] = int(e.get("tolerance") if e.get("tolerance") not in (None, "") else gc["tolerance"])
-            if t == "url-test" and e.get("tolerance") in (None, "") and g["tolerance"] <= 0:
+            if e.get("tolerance") in (None, "") and g["tolerance"] <= 0:  # url-test 与 smart 同口径
                 # 容差 0：mihomo 只要有节点快 1 ms 就换节点（每 60 秒测一次，延迟抖动下几乎每轮都换），新连接出口 IP 来回变，
                 # 网站掉登录、视频 / 游戏 / 长连接重连，表现为断流。honk 口径统一成 20 ms。
                 # 只改全局默认（旧版本默认就是 0，几乎没人改过）；单个策略组明确写了 0 的照用户的
@@ -2851,12 +2867,14 @@ def manual_groups(groups, proxies, cands):
 
 
 def build_config(d, strict=False):
+    gc = gcfg(d)
     providers = {}
     for s in d["subs"]:
         pv = {
             "type": "http", "url": s["url"], "path": f"./providers/{safe(s['name'])}.yaml",
             "interval": int(d.get("sub_interval") or 86400),
-            "health-check": {"enable": True, "url": HC, "interval": 300},
+            # 健康检查跟随测速间隔（默认 600 秒）：写死 300 时每个订阅节点每天多测一倍，节点走 Workers 时额度翻倍消耗
+            "health-check": {"enable": True, "url": HC, "interval": max(30, int(gc.get("interval") or 600))},
         }
         if s.get("filter"):
             pv["filter"] = s["filter"]
@@ -2873,7 +2891,6 @@ def build_config(d, strict=False):
     # WARP 与 SOCKS5 落地节点（预览）：直接放进 🚀 节点选择 / 🖐️ 手动选择 / 各分流组，但不进地区竞技 / 全局自动（免得自动测速把流量切过去）
     warpn = landing.chain_names(d)
     pool = [n for n in names if n not in warpn]
-    gc = gcfg(d)
     race = "smart" if active_core(d) == "smart" else "url-test"  # 竞技组：mihomo 用 url-test，Smart 内核用 smart
 
     def with_src(g, members, src=True):
@@ -3947,6 +3964,7 @@ CLEANERS = {
     "nodes": clean_nodes, "custom_groups": clean_custom_groups, "adblock": clean_adblock, "devices": clean_devices,
     "schedule": clean_schedule, "dns": _dns, "tun": _dict("TUN 设置"), "groups_cfg": _dict("地区分组设置"),
     "sub_interval": _int("订阅更新间隔", 0, 10**8), "log_limit": _int("日志上限", 1, 100),
+    "ci_rev": _int("测速间隔迁移标记", 0, 100), "tol_rev": _int("容差迁移标记", 0, 100),
     "region_groups": _bool, "ipv6": _bool, "watchdog": _bool, "sniffer": _bool, "tproxy": _bool,
     "tg_token": _text("Telegram Token"), "tg_chat": _text("Telegram Chat ID"), "gh_proxy": _text("GitHub 加速地址"), "gh_token": _text("GitHub Token"),
     "mode": _choice("代理模式", ("rule", "global", "direct")), "proxy_mode": _choice("代理方式", tuple(PROXY_MODES) + ("",)),
@@ -3970,7 +3988,7 @@ import itertools, json, os, threading, time
 from .base import CONF_DIR, LOCK, wd_hold
 from .errlog import log_err
 from .corehttp import core, core_json
-from .data import config_version, load, read_json, save
+from .data import config_version, load, migration_reload_clear, read_json, save
 from .groups import PROV, lb_snap_get, lb_snap_refresh, lb_snap_set, provider_nodes
 from .mihomo import build_config, check_config, migrate_ruleset_cache, write_config
 from .sb_common import SB_CONF, active_core
@@ -4018,7 +4036,10 @@ def reload_core(prev=None, force=False):
         st = {}
         _RELOAD_ST.__dict__.setdefault("stack", []).append(st)  # _reload_core 记下生成配置用的数据（重入时各用各的）
         try:
-            return _reload_core(prev, force)
+            ok, msg = _reload_core(prev, force)
+            if ok:
+                migration_reload_clear()  # 本次重载已把迁移后的间隔 / 容差写进核心配置
+            return ok, msg
         except Exception as e:
             log_err("重载核心配置", e, tb=True)  # 临时配置文件已由 _reload_core 清理
             if prev is None:
@@ -4324,8 +4345,11 @@ def _same_file(a, b):
 
 def group_sig(cfg):
     # use / exclude-filter 也要比：订阅节点勾选（v8.4.0）按 use 引用订阅，只比 proxies 会漏掉引用的订阅变化
+    # interval / tolerance / strategy 也要比：600 秒迁移（或改测速设置）后只比成员会判定「无变化」不重载，
+    # UI 显示 600、核心仍按 60 秒测速，直到手动重载
     return [(g["name"], g["type"], g.get("filter", ""), g.get("exclude-filter", ""), tuple(g.get("use") or []),
-             tuple(g.get("proxies") or [])) for g in cfg.get("proxy-groups") or []]
+             tuple(g.get("proxies") or []), g.get("interval"), g.get("tolerance"), g.get("strategy", ""))
+            for g in cfg.get("proxy-groups") or []]
 
 
 def refresh_regions():
@@ -4345,8 +4369,9 @@ def refresh_regions():
         ok, msg = reload_core()
         return ok, "已按最新订阅节点更新配置" if ok else msg
     cur = read_json(os.path.join(CONF_DIR, "config.yaml"), None)
-    if not cur:
-        return False, "当前配置不存在"
+    if not cur:  # 核心在跑但面板配置不存在（被删 / 首次生成）：直接生成并重载，而不是报失败让订阅更新假成功/假失败
+        ok, msg = reload_core()
+        return ok, "已生成配置并重载" if ok else msg
     if group_sig(cur) == group_sig(build_config(load())):
         return True, "地区分组无变化"
     ok, msg = reload_core()
@@ -6688,7 +6713,8 @@ def sb_group_outbounds(cfg, gc, node_names, prov_names, warn, picks=None, fork=F
         else:
             o = {"type": "urltest", "tag": g["name"], "outbounds": members, "url": g.get("url") or gc["url"],
                  "interval": f"{max(int(g.get('interval') or gc['interval']), 30)}s",
-                 "tolerance": int(g.get("tolerance") if g.get("tolerance") is not None else gc["tolerance"]),
+                 # 降级成 urltest 的 fallback / load-balance 组在 mihomo 配置里没有 tolerance：全局容差 0 按 20，与 mihomo 生成同口径
+                 "tolerance": int(g["tolerance"]) if g.get("tolerance") is not None else (int(gc["tolerance"]) if int(gc["tolerance"] or 0) > 0 else 20),
                  "interrupt_exist_connections": False}
             sb_idle(o, g["type"] == "url-test" and not g.get("lazy", True))
         outbounds.append(o)
@@ -15591,12 +15617,21 @@ def sub_job(sources=("manual",), names=None, dedup=False, wait=0):
         sel = _selections()
         sb = active_core(d) == "singbox"
         okl, bad = sb_update_subs(todo, d=d) if sb else mh_update_subs(todo)
+        refresh_err = ""
         try:  # 一次下载只核对一次配置：有变化才重载（以前两套调度各重载一次）
-            refresh_regions()
+            rok, rmsg = refresh_regions()
+            if not rok and rmsg != "核心未运行":  # 刷新失败不能报假成功：节点下了、地区分组 / 配置没跟上
+                refresh_err = rmsg or "未知错误"
+            elif not rok:
+                note += "；核心未运行，新节点下次启动时生效"
         except Exception as e:
             log_err("订阅更新：刷新地区分组", e)
+            refresh_err = str(e)[:200]
         _restore_selections(sel)  # 更新订阅后重新生成配置：保留各选择组的选择
         failed = [e.split("：", 1)[0] for e in bad]
+        if refresh_err:
+            return False, ("订阅已更新，但刷新地区分组失败：" if not bad else "以下订阅更新失败：" +
+                           ("；".join(bad) if sb else "、".join(failed)) + "；刷新地区分组也失败：") + refresh_err + note, failed
         if not bad:
             return True, "订阅已更新" + note, []
         return False, "以下订阅更新失败：" + ("；".join(bad) if sb else "、".join(failed)) + note, failed
@@ -16751,7 +16786,7 @@ import os, time
 from urllib.parse import quote
 
 from .base import CONF_DIR, PANEL_DIR
-from .data import legacy_map, load, read_json, write_json
+from .data import legacy_map, load, migration_reload_pending, read_json, write_json
 from .core import reload_core
 from .corehttp import core, core_json
 from .sb_common import active_core
@@ -16803,6 +16838,10 @@ def startup_migrate():
         return
     cur = {} if active_core() == "singbox" else read_json(os.path.join(CONF_DIR, "config.yaml"), None) or {}
     old = set(legacy_map())
+    if migration_reload_pending():  # 测速间隔 60→600 / 容差 0·50→20 迁移只改了 data.json：核心还跑旧值，启动后重载一次
+        ok, msg = reload_core()
+        print(time.strftime("%F %T"), "[upgrade] 测速设置迁移后已重载核心：", ok, msg[:120], flush=True)
+        time.sleep(1)
     if any(g.get("name") in old for g in cur.get("proxy-groups") or []):
         snapshot_selections()
         ok, msg = reload_core()
@@ -18729,7 +18768,8 @@ def removed_only_left(name, flt, exc, gone):
 
 RESTORE_KEYS = ("mode", "tproxy", "subs", "rules", "rulesets", "bypass", "tests", "sub_interval", "region_groups",
                 "nodes", "ipv6", "watchdog", "tg_token", "tg_chat", "proxy_mode", "tun", "log_limit", "adblock", "dns",
-                "devices", "schedule", "groups_cfg", "custom_groups", "group_policies", "sniffer", "gh_proxy")
+                "devices", "schedule", "groups_cfg", "custom_groups", "group_policies", "sniffer", "gh_proxy",
+                "ci_rev", "tol_rev")  # 迁移标记随备份走：新备份里手动改回的 60 秒 / 0 容差不被再迁移，旧备份没有标记则恢复后补迁
 
 
 def renames_note(renames):
@@ -19072,14 +19112,19 @@ def _subs_update(self, names):
     """更新订阅并核对地区分组（持 schedule.SUB_LOCK 调用）"""
     if active_core() == "singbox":
         okl, bad = sb_update_subs(names)
-        ok2, msg2 = refresh_regions()
-        msg = ("已更新：" + "；".join(okl) if not bad else "更新失败：" + "；".join(bad)) + ("；" + msg2 if msg2 and "无变化" not in msg2 else "")
-        return self.reply(not bad, msg)
-    okl, bad = mh_update_subs(names)
+    else:
+        okl, bad = mh_update_subs(names)
     ok2, msg2 = refresh_regions()
-    msg = (("已更新：" + "；".join(okl) if okl else "已更新") if not bad else "更新失败：" + "；".join(bad)) \\
-        + ("；" + msg2 if msg2 and "无变化" not in msg2 else "")
-    return self.reply(not bad, msg)
+    # 刷新地区分组失败不能报假成功（核心未运行除外：新节点下次启动时生效，文案里说明）
+    refresh_bad = not ok2 and msg2 != "核心未运行"
+    msg = (("已更新：" + "；".join(okl) if okl else "已更新") if not bad else "更新失败：" + "；".join(bad))
+    if refresh_bad:
+        msg += "；但刷新地区分组失败：" + (msg2 or "未知错误")
+    elif not ok2:
+        msg += "；核心未运行，新节点下次启动时生效"
+    elif msg2 and "无变化" not in msg2:
+        msg += "；" + msg2
+    return self.reply(not bad and not refresh_bad, msg)
 
 
 class SubsAPI:
@@ -19451,7 +19496,10 @@ class RulesAPI:
             save(d)
             sb = active_core(d) == "singbox"
             write_active_config(d)
-        core("PATCH", "/configs", {"mode": mode.capitalize() if sb else mode})
+        code, body = core("PATCH", "/configs", {"mode": mode.capitalize() if sb else mode})
+        if code >= 300:  # 以前不看结果恒报 ok：核心没切换、界面却显示已切换。模式已保存，下次启动核心时生效
+            text = body.decode(errors="ignore") if isinstance(body, (bytes, bytearray)) else str(body or "")
+            return self.send(502, {"message": "模式已保存，但核心未切换（" + (text[:160] or str(code)) + "），下次启动核心时生效"})
         if mode == "global":
             fix_global()
         return self.send(200, {"message": "ok"})
@@ -20341,7 +20389,13 @@ class SysAPI:
                 d["proxy_mode"] = "tproxy" if vals["tproxy"] else "off"
             if d.get("proxy_mode") not in PROXY_MODES:
                 d["proxy_mode"] = "tproxy" if d.get("tproxy", True) else "off"
+            if "groups_cfg" in vals:  # 旧备份没有迁移标记：清掉当前标记，让 normalize 按旧默认值补迁（60 秒→600、容差 0/50→20）
+                if "ci_rev" not in vals:
+                    d.pop("ci_rev", None)
+                if "tol_rev" not in vals:
+                    d.pop("tol_rev", None)
             migrate_names(d)  # 旧版备份里的地区组名自动换成新名称
+            normalize(d)  # 恢复旧备份带回的旧默认测速设置在此迁移，不再等下次启动（且标记在时不会误迁手动值）
         test = load()
         apply_backup(test)
         err = probe_data(test)
