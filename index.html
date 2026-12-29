@@ -1649,6 +1649,7 @@ main:has(#ov.ovc){padding-top:4px}
       <div class="mut small" style="margin-top:8px">每 5 秒采样一次连接，按设备 / 节点累计；存活不足 5 秒的短连接可能计入总量但不计入明细。数据保留 60 天；单位按 1024 进制（1 GB = 1024 MB）。</div></div>
     <div class="card"><div class="row" style="margin-bottom:10px"><h3 class="sp" style="margin:0">内核出站统计</h3><span class="mut small" id="ob-since"></span><button class="btn g sm" onclick="loadOutbounds()">刷新</button></div>
       <div class="tw"><table class="sttab"><thead><tr><th>出站</th><th>类型</th><th class="num">活动连接</th><th class="num">累计连接</th><th class="num">上传</th><th class="num">下载</th><th class="num">错误</th></tr></thead><tbody id="ob-body"><tr><td colspan="7" class="mut">加载中…</td></tr></tbody></table></div>
+      <div id="native-stats" class="mut small" style="margin-top:8px">Native 统计加载中…</div>
       <div class="mut small" style="margin-top:8px">honk 内核自己记的账：每个节点 / 策略组 / 直连从核心启动起的连接数和流量（配置热重载不清零，核心重启清零），含短连接；错误多的节点可能不稳。</div></div>
   </section>
   <!-- 日志 -->
@@ -2576,7 +2577,7 @@ const isHideable=(n,now,tested)=>n!==now&&!isGroup(n)&&(isDead(n)||(tested&&last
 function toggleDead(){HIDEDEAD=!HIDEDEAD;localStorage.setItem('mp_hidedead',HIDEDEAD?'1':'0');renderGroups();if(TAB==='概览')loadQS()}
 let GOPEN=(()=>{try{const o=JSON.parse(localStorage.getItem('mp_gopen')||'{}');return o&&typeof o==='object'&&!Array.isArray(o)?o:{}}catch{return {}}})();
 const HCURL='http://www.gstatic.com/generate_204';  // 节点测速地址：http 免 TLS 握手（timeout 5000）
-const GT={Selector:'手动选择',URLTest:'自动测速',Fallback:'故障转移',LoadBalance:'负载均衡'};
+const GT={Selector:'手动选择',URLTest:'自动测速',Fallback:'故障转移',LoadBalance:'负载均衡',Score:'智能评分'};
 const GTC={Selector:'k-sel',URLTest:'k-auto',Fallback:'k-fb',LoadBalance:'k-lb'};
 const isGroup=n=>!!(PROXIES[n]&&PROXIES[n].all);
 async function loadProxies(){setNView(NVIEW,false);document.querySelectorAll('#nsort button').forEach(b=>{b.classList.toggle('on',b.dataset.v===NSORT);b.onclick=()=>{NSORT=b.dataset.v;localStorage.setItem('mp_nsort',NSORT);renderGroups()}});
@@ -2804,12 +2805,12 @@ function emptyNodes(){return `<div class="card empty"><div class="ei"><svg viewB
   <div class="et">还没有节点</div><div class="mut small">添加机场订阅，或在「订阅」页手动导入节点链接</div><button class="btn" onclick="goAddSub()">添加订阅</button></div>`}
 // 策略组管理
 let GI=null,CGF=null,GCF={},_pv=0,SN={subs:[]},PXG={};  // PXG=/api/px 内核实际组（成员/类型以它对账）
-const TYN={'select':'手动选择','url-test':'自动测速','fallback':'故障转移','load-balance':'负载均衡'};
+const TYN={'select':'手动选择','url-test':'自动测速','fallback':'故障转移','load-balance':'负载均衡','score':'智能评分'};
 const TYC={'select':'k-sel','url-test':'k-auto','fallback':'k-fb','load-balance':'k-lb'};
 async function loadGroupsPage(){try{[GI]=await Promise.all([api('/api/groups'),loadState().catch(()=>{}),loadSN(),
     loadPX().then(px=>{PXG=px||{}}).catch(()=>{PXG={}})])}catch(e){return toast(errText(e))}
   GCF=Object.assign({},GI.cfg,{on:GI.region_groups});renderGC();renderRegions();renderBuiltin();renderCGList();if(CGF)renderCGSChosen()}
-const HPOL={selector:'手动选择',urltest:'最低延迟（自动测速）',fallback:'故障转移',loadbalance:'负载均衡（只有轮询，出口 IP 会变）'};
+const HPOL={selector:'手动选择',urltest:'最低延迟（自动测速）',fallback:'故障转移',loadbalance:'负载均衡（只有轮询，出口 IP 会变）',score:'智能评分（真实流量选路）'};
 // 内置组真实成员：优先后端 member_names 等字段，其次内核 /api/px 的 all（去掉子分组），都没有才退回全部节点
 function builtinMembers(g){
   for(const k of ['member_names','members_list','node_names','nodes','members'])
@@ -2821,7 +2822,7 @@ function builtinCount(g,mem){
   if(mem)return mem.length;
   for(const k of ['members','member_count','count','total'])if(typeof g[k]==='number')return g[k];
   return null}
-const POL2TYPE={selector:'Selector',urltest:'URLTest',fallback:'Fallback',loadbalance:'LoadBalance'};
+const POL2TYPE={selector:'Selector',urltest:'URLTest',fallback:'Fallback',loadbalance:'LoadBalance',score:'Score'};
 function renderBuiltin(){const el=$('#builtin-list');if(!el)return;
   let rows=(GI.builtin||[]).slice();
   // 🎬 其他流媒体入口：后端 builtin 没给时前端补一行（tag=streaming，策略/固定节点走同一接口）
@@ -2841,6 +2842,7 @@ function renderBuiltin(){const el=$('#builtin-list');if(!el)return;
     if(g.node&&!nodeOpts.includes(g.node))nodeOpts.push(g.node);
     return `<tr><td style="white-space:normal"><b style="font-weight:600">${esc(g.name)}</b>${g.desc?`<div class="mut small">${esc(g.desc)}</div>`:''}${g.scope?`<div class="mut small">范围：${esc(g.scope)}</div>`:''}${actualType?`<div class="mut small">实际类型：${esc(GT[actualType]||actualType)}</div>`:''}${isDown?'<div class="warn small">负载均衡已降级为最低延迟（该组出口 IP 须稳定，轮询会换 IP）</div>':''}${g.node&&g.policy==='selector'?`<div class="mut small">固定节点：${esc(g.node)}${mem&&!mem.includes(g.node)?' <span class="bad">（不在组内成员中，保存后可能被忽略）</span>':''}</div>`:''}${warnHTML(g)}</td>
     <td>${g.tag?`<select style="max-width:170px" onchange="saveBuiltinPol('${g.tag}',this.value)">${Object.entries(HPOL).map(([v,l])=>`<option value="${v}" ${v===g.policy?'selected':''}>${l}</option>`).join('')}</select>`
+      +`<div style="margin-top:4px"><select style="max-width:170px" onchange="saveBuiltinExit('${g.tag}',this.value)" title="exit 落地：选中节点后再经落地节点出去（链式两跳，如 CF 入口→SK5 落地；UDP 需落地支持，SK5 落地 UDP 不通）"><option value="" ${g.exit?'':'selected'}>无 exit 落地</option>${(GI.nodes||[]).map(n=>`<option value="${esc(n)}" ${n===g.exit?'selected':''}>exit→${esc(n)}</option>`).join('')}</select></div>`
       +(g.policy==='selector'?`<div style="margin-top:4px"><select style="max-width:170px" onchange="saveBuiltinNode('${g.tag}',this.value)" title="${mem?'只列组内成员':'后端未回组内成员名单，暂列全部节点，选了组外节点保存时会提示'}"><option value="" ${g.node?'':'selected'}>默认（组内第一个节点）</option>${nodeOpts.map(n=>`<option value="${esc(n)}" ${n===g.node?'selected':''}>${esc(n)}${mem&&!mem.includes(n)?'（不在组内）':''}</option>`).join('')}</select></div>`:'')
       :`<span class="tag k-auto">${esc(HPOL[g.policy]||g.policy)}</span>`}</td>
     <td style="white-space:nowrap">${cnt==null?'—':cnt+' 个'}</td></tr>`}).join('')
@@ -2853,6 +2855,11 @@ async function saveBuiltinPol(tag,pol){try{toast('正在切换策略并重载核
   if(j&&j.ok===false)throw Object.assign(new Error(j.message||'保存失败'),{data:j});
   toastRes(j);await loadGroupsPage()}
   catch(e){toast(errText(e));loadGroupsPage()}}
+async function saveBuiltinExit(tag,exit){try{toast('正在保存 exit 落地并重载核心…');
+  const g=(GI.builtin||[]).find(x=>x.tag===tag)||{};
+  const j=await api('/api/proxy-policy','POST',{tag,policy:g.policy||'urltest',node:g.node||'',exit});
+  if(j&&j.ok===false)throw Object.assign(new Error(j.message||'保存失败'),{data:j});
+  toastRes(j);await loadGroupsPage()}catch(e){toast(errText(e));loadGroupsPage()}}
 async function saveBuiltinNode(tag,node){try{toast('正在固定节点并重载核心…');
   const j=await api('/api/proxy-policy','POST',node?{tag,policy:'selector',node}:{tag,policy:'selector',clear:true});
   if(j&&j.ok===false)throw Object.assign(new Error(j.message||'保存失败'),{data:j});
@@ -2874,7 +2881,7 @@ async function saveGC(){const c=GCF;const body={region_groups:c.on,extra:c.extra
 function renderRegions(){$('#gc-regions').innerHTML=GI.regions.map(r=>`<tr><td><b style="font-weight:600">${esc(r.name)}</b></td>
     <td>${r.unknown&&!r.total?'<span class="mut">订阅未加载</span>':r.total+(r.unknown?'+':'')}${r.manual&&r.manual!==r.total?` <span class="mut small">（手动 ${r.manual}）</span>`:''}</td>
     <td class="w">${r.groups.map(g=>{const bp=(GI.builtin||[]).find(x=>x.name===g),px=PXG[g];
-      const ty=(px&&px.type)?{Selector:'select',URLTest:'url-test',Fallback:'fallback',LoadBalance:'load-balance'}[px.type]:(bp?{selector:'select',urltest:'url-test',fallback:'fallback',loadbalance:'load-balance'}[bp.policy]:GI.meta[g]?.type);
+      const ty=(px&&px.type)?{Selector:'select',URLTest:'url-test',Fallback:'fallback',LoadBalance:'load-balance',Score:'score'}[px.type]:(bp?{selector:'select',urltest:'url-test',fallback:'fallback',loadbalance:'load-balance',score:'score'}[bp.policy]:GI.meta[g]?.type);
       return `<span class="tag ${TYC[ty]||''}" style="margin:1px 4px 1px 0;display:inline-block">${esc(g)} · ${esc(TYN[ty]||'')}</span>`}).join('')}</td></tr>`).join('')
   ||`<tr><td colspan="3" class="mut">${GI.region_groups?'没有识别出地区（还没有节点或订阅）':'地区分组已关闭'}</td></tr>`;
   $('#gc-sel').innerHTML=(GI.selector||[]).map(g=>`<span class="mchip grp" style="padding-right:10px"><span>${esc(g)}</span></span>`).join('')||'<span class="mut small">-</span>'}
@@ -3368,7 +3375,14 @@ async function loadOutbounds(){const el=$('#ob-body');if(!el)return;
   try{const j=await api('/api/honk/outbounds');$('#ob-since').textContent=j.since?'自 '+j.since:'';
     el.innerHTML=(j.rows||[]).map(r=>`<tr><td class="w">${esc(r.name)}</td><td class="mut">${OB_KIND[r.kind]||esc(r.kind)}</td><td class="num">${r.active}</td><td class="num">${r.total}</td><td class="num">${fmt(r.up)}</td><td class="num">${fmt(r.down)}</td><td class="num${r.errors?' bad':''}">${r.errors}</td></tr>`).join('')||'<tr><td colspan="7" class="mut">还没有出站记录</td></tr>'}
   catch(e){el.innerHTML=`<tr><td colspan="7" class="mut">${esc(e.message)}</td></tr>`}}
-async function loadStats(){loadOutbounds();try{STATS=await api('/api/stats');await loadDevs()}catch(e){$('#st-dev').innerHTML=$('#st-node').innerHTML=`<tr><td colspan="5" class="bad">${esc(e.message)}</td></tr>`;return toast(e.message)}
+async function loadNativeStats(){const el=$('#native-stats');if(!el)return;
+  try{const j=await api('/api/honk/native-stats');const parts=[];
+    if(j.usage&&!j.usage.error)parts.push(`近90天用量 ↑${fmt(j.usage.total_up)} ↓${fmt(j.usage.total_down)}（${(j.usage.buckets||[]).length} 天有记录）`);
+    if(j.dns&&!j.dns.error){const c=j.dns.counters||{},ks=Object.keys(c).filter(k=>c[k]>0).slice(0,6);parts.push('DNS 计数 '+ks.map(k=>esc(k)+'='+c[k]).join(' · '))}
+    if(j.rules&&!j.rules.error&&(j.rules.rows||[]).length)parts.push('规则流量 Top：'+j.rules.rows.slice(0,3).map(r=>esc(r.expression.slice(0,40))+' '+fmt(r.up+r.down)).join(' · '));
+    el.innerHTML=parts.join('<br>')||'Native 统计暂无数据（需 honk-core beta.8+ 并重新应用配置）'}
+  catch(e){el.textContent=e.message}}
+async function loadStats(){loadOutbounds();loadNativeStats();try{STATS=await api('/api/stats');await loadDevs()}catch(e){$('#st-dev').innerHTML=$('#st-node').innerHTML=`<tr><td colspan="5" class="bad">${esc(e.message)}</td></tr>`;return toast(e.message)}
   const t=STATS.today||{},m=STATS.month||{};ST_SER=daySeries(STATS.days,new Date(),30);const sm=statSummary(ST_SER);
   $('#st-today').textContent=`↑ ${fmt(t.up)} · ↓ ${fmt(t.down)}`;setNum($('#st-today-sum'),fmt((t.up||0)+(t.down||0)));stSplit('#st-today-bar',t.up||0,t.down||0);
   $('#st-month').textContent=`↑ ${fmt(m.up)} · ↓ ${fmt(m.down)}`;setNum($('#st-month-sum'),fmt((m.up||0)+(m.down||0)));stSplit('#st-month-bar',m.up||0,m.down||0);
@@ -3585,8 +3599,12 @@ async function delDnsCache(b){if(b.name===''&&!b.id&&!b.all)return toast('请先
 // 已应用的内核配置（honk 快照）：每次应用前自动保存；回滚 = 恢复那次的面板设置并重新应用
 async function loadHonkSnaps(){const el=$('#hsnap');if(!el)return;
   try{const j=await api('/api/honk/snapshots');const L={'重载前':'应用新配置前','':'手动保存'};
-    el.innerHTML=(j.snapshots||[]).map((x,i)=>`<div class="row ev" style="padding:6px 0"><span class="mut" style="min-width:118px">${new Date(x.time*1000).toLocaleString('zh-CN',{hour12:false,month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})}</span><span class="sp">${esc(L[x.label]??x.label)}${i===0?' <span class="tag">上一版</span>':''}</span><button class="btn g sm" onclick="restoreHonkSnap(${jsq(x.id)})">回滚</button></div>`).join('')||'<span class="mut">还没有应用过新配置</span>'}
+    const dm=j.deadman||{},DM={protecting:'断网自动回滚保护中（独立进程探测连通性）',ok:'上次应用已确认连通',rolled_back:'上次应用不通，已自动回滚',failed:'上次回滚失败'};
+    el.innerHTML=(DM[dm.state]?`<div class="${dm.state==='rolled_back'||dm.state==='failed'?'warn':'mut'} small" style="padding:4px 0">${DM[dm.state]}${dm.detail?'：'+esc(dm.detail):''}</div>`:'')
+    +'<div class="row" style="padding:4px 0"><span class="sp mut small">每次应用前自动快照，保留最近 15 份</span><button class="btn g sm" onclick="saveHonkSnap()">手动保存快照</button></div>'
+    +(j.snapshots||[]).map((x,i)=>`<div class="row ev" style="padding:6px 0"><span class="mut" style="min-width:118px">${new Date(x.time*1000).toLocaleString('zh-CN',{hour12:false,month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})}</span><span class="sp">${esc(L[x.label]??x.label)}${i===0?' <span class="tag">上一版</span>':''}</span><button class="btn g sm" onclick="restoreHonkSnap(${jsq(x.id)})">回滚</button></div>`).join('')||'<span class="mut">还没有应用过新配置</span>'}
   catch(e){el.innerHTML=`<span class="mut">${esc(e.message)}</span>`}}
+async function saveHonkSnap(){try{const j=await api('/api/honk/snapshots','POST',{action:'create'});toast(j.message);loadHonkSnaps()}catch(e){toast(e.message)}}
 async function restoreHonkSnap(id){if(!confirm('回滚到这次应用前的配置？当前设置会先存入「配置快照」，可以再改回来。'))return;
   try{toast('正在校验并应用…');const j=await api('/api/honk/snapshots','POST',{id});toast(j.message);await loadState();renderSettings()}catch(e){toast(e.message)}}
 // 配置查看 / 面板更新
@@ -3673,7 +3691,7 @@ function honkNote(j){const cfg=j.honk_cfg||{preset:true};
   let h='<div class="warn">honk 核心（eBPF 透明代理，唯一核心）：</div><ul style="margin:4px 0 8px 18px;padding:0">'
   +'<li>要求宿主机内核 6.12+、BTF、bpffs；PVE LXC 需特权容器（tun + bpffs 挂载），先点「网络诊断」确认</li>'
   +'<li>面板生成的策略组不嵌套（内核支持嵌套，面板直接列节点）：「🚀 节点选择」顶部可选最低延迟 / 故障转移 / 负载均衡（只有轮询）/ 地区竞技，也可手动选节点</li>'
-  +'<li>面板未实现链式代理；honk 不支持 WARP、7890 mixed 代理口、FakeIP、规则集（RULE-SET）；ssr / snell / wireguard / http 代理节点会被跳过</li>'
+  +'<li>链式代理已接：策略组页每组可设 exit 落地（选中节点→落地两跳），下方可建 via 链节点；honk 不支持 WARP、7890 mixed 代理口、FakeIP、规则集（RULE-SET）；ssr / snell / http 代理节点会被跳过，WireGuard 节点（wireguard:// 链接）已支持</li>'
   +'<li>应用新配置后 60 秒内核心不通会自动恢复上一份可用配置（断网自动回滚）</li></ul>';
   if((j.warn||[]).length)h+='<div class="warn">当前配置的兼容提示：</div><ul style="margin:4px 0 8px 18px;padding:0">'+j.warn.map(w=>`<li>${esc(w)}</li>`).join('')+'</ul>';
   h+='<div class="row mt"><span class="sp small">HonkLoom 分流策略预设（服务组独立选策略/固定节点 + 场景规则）</span>'
@@ -3694,12 +3712,24 @@ function honkNote(j){const cfg=j.honk_cfg||{preset:true};
   +'<span class="small">缓存时长（秒）</span><input id="honk-dnsttl" type="number" min="0" max="86400" value="'+(cfg.dns_cache_ttl==null?600:cfg.dns_cache_ttl)+'" style="width:80px">'
   +'<span class="small">国外 DNS</span><select id="honk-dnsmode"><option value="doh"'+(cfg.dns_remote_mode==='udp'?'':' selected')+'>DoH（稳）</option><option value="udp"'+(cfg.dns_remote_mode==='udp'?' selected':'')+'>UDP（快，需节点支持 UDP）</option></select>'
   +'<button class="btn g sm" onclick="honkPreset()">保存 DNS 设置</button></div>'
+  +'<div class="row mt" style="gap:8px;flex-wrap:wrap"><label class="small"><input type="checkbox" id="honk-idle" '+(cfg.idle_pause===false?'':'checked')+'> 空闲暂停健康检查</label>'
+  +'<span class="small">空闲秒数</span><input id="honk-idlet" type="number" min="60" max="86400" value="'+(cfg.idle_timeout||1800)+'" style="width:80px">'
+  +'<label class="small"><input type="checkbox" id="honk-aff" '+(cfg.tcp_udp_affinity===false?'':'checked')+'> TCP/UDP 亲和</label>'
+  +'<span class="small">断网回滚保护（秒，0 关）</span><input id="honk-deadman" type="number" min="0" max="3600" value="'+(cfg.deadman==null?60:cfg.deadman)+'" style="width:70px">'
+  +'<button class="btn g sm" onclick="honkPreset()">保存</button></div>'
+  +'<div class="mut small">空闲暂停：组没流量超过空闲秒数就停测速探测，有流量自动恢复，省节点检查量（Workers 配额）；关掉则一直测。TCP/UDP 亲和：新 UDP 流优先跟随 TCP 选中的节点。断网回滚：应用新配置后保护期内独立进程探测不通，自动恢复上一份快照。</div>'
+  +'<div class="mt"><div class="small">代理链节点（每行一条：链名 = 入口节点 -&gt; 落地节点，2-4 跳；如 CF优选 -&gt; rockcloud落地）</div>'
+  +'<textarea id="honk-chains" rows="3" style="width:100%" placeholder="日本落地链 = jp38 -> rockcloud-jp">'+esc((cfg.chains||[]).map(c=>c.name+' = '+(c.hops||[]).join(' -> ')).join('\n'))+'</textarea>'
+  +'<button class="btn g sm" onclick="honkPreset()">保存代理链</button> <span class="mut small">链节点会作为普通节点进组，整链测延迟；SK5 作落地时 UDP 不通（QUIC 回落 TCP）</span></div>'
   +'<div class="mut small">乐观缓存：解析过期先回旧答案、后台刷新，重复打开站点不用等国外上游经代理查询。国外 DNS 用 UDP 少一轮 TLS 握手更快，但节点不支持 UDP 转发时国外解析会失败，默认 DoH 求稳。国内直连解析不受影响。</div>'
   ;
   return h}
 async function honkPreset(){
   try{const j=await api('/api/honk/preset','POST',{preset:$('#honk-preset').checked,check_interval:+($('#honk-ci')||{}).value||600,tolerance:+($('#honk-tol')||{}).value||0,dns_cache:($('#honk-dnscache')||{}).checked!==false,dns_cache_ttl:+($('#honk-dnsttl')||{}).value||600,dns_remote_mode:($('#honk-dnsmode')||{}).value||'doh',
-    lan_interface:($('#honk-lan')||{}).value||'',wan_interface:($('#honk-wan')||{}).value||''});toastRes(j);loadHonkCore()}catch(e){toast(errText(e))}}
+    lan_interface:($('#honk-lan')||{}).value||'',wan_interface:($('#honk-wan')||{}).value||'',
+    idle_pause:($('#honk-idle')||{}).checked!==false,idle_timeout:+($('#honk-idlet')||{}).value||1800,
+    tcp_udp_affinity:($('#honk-aff')||{}).checked!==false,deadman:+($('#honk-deadman')||{}).value||0,
+    chains:($('#honk-chains')||{value:''}).value.split('\n').map(x=>x.trim()).filter(Boolean).map(x=>{const i=x.indexOf('=');return i<0?null:{name:x.slice(0,i).trim(),hops:x.slice(i+1).split('->').map(h=>h.trim()).filter(Boolean)}}).filter(Boolean)});toastRes(j);loadHonkCore()}catch(e){toast(errText(e))}}
 // 内核实际加载的 GeoIP / GeoSite（honk 原生接口 /geodata）：文件时间、大小、来源，判断地理数据是不是太旧
 async function loadGeoInfo(){const el=$('#geo-info');if(!el)return;
   try{const j=await api('/api/honk/geodata');const N={geoip:'GeoIP',geosite:'GeoSite'};
