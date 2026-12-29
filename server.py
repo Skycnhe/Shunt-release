@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "10.3.12"
+PANEL_VERSION = "10.3.13"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -414,7 +414,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "10.3.12"
+PANEL_VERSION = "10.3.13"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 # 地区代码大小写不敏感：hk01/sg01/us01/tw01/jp38 这类小写命名也是对应地区节点
 # （以前只有 jp 修过，其余小写代码全漏判「其他」，进不了媒体/AI 范围）。
@@ -466,7 +466,7 @@ def region_index_of(name, limit=None):
 PRIMARY_REGIONS = 5
 G_OTHER = "🌐 其他"
 LB_SUFFIX, AUTO_SUFFIX = "均衡", "自动"  # 旧版（v5）地区组后缀，仅用于迁移
-GROUP_TYPES = ("select", "url-test", "fallback", "load-balance")
+GROUP_TYPES = ("select", "url-test", "fallback", "load-balance", "score")
 SIDE_GROUPS = [G_YT, G_GG, G_TG, G_AI, G_NF, G_STREAM, G_FINAL]
 BUILTIN_POLICIES = {"DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"}
 HC = "http://www.gstatic.com/generate_204"  # 节点测速地址默认值（与 HonkLoom 对齐：http 免 TLS 握手，timeout 5000）
@@ -3638,7 +3638,7 @@ def clean_custom_group(b):
         raise ValueError("名称不能为空、不超过 40 字，且不能包含逗号、# 或引号")
     t = b.get("type") or "select"
     if t not in GROUP_TYPES:
-        raise ValueError("类型只能是 select / url-test / fallback / load-balance")
+        raise ValueError("类型只能是 select / url-test / fallback / load-balance / score")
     members = []
     for m in b.get("proxies") or []:
         m = str(m).strip()
@@ -6465,7 +6465,7 @@ def build_honk(d):
         for entry in emitted_customs:
             cg = entry["cg"]
             policy = {"select": "selector", "url-test": "urltest", "fallback": "fallback",
-                      "load-balance": "loadbalance"}[cg["type"]]
+                      "load-balance": "loadbalance", "score": "score"}[cg["type"]]
             ctol = cg.get("tolerance")
             ctol = auto_tol if ctol is None else int(ctol)
             prio = policy == "fallback" and bool(cg.get("priority"))
