@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "10.2.10"
+PANEL_VERSION = "10.2.11"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -414,7 +414,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "10.2.10"
+PANEL_VERSION = "10.2.11"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 # 地区代码大小写不敏感：hk01/sg01/us01/tw01/jp38 这类小写命名也是对应地区节点
 # （以前只有 jp 修过，其余小写代码全漏判「其他」，进不了媒体/AI 范围）。
@@ -5413,7 +5413,9 @@ def honk_group_tags(d):
 
 
 
-_AB_READ_CACHE = {}  # fn → ((mtime_ns, size), (frozenset, frozenset))：列表没变不重读重解析（v10.2.9）
+from collections import OrderedDict as _OrderedDict
+_AB_READ_CACHE = _OrderedDict()  # fn → ((mtime_ns, size), (frozenset, frozenset))：列表没变不重读重解析（v10.2.9）
+_AB_READ_CACHE_MAX = 32  # 上限（v10.2.11）：四源 16 个文件够用，防列表越加越多常驻无上限涨
 
 
 def _honk_ab_read(fn):
@@ -5430,6 +5432,7 @@ def _honk_ab_read(fn):
         return set(), set()
     hit = _AB_READ_CACHE.get(fn)
     if hit is not None and hit[0] == key:
+        _AB_READ_CACHE.move_to_end(fn)
         return set(hit[1][0]), set(hit[1][1])
     suf, ex = set(), set()
     try:
@@ -5447,9 +5450,10 @@ def _honk_ab_read(fn):
     except OSError:
         _AB_READ_CACHE.pop(fn, None)
         return set(), set()
-    if len(_AB_READ_CACHE) > 64:
-        _AB_READ_CACHE.clear()
     _AB_READ_CACHE[fn] = (key, (frozenset(suf), frozenset(ex)))
+    _AB_READ_CACHE.move_to_end(fn)
+    while len(_AB_READ_CACHE) > _AB_READ_CACHE_MAX:  # LRU 淘汰最久没用的，不整表清空
+        _AB_READ_CACHE.popitem(last=False)
     return suf, ex
 
 
@@ -5604,11 +5608,15 @@ def _honk_suffix_boundary(text):
     for line in text.split("\\n"):
         if "domain(" in line and not line.lstrip().startswith("#"):
             if len(line) > 512:  # 广告大集的长行每次生成都一样，缓存改写结果（v10.2.9）
-                hit = _SUFFIX_LINE_CACHE.get(line)
+                # 键用摘要不用整行原文（v10.2.11）：一行十几万字符，原文作键等于多存一份
+                ck = hashlib.blake2b(line.encode(), digest_size=16).digest()
+                hit = _SUFFIX_LINE_CACHE.get(ck)
                 if hit is None:
-                    if len(_SUFFIX_LINE_CACHE) > 256:
-                        _SUFFIX_LINE_CACHE.clear()
-                    hit = _SUFFIX_LINE_CACHE[line] = _ROUTE_DOMAIN_RX.sub(_honk_route_domain_call, line)
+                    hit = _SUFFIX_LINE_CACHE[ck] = _ROUTE_DOMAIN_RX.sub(_honk_route_domain_call, line)
+                    while len(_SUFFIX_LINE_CACHE) > _SUFFIX_LINE_CACHE_MAX:
+                        _SUFFIX_LINE_CACHE.popitem(last=False)
+                else:
+                    _SUFFIX_LINE_CACHE.move_to_end(ck)
                 line = hit
             else:
                 line = _ROUTE_DOMAIN_RX.sub(_honk_route_domain_call, line)
@@ -5616,7 +5624,8 @@ def _honk_suffix_boundary(text):
     return "\\n".join(out)
 
 
-_SUFFIX_LINE_CACHE = {}
+_SUFFIX_LINE_CACHE = _OrderedDict()
+_SUFFIX_LINE_CACHE_MAX = 16  # 每条值十几万字符，16 条封顶（v10.2.11，原 256 条无实际约束）
 
 
 def _honk_ab_args(domains):
@@ -5625,9 +5634,17 @@ def _honk_ab_args(domains):
     同一集合内删掉不改变匹配结果（白名单/例外/$important 各集合独立归一，优先级不变）。
     四万多条订阅列表里大量是同父域子域，归一后规则数明显减少、核心匹配更快。"""
     suf, ex = domains
-    cache_key = (frozenset(suf), frozenset(ex))  # 同一域名集 routing/DNS/例外多处重复归一，缓存（v10.2.9）
+    # 同一域名集 routing/DNS/例外多处重复归一，缓存（v10.2.9）；键用摘要（v10.2.11）：
+    # 原来 frozenset 作键等于把整套域名集在缓存里再存一份，是面板多占内存的大头
+    h = hashlib.blake2b(digest_size=16)
+    for x in sorted(suf):
+        h.update(b"s" + x.encode() + b"\\0")
+    for x in sorted(ex):
+        h.update(b"e" + x.encode() + b"\\0")
+    cache_key = h.digest()
     hit = _AB_ARGS_CACHE.get(cache_key)
     if hit is not None:
+        _AB_ARGS_CACHE.move_to_end(cache_key)
         return list(hit)
     suf = {x for x in suf if x}
     keep = set()
@@ -5645,13 +5662,14 @@ def _honk_ab_args(domains):
             continue  # suffix 已覆盖（含同名）
         ex_keep.add(x)
     out = ["suffix: " + x for x in sorted(keep)] + ["full: " + x for x in sorted(ex_keep)]
-    if len(_AB_ARGS_CACHE) > 64:
-        _AB_ARGS_CACHE.clear()
     _AB_ARGS_CACHE[cache_key] = tuple(out)
+    while len(_AB_ARGS_CACHE) > _AB_ARGS_CACHE_MAX:  # LRU 淘汰，不整表清空
+        _AB_ARGS_CACHE.popitem(last=False)
     return out
 
 
-_AB_ARGS_CACHE = {}
+_AB_ARGS_CACHE = _OrderedDict()
+_AB_ARGS_CACHE_MAX = 12  # 一次生成用到的变体约 10 个，12 条封顶（v10.2.11，原 64 条）
 
 
 def _honk_ab_union(*sets):
@@ -14907,11 +14925,25 @@ TASK_NAMES = {"sub_update": "定时更新订阅", "core_restart": "定时重启�
               "latency": "自动测速", "adblock": "更新广告规则", "health": "节点健康检查"}
 
 
+def _mem_trim():
+    """归还 Python arena 碎片给系统（v10.2.11）：订阅/广告更新、配置生成的临时大对象
+    释放后 RSS 不降，glibc 有 malloc_trim 就调，musl 没有则只做 gc。失败静默。"""
+    try:
+        import gc
+        gc.collect()
+        import ctypes
+        ctypes.CDLL(None).malloc_trim(0)
+    except Exception:
+        pass
+
+
 def sched_loop():
     n = 0
     while True:
         time.sleep(20)
         n += 1
+        if n % 90 == 0:  # 每约 30 分钟归还一次 arena，不等 RSS 一路台阶涨
+            _mem_trim()
         try:
             d = load()
             sc = d.get("schedule") or {}
@@ -15627,6 +15659,9 @@ import subprocess
 import threading
 import time
 
+import urllib.request
+
+from .base import UA
 from .corehttp import core
 from .errlog import log_err
 from .sysopt import proxy_opener, sh
@@ -15665,7 +15700,8 @@ def core_ready():
 
 def _fetch(url, via_proxy, timeout=10):
     try:
-        with proxy_opener(via_proxy).open(url, timeout=timeout) as r:
+        req = urllib.request.Request(url, headers={"User-Agent": UA})
+        with proxy_opener(via_proxy).open(req, timeout=timeout) as r:
             return r.read().decode(errors="ignore").strip()
     except Exception:
         return ""
@@ -15717,7 +15753,9 @@ def _fetch_cn_ip():
     """取国内 IP 查询服务。若代理按规则直连中国网站，可拿到真实公网 IP；
     响应自带中文归属地（格式：当前 IP：x.x.x.x  来自于：...），无需再查 geo。"""
     try:
-        with proxy_opener(True).open("https://myip.ipip.net", timeout=10) as r:
+        # 带浏览器 UA：默认 Python-urllib UA 被 myip.ipip.net 回 400（日志反复报，v10.2.11）
+        req = urllib.request.Request("https://myip.ipip.net", headers={"User-Agent": UA})
+        with proxy_opener(True).open(req, timeout=10) as r:
             txt = r.read().decode(errors="ignore")
         m = re.search(r"当前 IP：([0-9.]+)\\s*来自于：(.+)", txt)
         if m:
@@ -16576,13 +16614,18 @@ def static_file(name):
         return raw, None, '"i%s"' % hashlib.md5(raw).hexdigest()[:16], "image/png"
     c = STATIC.get(name)
     if c and c[0] == key:
-        return c[1]
+        raw, gz, etag, ctype = c[1]
+        if raw is None:  # 缓存只存 gzip（v10.2.11 省常驻），要原文时现解
+            raw = gzip.decompress(gz)
+        return raw, gz, etag, ctype
     with open(path, "rb") as f:
         raw = f.read()
     gz = gzip.compress(raw, 6) if not name.endswith(".png") else None
-    val = (raw, gz, '"%s"' % hashlib.md5(raw).hexdigest()[:16], STATIC_TYPES.get(name, "application/octet-stream"))
-    STATIC[name] = (key, val)
-    return val
+    etag = '"%s"' % hashlib.md5(raw).hexdigest()[:16]
+    ctype = STATIC_TYPES.get(name, "application/octet-stream")
+    # index.html 原文 583KB+gzip 215KB 双份常驻；只缓存 gzip，原文按需解压（浏览器基本都带 gzip）
+    STATIC[name] = (key, (None if gz is not None else raw, gz, etag, ctype))
+    return raw, gz, etag, ctype
 '''
 _SRC['shunt.share'] = '''"""订阅分享（v9.2.0）：选几个节点生成一个订阅链接，由面板按令牌提供，给手机 / 电脑上的客户端直接订阅。
 
@@ -18377,10 +18420,11 @@ class RulesAPI:
             m = meta.get(l["id"]) or {}
             # skipped（解析时跳过的不支持条目数）/ file_count（文件实际条数）显式给出供 UI 显示，
             # 不再只靠 meta.count（文件删了/空了 meta 还在，以前报 ok 假显示）
-            row = dict(l, **{k: v for k, v in m.items()},
-                       hits=rep["lists"].get(l["id"], 0), state=st, effective=(st == "ok"),
-                       skipped=int(m.get("skipped") or 0),
-                       file_count=adblock.ab_list_count(l["id"], meta))
+            # meta 里已有 skipped/file_count 等键时不能再以同名关键字传 dict()（v10.2.10 回归：
+            # dict() got multiple values for keyword argument 'skipped'，广告页接口 500）
+            row = {**l, **m, "hits": rep["lists"].get(l["id"], 0), "state": st,
+                   "effective": (st == "ok"), "skipped": int(m.get("skipped") or 0),
+                   "file_count": adblock.ab_list_count(l["id"], meta)}
             lists.append(row)
             if st == "ok":  # loaded 只算真正内联进配置的（以前关着/超限也报条数，假显示）
                 if row["file_count"] is not None:
