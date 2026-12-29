@@ -1,5 +1,14 @@
 # 更新记录与详细说明
 
+## v10.3.12 实验（shunt-honk 分支）：接 honk beta.8 新能力（Score/空闲暂停/亲和/exit链/WireGuard/独立探测回滚）
+- 智能评分策略（score）：服务组/地区组/节点选择下拉新增第五种策略，policy: score 生成，真实流量观测+有界探测选路，不等 600 秒检查间隔切换、比 urltest 全量定时测速省检查量；容差对 score 不生效已明示，手动固定语义不变。
+- 空闲暂停健康检查：每组显式写 idle_timeout（默认开 1800 秒，设置页可调/可关；关=86400 近似常测），组没流量停探测省 Workers 配额，有流量自动恢复。核心默认本就是 1800，显式写出才可控。
+- TCP/UDP 亲和开关（默认开）：urltest/fallback/score 组写 tcp_udp_affinity，新 UDP 流优先跟随 TCP 选中节点。
+- 代理链重开：策略组页每组可设 exit 落地（选中节点→落地两跳，CF 入口→SK5 落地用法）；final direct+exit 会塌缩直拨落地，生成时改 block 并警告。设置页可建 via 链节点（链名 = A -> B，2-4 跳，整链测延迟进组）。注意 SK5 作落地 UDP 不通（beta.8 限制，QUIC 回落 TCP）。
+- WireGuard 出站：wireguard:// 链接导入、Clash 订阅 WG 节点、分享链接导出；单 peer，显式写 tcp_congestion_control=bbr（beta.8 默认 cubic）；需核心 beta.8+，旧核心会拒绝整份配置已警告。
+- Native API 统计接入（beta.8）：统计页内核卡新增近 90 天用量、DNS 计数、每规则字节 Top（/x-honk/dns/stats、/x-honk/runtime/usage、/rules），单项失败不拖垮整卡；节点探测历史接口 /api/honk/probe-history 已备。
+- 断网自动回滚升级：快照 15 份+手动保存入口（已有自动快照补手动按钮与状态显示）；保护期连通性改独立子进程探测（hl-probe 思路，避面板进程直连规则误报），核心活但探测全失败也回滚，样本太少不误判；回滚状态在快照区显示。
+
 ## v10.2.11 实验（shunt-honk 分支）：广告页接口修复+面板内存优化
 - 修 GET /api/adblock 500：meta 里已有 skipped 时 dict() 同名关键字重复（v10.2.10 回归，打开广告页就报错），改字典合并。
 - 面板内存：v10.2.9 缓存常驻让面板 44→51.5MB。广告归一/长行改写缓存键改摘要（不再把整套域名集/整行原文多存一份）、三处缓存改 LRU 上限（读缓存 32/归一 12/长行 16）、index.html 只缓存 gzip 原文按需解压、每约 30 分钟 gc+malloc_trim 归还 arena。速度收益保留（配置生成/groups 耗时不回退）。
