@@ -1523,7 +1523,7 @@ main:has(#ov.ovc){padding-top:4px}
     <div class="card hide" id="cg-form"><h3 id="cg-title">新建策略组</h3>
       <div class="row"><input id="cg-name" placeholder="名称，如 🎮 游戏加速" class="sp" maxlength="40"><input id="cg-icon" placeholder="图标 URL（可选）" class="sp"></div>
       <div class="lbl">类型</div>
-      <div class="seg" id="cg-type"><button data-v="select">手动选择</button><button data-v="url-test">自动测速</button><button data-v="fallback">故障转移</button><button data-v="load-balance">负载均衡</button></div>
+      <div class="seg" id="cg-type"><button data-v="select">手动选择</button><button data-v="url-test">自动测速</button><button data-v="fallback">故障转移</button><button data-v="load-balance">负载均衡</button><button data-v="score">智能评分</button></div>
       <div class="row mt" id="cg-adv"><input id="cg-tol" type="number" min="0" placeholder="容差 ms（默认同全局）" title="新节点要比当前节点快过容差才切换（防抖）；只影响新连接，已有连接不断" style="width:160px">
         <label class="row mut small hide" id="cg-prio-l" style="gap:4px" title="按成员顺序：主用不通才切到备用。honk 的故障转移在主用恢复后不会自动切回（下次重新生成配置 / 重载时回到第一个）"><input type="checkbox" id="cg-prio" onchange="CGF.priority=this.checked"> 主备优先（按成员顺序探活切换）</label></div>
       <div class="lbl">成员（按顺序，故障转移按此顺序优先；引用分组 = 展开成该组节点，不跟随内层组策略）</div>
@@ -2692,7 +2692,8 @@ function renderGroups(){
 // 最低延迟=urltest、故障转移=fallback、负载均衡=loadbalance（honk 只有逐连接轮询）
 const STRATS=[['urltest','','⚡ 最低延迟','自动测速，始终用延迟最低的节点'],
   ['fallback','','🛟 故障转移','按顺序探活，主用不通切下一个'],
-  ['loadbalance','','⚖️ 负载均衡（轮询）','honk loadbalance 只有逐连接轮询，连接分摊到多个节点']];
+  ['loadbalance','','⚖️ 负载均衡（轮询）','honk loadbalance 只有逐连接轮询，连接分摊到多个节点'],
+  ['score','','🧠 智能评分','真实流量选路，省测速配额']];
 function stratActive(pol,scope){return (STATE.proxy_policy||'selector')===pol&&(STATE.proxy_scope||'')===(scope||'')}
 // 服务组独立成组：名称 → honk tag 与作用范围（与后端 HONK_SERVICE_GROUPS 一致）
 const SVC={'📹 YouTube':['youtube','geosite:youtube 与 ytimg/googlevideo 视频 CDN'],
@@ -2713,6 +2714,7 @@ function stratSection(g){const svc=SVC[g];
   return `<div class="rsec-h">策略<span>${svc?esc(svc[1])+' · ':''}选了立即生效</span></div><div class="grid ngrid">`
     +STRATS.map(([pol,scope,label,desc])=>card(pol,scope,label,desc)).join('')
     +rg.map(r=>card('urltest',r,r+'（最低延迟）','只在该地区节点里自动选延迟最低的')).join('')
+    +rg.map(r=>card('score',r,r+'（智能评分）','只在该地区节点里按真实流量选路')).join('')
     +`</div><div class="rsec-h">手动选节点<span>点节点即固定使用${svc&&svcPolicy(g)==='selector'&&svcNode(g)?' · 当前固定 '+esc(svcNode(g)):''}</span></div>`}
 async function pickStrategy(pol,scope,tag){try{toast('正在切换策略并重载核心…');
   const j=await api('/api/proxy-policy','POST',{policy:pol,scope:scope||'',tag:tag||'proxy'});
@@ -2726,7 +2728,7 @@ function renderPolicies(){const sel=GL.filter(g=>g!=='GLOBAL'&&(PROXIES[g].all||
       const cur=svc?(svcPolicy(g)==='selector'?'node:'+(svcNode(g)||p.now||''):'strat:'+svcPolicy(g)+'|')
         :(stratActive('selector','')?'node:'+(STATE.proxy_node||p.now||''):'strat:'+(STATE.proxy_policy||'')+'|'+(STATE.proxy_scope||''));
       const opts=STRATS.map(([pol,scope,label])=>`<option value="strat:${pol}|${scope}">${esc(label)}</option>`).join('')
-        +(svc?'':regionGroups().map(r=>`<option value="strat:urltest|${esc(r)}">📁 ${esc(r)}（最低延迟）</option>`).join(''))
+        +(svc?'':regionGroups().map(r=>`<option value="strat:urltest|${esc(r)}">📁 ${esc(r)}（最低延迟）</option>`).join('')+regionGroups().map(r=>`<option value="strat:score|${esc(r)}">📁 ${esc(r)}（智能评分）</option>`).join(''))
         +p.all.filter(n=>!isGroup(n)).map(n=>`<option value="node:${esc(n)}">${esc(n)}</option>`).join('');
       return `<div class="pitem">${head}${svc?`<div class="mut small">${esc(svc[1])}</div>`:''}<select onchange="pickSelStrategy(this.value,${jsq(svc?svc[0]:'proxy')})">${opts}</select></div>`
         .replace('<select',`<select data-cur="${esc(cur)}"`)}
@@ -2806,7 +2808,7 @@ function emptyNodes(){return `<div class="card empty"><div class="ei"><svg viewB
 // 策略组管理
 let GI=null,CGF=null,GCF={},_pv=0,SN={subs:[]},PXG={};  // PXG=/api/px 内核实际组（成员/类型以它对账）
 const TYN={'select':'手动选择','url-test':'自动测速','fallback':'故障转移','load-balance':'负载均衡','score':'智能评分'};
-const TYC={'select':'k-sel','url-test':'k-auto','fallback':'k-fb','load-balance':'k-lb'};
+const TYC={'select':'k-sel','url-test':'k-auto','fallback':'k-fb','load-balance':'k-lb','score':'k-auto'};
 async function loadGroupsPage(){try{[GI]=await Promise.all([api('/api/groups'),loadState().catch(()=>{}),loadSN(),
     loadPX().then(px=>{PXG=px||{}}).catch(()=>{PXG={}})])}catch(e){return toast(errText(e))}
   GCF=Object.assign({},GI.cfg,{on:GI.region_groups});renderGC();renderRegions();renderBuiltin();renderCGList();if(CGF)renderCGSChosen()}
@@ -2841,7 +2843,7 @@ function renderBuiltin(){const el=$('#builtin-list');if(!el)return;
     const nodeOpts=opts.slice();
     if(g.node&&!nodeOpts.includes(g.node))nodeOpts.push(g.node);
     return `<tr><td style="white-space:normal"><b style="font-weight:600">${esc(g.name)}</b>${g.desc?`<div class="mut small">${esc(g.desc)}</div>`:''}${g.scope?`<div class="mut small">范围：${esc(g.scope)}</div>`:''}${actualType?`<div class="mut small">实际类型：${esc(GT[actualType]||actualType)}</div>`:''}${isDown?'<div class="warn small">负载均衡已降级为最低延迟（该组出口 IP 须稳定，轮询会换 IP）</div>':''}${g.node&&g.policy==='selector'?`<div class="mut small">固定节点：${esc(g.node)}${mem&&!mem.includes(g.node)?' <span class="bad">（不在组内成员中，保存后可能被忽略）</span>':''}</div>`:''}${warnHTML(g)}</td>
-    <td>${g.tag?`<select style="max-width:170px" onchange="saveBuiltinPol('${g.tag}',this.value)">${Object.entries(HPOL).map(([v,l])=>`<option value="${v}" ${v===g.policy?'selected':''}>${l}</option>`).join('')}</select>`
+    <td>${g.tag==='manual'?`<span class="tag k-sel">手动选择（恒定）</span>`:g.tag?`<select style="max-width:170px" onchange="saveBuiltinPol('${g.tag}',this.value)">${Object.entries(HPOL).map(([v,l])=>`<option value="${v}" ${v===g.policy?'selected':''}>${l}</option>`).join('')}</select>`
       +`<div style="margin-top:4px"><select style="max-width:170px" onchange="saveBuiltinExit('${g.tag}',this.value)" title="exit 落地：选中节点后再经落地节点出去（链式两跳，如 CF 入口→SK5 落地；UDP 需落地支持，SK5 落地 UDP 不通）"><option value="" ${g.exit?'':'selected'}>无 exit 落地</option>${(GI.nodes||[]).map(n=>`<option value="${esc(n)}" ${n===g.exit?'selected':''}>exit→${esc(n)}</option>`).join('')}</select></div>`
       +(g.policy==='selector'?`<div style="margin-top:4px"><select style="max-width:170px" onchange="saveBuiltinNode('${g.tag}',this.value)" title="${mem?'只列组内成员':'后端未回组内成员名单，暂列全部节点，选了组外节点保存时会提示'}"><option value="" ${g.node?'':'selected'}>默认（组内第一个节点）</option>${nodeOpts.map(n=>`<option value="${esc(n)}" ${n===g.node?'selected':''}>${esc(n)}${mem&&!mem.includes(n)?'（不在组内）':''}</option>`).join('')}</select></div>`:'')
       :`<span class="tag k-auto">${esc(HPOL[g.policy]||g.policy)}</span>`}</td>
