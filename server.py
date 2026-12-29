@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "10.2.11"
+PANEL_VERSION = "10.3.12"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -414,7 +414,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "10.2.11"
+PANEL_VERSION = "10.3.12"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 # 地区代码大小写不敏感：hk01/sg01/us01/tw01/jp38 这类小写命名也是对应地区节点
 # （以前只有 jp 修过，其余小写代码全漏判「其他」，进不了媒体/AI 范围）。
@@ -1393,7 +1393,32 @@ def parse_socks(line):
     return p
 
 
-LINK_PARSERS = {"vmess": parse_vmess, "ss": parse_ss, "vless": parse_vless, "trojan": parse_trojan, "hysteria2": parse_hysteria2,
+def parse_wireguard(line):
+    """wireguard://私钥@endpoint:端口?publickey=&address=172.16.0.2/32&mtu=&keepalive=（beta.8 单 peer）"""
+    qs, host, port, name, user, pw = link_parts(line)
+    priv = user or q1(qs, "privatekey", "private-key")
+    pub = q1(qs, "publickey", "public-key")
+    addr = q1(qs, "address")
+    if not priv or not pub or not addr:
+        raise ValueError("WireGuard 链接缺私钥 / publickey / address（隧道地址）")
+    p = {"name": name, "type": "wireguard", "server": host, "port": int(port), "udp": True,
+         "private-key": priv, "public-key": pub, "address": addr}
+    if q1(qs, "presharedkey", "preshared-key"):
+        p["preshared-key"] = q1(qs, "presharedkey", "preshared-key")
+    if q1(qs, "allowedips", "allowed-ips"):
+        p["allowed-ips"] = q1(qs, "allowedips", "allowed-ips")
+    if q1(qs, "mtu"):
+        p["mtu"] = int(q1(qs, "mtu"))
+    if q1(qs, "keepalive"):
+        p["keepalive"] = int(q1(qs, "keepalive"))
+    if q1(qs, "reserved"):
+        p["reserved"] = q1(qs, "reserved")
+    if q1(qs, "udp").lower() == "false":
+        p["udp"] = False
+    return p
+
+
+LINK_PARSERS = {"wireguard": parse_wireguard, "wg": parse_wireguard, "vmess": parse_vmess, "ss": parse_ss, "vless": parse_vless, "trojan": parse_trojan, "hysteria2": parse_hysteria2,
                 "hy2": parse_hysteria2, "tuic": parse_tuic, "anytls": parse_anytls, "hysteria": parse_hysteria, "hy": parse_hysteria,
                 "juicity": parse_juicity,
                 "socks": parse_socks, "socks5": parse_socks, "socks5h": parse_socks}
@@ -3728,7 +3753,7 @@ def honk_groups(d):
             _tag = "streaming" if n == G_STREAM else next((t for t, nm, _, _ in HONK_SERVICE_GROUPS if nm == n), "")
             _pol = _hc["group_policies"].get(_tag) or (_hc["group_policies"].get("streaming") if _tag in ("youtube", "netflix") else None) or "urltest"
             meta[n] = {"kind": "service", "type": {"selector": "select", "urltest": "url-test",
-                       "fallback": "fallback", "loadbalance": "load-balance"}[_pol],
+                       "fallback": "fallback", "loadbalance": "load-balance", "score": "score"}.get(_pol, "url-test"),
                        "filter": "", "subs": True, "icon": "", "tag": _tag, "policy": _pol}
     try:
         _members = builtin_member_names(d)
@@ -4147,7 +4172,7 @@ def _honk_maps():
         return None, None
 
 
-_HONK_TYPE = {"selector": "Selector", "urltest": "URLTest", "url_test": "URLTest", "load_balance": "LoadBalance", "loadbalance": "LoadBalance", "fallback": "Fallback",
+_HONK_TYPE = {"selector": "Selector", "urltest": "URLTest", "url_test": "URLTest", "load_balance": "LoadBalance", "loadbalance": "LoadBalance", "fallback": "Fallback", "score": "Score",
               "loadbalance": "LoadBalance", "score": "URLTest"}
 
 
@@ -4513,7 +4538,7 @@ def geodata_info():
 # - Clash /proxies 的 now 在组还没被选过（没流量经过）时显示第一个成员，并不是按延迟选的；
 # - 对手动选择组（selector）做 /group/…/delay 测速只更新面板看到的延迟，不进内核的滑动平均、不触发重选；
 #   对 urltest 组本身测速才会更新成员的滑动平均并立即按新结果重选（只影响新连接，interrupt_connections 默认关）。
-AUTO_KINDS = ("urltest", "fallback")
+AUTO_KINDS = ("urltest", "fallback", "score")
 _PICKS = {"t": 0.0, "v": None}
 _PICKS_LOCK = threading.Lock()
 
@@ -4598,11 +4623,76 @@ def cover_groups(tested_tag):
         left -= mem
         cand = [c for c in cand if c[0] != name]
     return pick
+
+
+def dns_stats():
+    """DNS 统计（beta.8 /x-honk/dns/stats）：进程级计数器，27 个十进制字符串计数"""
+    code, j = native("GET", "/x-honk/dns/stats", timeout=5)
+    if code != 200 or not isinstance(j, dict):
+        return False, native_err(code, j)
+    counters = {str(k): _nint(v) for k, v in (j.get("counters") or {}).items()}
+    return True, {"since": j.get("counter_since"), "counters": counters}
+
+
+def usage(days=90):
+    """90 天用量（beta.8 /x-honk/runtime/usage）：按天分桶（北京时间偏移 480 分钟）"""
+    days = max(1, min(90, int(days)))
+    code, j = native("GET", f"/x-honk/runtime/usage?granularity=day&days={days}&tz_offset_minutes=480", timeout=5)
+    if code != 200 or not isinstance(j, dict):
+        return False, native_err(code, j)
+    buckets = [{"date": b.get("date"), "up": _nint(b.get("upload_bytes")), "down": _nint(b.get("download_bytes")),
+                "connections": _nint(b.get("connections"))}
+               for b in j.get("buckets") or [] if isinstance(b, dict)]
+    return True, {"retention_days": j.get("retention_days"), "buckets": buckets,
+                  "total_up": sum(b["up"] for b in buckets), "total_down": sum(b["down"] for b in buckets)}
+
+
+def rule_bytes(limit=30):
+    """每规则字节（beta.8 /rules）：本代配置内各规则上下行，按总量排序"""
+    code, j = native("GET", "/rules", timeout=5)
+    if code != 200 or not isinstance(j, dict):
+        return False, native_err(code, j)
+    rows = []
+    for r in j.get("rules") or []:
+        if not isinstance(r, dict):
+            continue
+        up, down = _nint(r.get("upload_bytes")), _nint(r.get("download_bytes"))
+        if up or down:
+            rows.append({"expression": str(r.get("expression") or ""), "outbound": str(r.get("outbound") or ""),
+                         "kind": str(r.get("kind") or ""), "up": up, "down": down})
+    rows.sort(key=lambda r: r["up"] + r["down"], reverse=True)
+    return True, {"rows": rows[:max(1, limit)], "count": len(rows)}
+
+
+def node_probe_history(name):
+    """节点探测历史（beta.8 /nodes/{id} health[].history）：最近 10 次成功探测。按节点名找 id"""
+    code, j = native("GET", "/nodes", timeout=5)
+    if code != 200 or not isinstance(j, dict):
+        return False, native_err(code, j)
+    rows = j.get("nodes") or j.get("items") or []
+    nid = ""
+    for n in rows:
+        if isinstance(n, dict) and str(n.get("name") or "") == name:
+            nid = str(n.get("id") or "")
+            break
+    if not nid:
+        return False, f"核心里找不到节点「{name}」"
+    code, j = native("GET", f"/nodes/{quote(nid, safe='')}", timeout=5)
+    if code != 200 or not isinstance(j, dict):
+        return False, native_err(code, j)
+    hist = []
+    for h in j.get("health") or []:
+        if isinstance(h, dict):
+            for x in h.get("history") or []:
+                if isinstance(x, dict):
+                    hist.append({"at": x.get("observed_at"), "latency_ms": x.get("latency_ms"),
+                                 "transport": h.get("transport")})
+    return True, {"name": name, "history": hist[-10:]}
 '''
 _SRC['shunt.honk'] = '''"""honk-core 后端：把面板数据（手动节点 / 订阅缓存 / 自定义组 / 自定义规则 / 广告拦截）
 生成 honk 的 config.dae，并负责内核下载、GEO 数据、环境检查（并入网络诊断）、重载前配置快照与断网自动回滚。
 
-只做能直接映射到 honk 的功能：没有链式代理、聚合、7890 入站、FakeIP。
+只做能直接映射到 honk 的功能：链式代理（组 exit / via 链节点，v10.3.12）已接；聚合、7890 入站、FakeIP 没有。
 实测（honk-core v0.1.0-beta.7 --mock-ebpf）：
 - 节点 tag 可用中文 / emoji 原名（单引号包裹），group filter: name('原名', ...) 能正确 resolve；
 - filter: name('auto', ...) 只匹配节点（组名 resolve 出 0 个节点）；beta.7 其实支持 filter: group('x') 嵌套
@@ -4757,12 +4847,13 @@ def _svc_final(tag):
 IP_STICKY_GROUPS = ("google", "youtube", "ai_service", "netflix", "streaming", "telegram")
 _HONK_GROUP_TAGS = {"proxy", "auto", "manual", "ai_service", "streaming", "direct", "block", "GLOBAL",
                     "youtube", "google", "telegram", "netflix", "final"}
-# honk-core v0.1.0-beta.7 实测支持的组 policy（真二进制逐个 mock 验证）；loadbalance 只有逐连接轮询
-HONK_POLICIES = ("selector", "urltest", "fallback", "loadbalance")
+# honk-core 组 policy：beta.7 实测 selector/urltest/fallback/loadbalance；score 为 beta.8 智能评分
+# （真实流量观测+有界探测选路，官方 groups.md policy: score）。loadbalance 只有逐连接轮询
+HONK_POLICIES = ("selector", "urltest", "fallback", "loadbalance", "score")
 # 实测 beta.7 节点协议只有 socks5/socks4/socks4a/ss/trojan/anytls/vmess/vless/hysteria2/hysteria/hy2/tuic/juicity，
 # http/https 代理节点会让整份配置 fatal，只能跳过
 _HONK_LINK_SCHEMES = {"ss", "vmess", "vless", "trojan", "hysteria2", "hy2", "hysteria", "hy", "tuic", "anytls",
-                      "juicity", "socks", "socks5", "socks5h"}  # ssr / snell 不在白名单，跳过
+                      "juicity", "socks", "socks5", "socks5h", "wireguard", "wg"}  # ssr / snell 不在白名单，跳过
 
 
 def honk_region_code(name):
@@ -4853,6 +4944,20 @@ def honk_cfg(d):
            "dns_cache_ttl": _int("dns_cache_ttl", 600, 0, 86400),
            "dns_remote_mode": raw.get("dns_remote_mode") if raw.get("dns_remote_mode") in ("doh", "udp") else "doh",
            "deadman": _int("deadman", 60, 0, 3600),
+           # 空闲暂停健康检查（beta.7+ idle_timeout，核心默认即 1800s）：面板显式写出才可调/可关。
+           # 关 = 写 86400（一天无选择才暂停，实际等于常测）；核心没有「永不暂停」值，0 是更激进的暂停别误用
+           "idle_pause": bool(raw.get("idle_pause", True)),
+           "idle_timeout": _int("idle_timeout", 1800, 60, 86400),
+           # TCP/UDP 亲和（beta.8 tcp_udp_affinity，核心默认 true）：新 UDP 流优先沿用 TCP 选中节点
+           "tcp_udp_affinity": bool(raw.get("tcp_udp_affinity", True)),
+           # 组 exit 落地（beta.7+ exit）：{组tag: 节点名或组名}，选中节点后再叠一跳出口（如 CF 入口→SK5 落地）
+           # 代理链节点（beta.7+）：[{name, hops:[节点名...]}] 2-4 跳，生成 node{} 里 A -> B 链节点
+           "chains": [{"name": str(c.get("name") or "")[:60],
+                       "hops": [str(h)[:200] for h in (c.get("hops") or []) if isinstance(h, str) and h.strip()][:4]}
+                      for c in (raw.get("chains") or []) if isinstance(c, dict) and str(c.get("name") or "").strip()][:20]
+           if isinstance(raw.get("chains"), list) else [],
+           "group_exits": {str(k)[:40]: str(v)[:200] for k, v in (raw.get("group_exits") or {}).items()
+                           if isinstance(v, str) and v.strip()} if isinstance(raw.get("group_exits"), dict) else {},
            "proxy_policy": pol if pol in HONK_POLICIES else "selector",
            "proxy_scope": str(raw.get("proxy_scope") or "")[:60],
            "proxy_node": str(raw.get("proxy_node") or "")[:200],
@@ -4974,6 +5079,33 @@ def _honk_uri_from_proxy(p, name):
         raise ValueError("缺少服务器或端口")
     hp = _honk_hostport(server, port)
     frag = "#" + quote(str(name), safe="")
+    if t in ("wireguard", "wg"):
+        # beta.8 单 peer WG 出站：wireguard://私钥@endpoint?publickey=&address=...（字段规范名，BBR 显式写）
+        priv = str(p.get("private-key") or p.get("private_key") or "")
+        pub = str(p.get("public-key") or p.get("public_key") or "")
+        addr = str(p.get("address") or "")
+        if not addr:
+            _ips = [str(p[k]) for k in ("ip", "ipv6") if p.get(k)]
+            addr = ",".join(x if "/" in x else x + ("/128" if ":" in x else "/32") for x in _ips)
+        if not priv or not pub or not addr:
+            raise ValueError("WireGuard 节点缺 private-key / public-key / address（隧道地址）")
+        q = {"publickey": pub, "address": addr, "tcp_congestion_control": "bbr"}
+        if p.get("preshared-key") or p.get("preshared_key"):
+            q["presharedkey"] = str(p.get("preshared-key") or p.get("preshared_key"))
+        if p.get("allowed-ips") or p.get("allowed_ips"):
+            _ai = p.get("allowed-ips") or p.get("allowed_ips")
+            q["allowedips"] = ",".join(_ai) if isinstance(_ai, list) else str(_ai)
+        if p.get("mtu"):
+            q["mtu"] = str(int(p["mtu"]))
+        if p.get("keepalive") or p.get("persistent-keepalive"):
+            q["keepalive"] = str(int(p.get("keepalive") or p.get("persistent-keepalive")))
+        if p.get("reserved"):
+            _r = p["reserved"]
+            q["reserved"] = ",".join(str(x) for x in _r) if isinstance(_r, list) else str(_r)
+        if p.get("udp") is False:
+            q["udp"] = "false"
+        _qs = "?" + "&".join(f"{k}={quote(str(v), safe=',/')}" for k, v in q.items())
+        return f"wireguard://{quote(priv, safe='')}@{hp}{_qs}{frag}"
     if t == "ss":
         userinfo = base64.urlsafe_b64encode(
             f"{p.get('cipher') or ''}:{p.get('password') or ''}".encode()).decode().rstrip("=")
@@ -5080,6 +5212,14 @@ def _honk_fix_link(uri):
     sl = scheme.lower()
     if sl in ("socks", "socks5h"):
         return "socks5://" + rest
+    if sl in ("wireguard", "wg"):
+        _p = urlsplit(uri)
+        _q = {k.lower(): v for k, v in parse_qsl(_p.query, keep_blank_values=True)}
+        if not (_p.username or _q.get("privatekey")) or not _q.get("publickey") or not _q.get("address"):
+            raise ValueError("WireGuard 链接缺私钥 / publickey / address")
+        if "tcp_congestion_control" not in _q:  # beta.8 默认 cubic，显式写 bbr 不靠省略
+            uri = uri.split("#", 1)[0] + ("&" if "?" in uri.split("#", 1)[0] else "?") + "tcp_congestion_control=bbr" + ("#" + uri.split("#", 1)[1] if "#" in uri else "")
+        return "wireguard://" + uri.split("://", 1)[1]
     parts = urlsplit(uri)
     q = {k.lower(): v for k, v in parse_qsl(parts.query, keep_blank_values=True)}
     if sl in ("hy", "hysteria"):
@@ -5118,6 +5258,33 @@ def _honk_outbound_to_proxy(o):
               "congestion_control", "udp_relay_mode", "obfs"):
         if o.get(k) is not None:
             p[k] = o[k]
+    if t in ("wireguard", "wg"):
+        # beta.8 单 peer WG 出站：wireguard://私钥@endpoint?publickey=&address=...（字段规范名，BBR 显式写）
+        priv = str(p.get("private-key") or p.get("private_key") or "")
+        pub = str(p.get("public-key") or p.get("public_key") or "")
+        addr = str(p.get("address") or "")
+        if not addr:
+            _ips = [str(p[k]) for k in ("ip", "ipv6") if p.get(k)]
+            addr = ",".join(x if "/" in x else x + ("/128" if ":" in x else "/32") for x in _ips)
+        if not priv or not pub or not addr:
+            raise ValueError("WireGuard 节点缺 private-key / public-key / address（隧道地址）")
+        q = {"publickey": pub, "address": addr, "tcp_congestion_control": "bbr"}
+        if p.get("preshared-key") or p.get("preshared_key"):
+            q["presharedkey"] = str(p.get("preshared-key") or p.get("preshared_key"))
+        if p.get("allowed-ips") or p.get("allowed_ips"):
+            _ai = p.get("allowed-ips") or p.get("allowed_ips")
+            q["allowedips"] = ",".join(_ai) if isinstance(_ai, list) else str(_ai)
+        if p.get("mtu"):
+            q["mtu"] = str(int(p["mtu"]))
+        if p.get("keepalive") or p.get("persistent-keepalive"):
+            q["keepalive"] = str(int(p.get("keepalive") or p.get("persistent-keepalive")))
+        if p.get("reserved"):
+            _r = p["reserved"]
+            q["reserved"] = ",".join(str(x) for x in _r) if isinstance(_r, list) else str(_r)
+        if p.get("udp") is False:
+            q["udp"] = "false"
+        _qs = "?" + "&".join(f"{k}={quote(str(v), safe=',/')}" for k, v in q.items())
+        return f"wireguard://{quote(priv, safe='')}@{hp}{_qs}{frag}"
     if t == "ss":
         p["cipher"] = o.get("method")
         if o.get("plugin"):
@@ -5266,6 +5433,8 @@ def _honk_collect_nodes(d, warn):
                 skipped.append(f"{disp_name}（{e}）")
                 continue
             _add_node(disp_name, uri, sub_name, str(p.get("name") or disp_name))
+    if any(str(n.get("uri") or "").startswith("wireguard://") for n in nodes):
+        warn.append("WireGuard 出站需 honk-core beta.8+，beta.7 核心校验会拒绝整份配置（先在内核更新里升级核心）")
     if dup_names:
         warn.append(f"honk 去掉 {len(dup_names)} 个重复节点（同端点同凭据，honk node ID 会重复）："
                     + "、".join(dup_names[:8]) + ("…" if len(dup_names) > 8 else ""))
@@ -5819,6 +5988,18 @@ def build_honk(d):
         name_to_tag.setdefault(n["tag"], n["tag"])
         for alias in n.get("aliases") or []:  # 被去重的重复节点原名 → 保留的节点
             name_to_tag.setdefault(alias, n["tag"])
+    # 代理链节点：hops 按节点名解析成 tag，链本身作为一个节点进组（整链健康口径）。
+    # 跳数 2-4、每跳须存在且不自引用；不合格整条跳过并警告，不生成坏配置
+    for _ch in hc["chains"]:
+        _hops = [name_to_tag.get(h, "") for h in _ch["hops"]]
+        if not 2 <= len(_ch["hops"]) <= 4 or not all(_hops) or _ch["name"] in name_to_tag:
+            warn.append(f"代理链「{_ch['name']}」无效（需 2-4 跳、每跳是已存在节点名、链名不与节点重名），已跳过")
+            continue
+        _tag = _honk_node_tag(_ch["name"], len(nodes) + 1, {n["tag"] for n in nodes}, warn)
+        nodes.append({"name": _ch["name"], "tag": _tag, "uri": "", "sub": None, "orig": _ch["name"], "chain": _hops})
+        name_to_tag[_ch["name"]] = _tag
+        name_to_tag.setdefault(_tag, _tag)
+    all_tags = [n["tag"] for n in nodes]
     # 地区归属与 base.region_index_of 同口径：多地区词按在名字里出现位置最早者归属
     # （以前生成层按 REGIONS 表序第一个命中，与面板地区识别分叉：「台湾-香港中转」面板算台湾、生成算香港）
     region_tags = {code: [] for code in _HONK_REGION_CODES}
@@ -6129,16 +6310,21 @@ def build_honk(d):
     group_out, fallback_wishes = [], []
     delay_ranks = _honk_delay_ranks(nodes)  # fallback 按延迟/评分排序（主用最快），主备优先组除外
     _fb_interval_warned = []
+    _score_warned = []
 
     tag_name = {n["tag"]: n["name"] for n in nodes}
     node_pos = {n["tag"]: i for i, n in enumerate(nodes)}
 
     group_tags = []
 
-    def _group(tag, policy, tags, tolerance=None, final="direct", comment="", default="", ordered=False):
+    def _group(tag, policy, tags, tolerance=None, final="direct", comment="", default="", ordered=False, exit_target=""):
         # 全部成员进组（v10.2.5）：urltest/fallback/loadbalance/selector 都不裁剪，
         # 评分低/测速失败的节点也在组内，由核心健康检查判活与选最低延迟
         tags = list(dict.fromkeys(tags))
+        if exit_target and final == "direct":
+            # final:direct + exit 会塌缩成直拨落地（绕过入口，如直连 rockcloud 暴露家里 IP）；改 block 保链
+            final = "block"
+            warn.append(f"组 {tag} 设了 exit 落地：无可用入口时改为断开（block），不直连落地节点")
         if default and default not in tags:
             if policy == "selector":
                 # 固定节点在成员范围外（地区组选了区外节点、proxy 范围外、服务组范围外）：
@@ -6167,7 +6353,11 @@ def build_honk(d):
                             "想切得更快可调小检查间隔，但会增加节点检查请求量")
             if len(tags) >= 2 and tags != sorted(tags, key=lambda t: node_pos.get(t, len(node_pos))):
                 fallback_wishes.append((tag, list(tags)))
-        elif policy == "loadbalance" and len(tags) >= 2:
+        elif policy == "score" and len(tags) >= 2 and not _score_warned:
+            _score_warned.append(tag)
+            warn.append("智能评分（score）按真实流量观测+有界探测选路，不等健康检查间隔才切换、"
+                        "也比 urltest 全量定时测速省检查量；容差设置对 score 不生效，检查间隔仍是全局值")
+        if policy == "loadbalance" and len(tags) >= 2:
             warn.append(f"组 {tag} 是负载均衡（逐连接轮询）：全部成员含慢/死节点等概率被选、出口 IP 逐连接变化，"
                         "死节点要等健康检查判死才剔除")
         elif policy != "selector":
@@ -6187,6 +6377,12 @@ def build_honk(d):
         group_out.append(f"        policy: {policy}")
         if policy == "urltest" and tolerance is not None:
             group_out.append(f"        tolerance: {int(tolerance)}")
+        # 空闲暂停：显式写 idle_timeout（纯整数秒，groups.md）；关暂停写 86400 近似常测
+        group_out.append(f"        idle_timeout: {hc['idle_timeout'] if hc['idle_pause'] else 86400}")
+        if policy in ("urltest", "fallback", "score"):
+            group_out.append(f"        tcp_udp_affinity: {'true' if hc['tcp_udp_affinity'] else 'false'}")
+        if exit_target:
+            group_out.append(f"        exit: {_honk_q(exit_target)}")
         if final:
             group_out.append(f"        final: {final}")
         group_out.append("    }")
@@ -6209,18 +6405,28 @@ def build_honk(d):
         if _gn_name and _gn_name not in name_to_tag:
             warn.append(f"固定节点「{_gn_name}」已不存在（节点被删或改名），该组的固定选择已忽略")
     # group {} 先攒在 group_out，node {} 顺序排好后一起拼（见 fallback_wishes 说明）
-    _group("proxy", proxy_pol, proxy_tags, tolerance=auto_tol,
+    def _exit_for(tag):
+        """组 exit 落地：group_exits 存节点名，生成时解析成节点 tag；节点没了/指向组内自己则警告并忽略，不生成坏配置"""
+        name = hc["group_exits"].get(tag, "")
+        if not name:
+            return ""
+        t = name_to_tag.get(name, "")
+        if not t:
+            warn.append(f"组 {tag} 的 exit 落地节点「{name}」已不存在，已忽略 exit（直连选中节点出去）")
+            return ""
+        return t
+    _group("proxy", proxy_pol, proxy_tags, tolerance=auto_tol, exit_target=_exit_for("proxy"),
            default=name_to_tag.get(hc["proxy_node"], ""),
            comment=G_SEL + f"（policy: {proxy_pol}" + (f"，范围 {hc['proxy_scope']}" if scope_tags is not None else "") + "）")
     if nodes:
-        _group("auto", gp.get("auto", "urltest"), all_tags, tolerance=auto_tol, comment=G_AUTO,
+        _group("auto", gp.get("auto", "urltest"), all_tags, tolerance=auto_tol, comment=G_AUTO, exit_target=_exit_for("auto"),
                default=name_to_tag.get(hc["group_nodes"].get("auto", ""), ""))
         _group("manual", "selector", all_tags, tolerance=auto_tol, comment=G_MANUAL,  # 手动选择恒 selector，不认存量 group_policies.manual
                default=name_to_tag.get(hc["group_nodes"].get("manual", ""), ""))
         for code in emit_regions:
             rname = dict(zip(_HONK_REGION_CODES, [r[0] for r in REGIONS])).get(code, G_OTHER)
             rtags = list(region_tags[code] if code != "other" else other_tags)
-            _group(code, gp.get(code, "urltest"), rtags, tolerance=auto_tol, comment=rname,
+            _group(code, gp.get(code, "urltest"), rtags, tolerance=auto_tol, comment=rname, exit_target=_exit_for(code),
                    default=name_to_tag.get(hc["group_nodes"].get(code, ""), ""))
         # 服务组独立成组：策略/固定节点各组单独保存（group_policies/group_nodes）；
         # 旧版 streaming 策略作为 YouTube/Netflix 的默认，迁移不丢用户选择。
@@ -6240,7 +6446,7 @@ def build_honk(d):
                             "已按最低延迟（urltest）生成")
                 pol = "urltest"
             node_tag = name_to_tag.get(gn.get(tag, ""), "")
-            _group(tag, pol, tags, tolerance=auto_tol, default=node_tag, final=_svc_final(tag),
+            _group(tag, pol, tags, tolerance=auto_tol, default=node_tag, final=_svc_final(tag), exit_target=_exit_for(tag),
                    comment=f"{name}（{desc}；policy: {pol}）")
         # streaming 组只要有节点就生成（media 关时也保留）：规则/手动选择引用「🎬 其他流媒体」时有组可指，
         # 不因 media 开关消失而回退 proxy；media 场景规则本身仍只在 media 开时生成
@@ -6249,7 +6455,7 @@ def build_honk(d):
             warn.append("🎬 其他流媒体选了负载均衡：honk 只有轮询、没有粘性会话，换出口 IP 会让视频流出错，"
                         "已按最低延迟（urltest）生成")
             _spol = "urltest"
-        _group("streaming", _spol, media_tags, tolerance=auto_tol, final="block",
+        _group("streaming", _spol, media_tags, tolerance=auto_tol, final="block", exit_target=_exit_for("streaming"),
                default=name_to_tag.get(gn.get("streaming", ""), ""),
                comment="🎬 其他流媒体（Disney / Spotify / Bahamut）")
         for _pname, _ptag in node_policy_tags.items():
@@ -6282,7 +6488,10 @@ def build_honk(d):
         for n in nodes:
             if n["tag"] != n["name"]:
                 out.append(f"    # {n['name']}")
-            out.append(f"    {_honk_q(n['tag'])}: {_honk_q(n['uri'])}")
+            if n.get("chain"):
+                out.append(f"    {_honk_q(n['tag'])}: " + " -> ".join(_honk_q(h) for h in n["chain"]))
+            else:
+                out.append(f"    {_honk_q(n['tag'])}: {_honk_q(n['uri'])}")
         out.append("}")
         out.append("")
     out.append("group {")
@@ -7325,7 +7534,28 @@ def honk_snapshot_restore(sid):
                   f"快照里的面板数据在 {os.path.join(folder, 'data.json')}（未自动恢复，需要时手动导入）")
 
 
-_HONK_DEADMAN = {"gen": 0}
+_HONK_DEADMAN = {"gen": 0, "until": 0, "state": "idle", "detail": "", "at": 0}
+
+
+def honk_deadman_state():
+    """断网自动回滚状态（UI 提示用）：protecting 保护中 / ok 已确认连通 / rolled_back 已回滚 / idle"""
+    with _HONK_DEADMAN_LOCK:
+        return {k: _HONK_DEADMAN[k] for k in ("until", "state", "detail", "at")}
+
+
+def _honk_probe_subprocess(timeout=6):
+    """独立子进程连通性探测（hl-probe 思路）：面板进程本身可能被 honk 的进程直连规则绕过，
+    在面板里测 generate_204 会误报；子进程流量按普通客户端走分流，测的才是真出口。"""
+    code = ("import urllib.request,sys;"
+            "req=urllib.request.Request('https://www.gstatic.com/generate_204',method='HEAD');"
+            "r=urllib.request.urlopen(req,timeout=5);sys.exit(0 if r.status in (200,204) else 1)")
+    try:
+        import sys as _sys
+        r = subprocess.run([_sys.executable, "-c", code], timeout=timeout,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return r.returncode == 0
+    except Exception:
+        return False
 _HONK_DEADMAN_LOCK = threading.Lock()
 
 
@@ -7360,28 +7590,40 @@ def honk_deadman(d=None):
 
     def _run():
         deadline = time.time() + wait
+        with _HONK_DEADMAN_LOCK:
+            _HONK_DEADMAN.update(until=int(deadline), state="protecting", detail="", at=int(time.time()))
+        probes = oks = 0
         while time.time() < deadline:
             with _HONK_DEADMAN_LOCK:
                 if _HONK_DEADMAN["gen"] != gen:
                     return  # 已有更新的一次应用，这次作废
-            _honk_core_alive(secret)
-            try:  # 面板自身可达性（只监测：面板挂了线程也活不了，重启核心救不了面板）
-                s = socket.create_connection(("127.0.0.1", PORT), timeout=2)
-                s.close()
-            except OSError:
-                pass
+            if _honk_core_alive(secret) and probes < 6:
+                probes += 1
+                if _honk_probe_subprocess():
+                    oks += 1
+                    if oks >= 1 and time.time() > deadline - wait / 2:
+                        break  # 后半程确认连通即可提前结束保护
             time.sleep(min(5, max(0.1, deadline - time.time())))
         with _HONK_DEADMAN_LOCK:
             if _HONK_DEADMAN["gen"] != gen:
                 return
-        if _honk_core_alive(secret):
+        core_ok = _honk_core_alive(secret)
+        if core_ok and (oks > 0 or probes < 3):
+            # 核心活着且探通过（或探测样本太少不误判）：不回滚
+            with _HONK_DEADMAN_LOCK:
+                _HONK_DEADMAN.update(state="ok", detail=f"核心正常，连通性探测 {oks}/{probes} 通过", at=int(time.time()))
             return
         snaps = honk_snapshots()
         if not snaps:
-            log_err("honk 断网回滚", f"新配置应用 {wait} 秒后核心仍不通，且没有快照可恢复")
+            log_err("honk 断网回滚", f"新配置应用 {wait} 秒后仍不通（核心{'活' if core_ok else '死'}，探测 {oks}/{probes}），且没有快照可恢复")
+            with _HONK_DEADMAN_LOCK:
+                _HONK_DEADMAN.update(state="failed", detail="不通且无快照可恢复", at=int(time.time()))
             return
         ok, msg = honk_snapshot_restore(snaps[0]["id"])
-        log_err("honk 断网回滚", f"新配置应用 {wait} 秒后核心仍不通，自动恢复最近快照：{msg}")
+        log_err("honk 断网回滚", f"新配置应用 {wait} 秒后仍不通（核心{'活' if core_ok else '死'}，探测 {oks}/{probes}），自动恢复最近快照：{msg}")
+        with _HONK_DEADMAN_LOCK:
+            _HONK_DEADMAN.update(state="rolled_back" if ok else "failed",
+                                 detail=f"已自动回滚到快照 {snaps[0]['id']}" if ok else msg, at=int(time.time()))
         if ok:
             try:
                 from .sysopt import svc_restart
@@ -16777,11 +17019,25 @@ def _transport_q(p):
 
 
 def to_link(p):
-    """Clash 节点字典 → 分享链接；不支持的协议（wireguard、http 等）返回 ""。"""
+    """Clash 节点字典 → 分享链接；不支持的协议（http 等）返回 ""。"""
     t = p.get("type")
     name = "#" + quote(str(p.get("name") or ""), safe="")
     try:
         hp = _hostport(p)
+        if t in ("wireguard", "wg"):
+            if not p.get("private-key") or not p.get("public-key") or not p.get("address"):
+                return ""
+            q = [("publickey", p["public-key"]), ("address", p["address"])]
+            if p.get("preshared-key"):
+                q.append(("presharedkey", p["preshared-key"]))
+            if p.get("allowed-ips"):
+                q.append(("allowedips", ",".join(p["allowed-ips"]) if isinstance(p["allowed-ips"], list) else p["allowed-ips"]))
+            if p.get("mtu"):
+                q.append(("mtu", str(p["mtu"])))
+            if p.get("keepalive"):
+                q.append(("keepalive", str(p["keepalive"])))
+            return f"wireguard://{quote(str(p['private-key']), safe='')}@{hp}?" + "&".join(
+                f"{k}={quote(str(v), safe=',/')}" for k, v in q) + name
         if t == "ss":
             ui = base64.urlsafe_b64encode(f"{p['cipher']}:{p['password']}".encode()).decode().rstrip("=")
             plug = ""
@@ -17532,6 +17788,8 @@ class NodesAPI:
             builtin.append({"tag": code, "name": auto_name(r["name"]), "policy": gp.get(code, "urltest") if code else "urltest",
                             "node": gn.get(code, "") if code else "",
                             "members": len(members.get(code, [])) if code else r["total"]})
+        for _b in builtin:
+            _b["exit"] = hc["group_exits"].get(_b["tag"], "")
         # interval/tolerance 以 honk.check_interval/tolerance 为准（保存时两处同步），url 即统一测速地址
         cfg = dict(gcfg(d), tolerance=hc["tolerance"], interval=hc["check_interval"],
                    test_url=test_url(d))
@@ -17546,7 +17804,7 @@ class NodesAPI:
                                "meta": meta, "core": "honk", "types": GROUP_TYPES,
                                "builtin": builtin, "honk_policies": list(HONK_POLICIES),
                                "proxy_policy": hc["proxy_policy"], "proxy_scope": hc["proxy_scope"], "proxy_node": hc["proxy_node"],
-                               "group_policies": gp, "group_nodes": gn,
+                               "group_policies": gp, "group_nodes": gn, "group_exits": hc["group_exits"],
                                "region_names": [r[0] for r in REGIONS], "primary": PRIMARY_REGIONS, "selector": gnames,
                                "test_url": test_url(d)}
 
@@ -17558,15 +17816,21 @@ class NodesAPI:
         from .honk import HONK_POLICIES, HONK_SERVICE_GROUPS, _HONK_REGION_CODES, honk_cfg
         pol = str(b.get("policy") or "")
         if pol not in HONK_POLICIES:
-            return self.send(400, {"message": "策略只能是 selector / urltest / fallback / loadbalance"})
+            return self.send(400, {"message": "策略只能是 selector / urltest / fallback / loadbalance / score"})
         tag = str(b.get("tag") or "proxy")
         if tag not in ("proxy", "auto", "manual", "streaming", "other") + tuple(t for t, _, _, _ in HONK_SERVICE_GROUPS) + tuple(_HONK_REGION_CODES):
             return self.send(400, {"message": "不支持切换策略的组：" + tag})
+        warnings = []
         clear = bool(b.get("clear"))  # 取消固定节点（回到组内第一个 / 自动）
+        exit_node = str(b["exit"])[:200] if "exit" in b and b["exit"] is not None else None  # 组 exit 落地节点名，空串=清除
+        if exit_node:
+            _names = all_node_names(load())
+            if _names and exit_node not in _names:
+                return self.send(400, {"message": f"exit 落地节点不存在：{exit_node}"})
+            warnings.append("exit 落地已设置：该组选中节点后再经落地节点出去（链式两跳），UDP 需落地节点支持")
         node = str(b.get("node") or "")[:200]
         d0 = load()
         hc0 = honk_cfg(d0)
-        warnings = []
         if tag == "proxy":
             scope = str(b["scope"])[:60] if "scope" in b and b["scope"] is not None else hc0["proxy_scope"]
             # 🌐 其他 / 🌐 其他竞技 也是合法范围（以前漏了，其他竞技卡片点选必 400）
@@ -17639,10 +17903,17 @@ class NodesAPI:
                 elif clear:
                     gns.pop(tag, None)
                 h["group_nodes"] = gns
+            if exit_node is not None:
+                ges = h.get("group_exits") if isinstance(h.get("group_exits"), dict) else {}
+                if exit_node:
+                    ges[tag] = exit_node
+                else:
+                    ges.pop(tag, None)
+                h["group_exits"] = ges
         prev = update(fn)
         ok, msg = reload_core(prev)
         label = {"selector": "手动选择", "urltest": "最低延迟", "fallback": "故障转移",
-                 "loadbalance": "负载均衡（逐连接轮询）"}[eff_pol]
+                 "loadbalance": "负载均衡（逐连接轮询）", "score": "智能评分"}[eff_pol]
         if ok:
             warnings += [w for w in last_warnings() if ("负载均衡" in w or "固定" in w) and w not in warnings]
         return self.send(200 if ok else 500,
@@ -18853,6 +19124,18 @@ class SysAPI:
             cur["check_interval"] = max(30, min(3600, int(b["check_interval"])))
         if isinstance(b.get("tolerance"), (int, float)):
             cur["tolerance"] = max(0, min(1000, int(b["tolerance"])))
+        if "idle_pause" in b:
+            cur["idle_pause"] = bool(b["idle_pause"])
+        if isinstance(b.get("idle_timeout"), (int, float)):
+            cur["idle_timeout"] = max(60, min(86400, int(b["idle_timeout"])))
+        if "tcp_udp_affinity" in b:
+            cur["tcp_udp_affinity"] = bool(b["tcp_udp_affinity"])
+        if isinstance(b.get("chains"), list):
+            cur["chains"] = [{"name": str(c.get("name") or "")[:60],
+                              "hops": [str(h)[:200] for h in (c.get("hops") or []) if isinstance(h, str) and h.strip()][:4]}
+                             for c in b["chains"] if isinstance(c, dict) and str(c.get("name") or "").strip()][:20]
+        if isinstance(b.get("deadman"), (int, float)):
+            cur["deadman"] = max(0, min(3600, int(b["deadman"])))
         # fast_top 已取消（v10.2.5 全部节点进组）：旧前端传来直接忽略，不存不生效
         if "dns_cache" in b:
             cur["dns_cache"] = bool(b["dns_cache"])
@@ -19386,6 +19669,26 @@ class NativeAPI:
         ok, r = outbound_stats()
         return self.send(200 if ok else 503, r if ok else {"message": r})
 
+    @api_route("/api/honk/native-stats", "GET")
+    def api_honk_native_stats(self, m, p, b, q):
+        """Native API 统计聚合（beta.8）：DNS 统计 / 90 天用量 / 每规则字节，能接多少接多少，单项失败不拖垮整卡"""
+        from .honknative import dns_stats, rule_bytes, usage
+        out = {}
+        for key, fn in (("dns", dns_stats), ("usage", usage), ("rules", rule_bytes)):
+            ok, r = fn()
+            out[key] = r if ok else {"error": r}
+        return self.send(200, out)
+
+    @api_route("/api/honk/probe-history", "GET")
+    def api_honk_probe_history(self, m, p, b, q):
+        from urllib.parse import parse_qs
+        from .honknative import node_probe_history
+        name = (parse_qs(q or "").get("name") or [""])[0][:200]
+        if not name:
+            return self.send(400, {"message": "缺节点名"})
+        ok, r = node_probe_history(name)
+        return self.send(200 if ok else 503, r if ok else {"message": r})
+
     @api_route("/api/honk/history", "GET")
     def api_honk_history(self, m, p, b, q):
         from .honknative import history
@@ -19487,14 +19790,18 @@ class NativeAPI:
 
     @api_route("/api/honk/snapshots", "GET")
     def api_honk_snapshots(self, m, p, b, q):
-        from .honk import honk_snapshots
-        return self.send(200, {"snapshots": honk_snapshots()[:15]})
+        from .honk import honk_deadman_state, honk_snapshots
+        return self.send(200, {"snapshots": honk_snapshots()[:15], "deadman": honk_deadman_state()})
 
     @api_route("/api/honk/snapshots", "POST")
     def api_honk_snapshot_restore(self, m, p, b, q):
         """回滚到某次应用前的配置：取快照里的 data.json（面板设置）按配置快照的规则恢复并重新生成、校验、应用。
         只恢复 config.dae 没用：面板下次保存会按当前 data.json 重新生成，回滚就被覆盖了"""
         from .honk import _honk_snap_dir
+        if b.get("action") == "create":  # 手动保存快照（改大设置前先存一份，保留最近 15 份）
+            from .honk import honk_snapshot
+            sid = honk_snapshot("手动保存")
+            return self.send(200, {"message": f"已保存配置快照 {sid}", "id": sid})
         sid = str(b.get("id") or "")
         if not re.fullmatch(r"[A-Za-z0-9_.\\-]+", sid) or sid in (".", ".."):
             return self.send(400, {"message": "快照 id 无效"})
