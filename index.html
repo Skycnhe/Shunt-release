@@ -1759,7 +1759,8 @@ main:has(#ov.ovc){padding-top:4px}
         </div></div></div>
     <div data-sg="bak" class="card"><div class="row"><h3 class="sp" style="margin:0">面板更新</h3><span class="tag" id="pv"></span></div>
       <div class="mut small" style="margin:4px 0 8px">从 GitHub 仓库 <a href="https://github.com/Skycnhe/Shunt-release/tree/shunt-honk" target="_blank" rel="noopener" style="word-break:break-all">https://github.com/Skycnhe/Shunt-release</a>（分支 shunt-honk，honk 专用版）获取最新面板文件：本机流量经 honk 分流下载，国内可填加速地址。更新前自动校验并备份，可一键回滚。</div>
-      <div class="row"><select id="upd-ch" onchange="setUpdChannel(this.value)" title="更新通道（honk 专用版固定 honk 通道）"><option value="honk">honk 版</option></select><select id="gh-mode" onchange="saveGhProxy().then(()=>toast('下载方式已保存')).catch(e=>toast(e.message))" title="GitHub 下载方式：面板更新、honk-core、GEO 数据都按这个走"><option value="auto">自动（加速优先）</option><option value="proxy">GH 加速</option><option value="direct">直连</option></select><input id="gh-proxy" placeholder="自定义加速前缀（可空），如 https://ghfast.top/" class="sp"><button class="btn g" onclick="checkUpdate()" id="upd-chk">检查更新</button></div>
+      <div class="row"><select id="upd-ch" onchange="setUpdChannel(this.value)" title="更新通道：显示后端真实保存的通道；honk 专用版只能选 honk 版，恢复旧备份带入正式/预览版时在此改回 honk"><option value="honk">honk 版</option><option value="stable" disabled>正式版（stable，非 honk 通道）</option><option value="preview" disabled>预览版（preview，非 honk 通道）</option></select><select id="gh-mode" onchange="saveGhProxy().then(()=>toast('下载方式已保存')).catch(e=>toast(e.message))" title="GitHub 下载方式：面板更新、honk-core、GEO 数据都按这个走"><option value="auto">自动（加速优先）</option><option value="proxy">GH 加速</option><option value="direct">直连</option></select><input id="gh-proxy" placeholder="自定义加速前缀（可空），如 https://ghfast.top/" class="sp"><button class="btn g" onclick="checkUpdate()" id="upd-chk">检查更新</button></div>
+      <div id="upd-ch-warn" class="warn small hide" style="margin-top:4px"></div>
       <div class="mut small" style="margin-top:4px">下载方式：自动 = 加速镜像失败自动切直连；GH 加速 = 只走加速镜像；直连 = 不走镜像。GitHub API 和 Token 无论哪档都只直连，不发给镜像</div>
       <div class="row mt"><input id="gh-token" type="password" autocomplete="off" onchange="saveGhProxy().then(()=>toast('已保存')).catch(e=>toast(e.message))" placeholder="GitHub Token（可空），如 ghp_xxxx" class="sp"></div>
       <div class="mut small" style="margin-top:4px">查 honk-core / 面板版本要用 GitHub API，未登录每个 IP 每小时只有 60 次，机场出口常被别人用完（HTTP 403 rate limit）。填一个不勾任何权限的 Token（GitHub → Settings → Developer settings → Personal access tokens）可提高到每小时 5000 次；只发给 api.github.com，不进备份。限流时面板也会改从 GitHub 发布页取版本号</div>
@@ -2120,7 +2121,10 @@ function verChip(id,cur,c){const el=$(id);if(!el)return;const has=!!(c&&c.cur===
   el.title=(cur?cur+'\n':'')+(has?`有更新：${cur} → ${c.remote}，`:'')+'点击去设置检查更新'}
 async function verCheck(k,url,cur){if(VER_BUSY[k]||!cur||cur==='-')return;const c=verCache(k);
   if(c&&c.cur===cur&&Date.now()-c.t<VER_TTL)return;VER_BUSY[k]=1;
-  try{const j=await api(url);if(j.status!=='error')verSave(k,cur,j.remote||'',k==='panel'?j.status==='update':!j.latest)}catch(e){}VER_BUSY[k]=0}
+  try{const j=await api(url);
+    // 面板后端通道不是 honk（旧备份残留 stable/preview）时，这次结果不是 honk 版的最新情况：不缓存、清掉旧缓存
+    if(k==='panel'&&(j.channel_mismatch||(j.channel&&j.channel!=='honk')))localStorage.removeItem('ver-panel');
+    else if(j.status!=='error')verSave(k,cur,j.remote||'',k==='panel'?j.status==='update':!j.latest)}catch(e){}VER_BUSY[k]=0}
 function renderVer(){const pv=STATE.panel_version?'v'+STATE.panel_version:'',cv=STATE.version&&STATE.version!=='-'?String(STATE.version):'';
   const cp=verCache('panel'),cc=verCache('core-honk');verChip('#hv-panel',pv,cp);verChip('#hv-core',cv,cc);
   // 版本卡片移到了概览，顶栏只留一个「有更新」按钮（面板 / 内核任一有更新时显示），点击去设置检查更新
@@ -2731,7 +2735,10 @@ const REGION_TAG={'香港':'hk','台湾':'tw','日本':'jp','新加坡':'sg','�
 function autoTag(g){if(g==='⚡ 全局自动选择')return 'auto';
   if(!g.endsWith(AUTO_TAIL)||(STATE.group_meta||{})[g]?.kind==='custom')return '';
   return REGION_TAG[g.replace(/^\S+\s+/,'').slice(0,-AUTO_TAIL.length)]||''}
-function renderPolicies(){const sel=GL.filter(g=>g!=='GLOBAL'&&(PROXIES[g].all||[]).length>1);
+function renderPolicies(){// 单成员的策略组（节点选择/服务组/自动·地区组）也要显示策略下拉（旧过滤 >1 把它整组藏掉，没法改策略/固定）；
+  // 其余组仍 >1 才显示，免得单成员普通组占位
+  const sel=GL.filter(g=>{if(g==='GLOBAL'||!PROXIES[g])return false;const n=(PROXIES[g].all||[]).length;
+    return n>1||(n===1&&(g===SEL||SVC[g]||autoTag(g)))});
   $('#pol-card').classList.toggle('hide',!sel.length);
   $('#policies').innerHTML=sel.map(g=>{const p=PROXIES[g],i=GL.indexOf(g),d=lastDelay(g);
     const head=`<div class="pl"><span>${esc(g)}</span><span class="tag ${GTC[p.type]||''}">${esc(GT[p.type]||p.type)}</span>${(STATE.group_meta||{})[g]?.kind==='custom'?'<span class="tag k-cus">自定义</span>':''}<span class="sp"></span><span class="${dClsAge(delayInfo(g))} small">${d!==undefined?dtxt(d)+dAgeHTML(delayInfo(g)):''}</span></div>`;
@@ -3523,7 +3530,7 @@ async function renderSettings(){renderSG();renderLook();await loadState().catch(
   sw('#https',STATE.https,async v=>{if(!confirm(`面板将以 ${v?'HTTPS':'HTTP'} 重启，确定？`))throw 0;
     try{const j=await api('/api/https','PUT',{enable:v});toast(j.message+'，3 秒后跳转');setTimeout(()=>location.href=`${j.scheme}://${location.host}/`,3000)}catch(e){toast(e.message);throw e}});
   fillSchedule();loadLogInfo();loadHistory();loadHonkSnaps();loadBackups();fillHealthCfg();
-  loadSysopt();$('#pv').textContent='当前 v'+(STATE.panel_version||'-')+' · honk 通道';if($('#upd-ch'))$('#upd-ch').value='honk';
+  loadSysopt();renderUpdChannel();  // 显示后端真实更新通道（旧备份残留 stable 时如实显示并警告，可改回 honk）
   if(!CORE_POLL)api('/api/coreupdate/status').then(j=>{if(j.busy)corePoll()}).catch(()=>{});if(document.activeElement!==$('#gh-proxy'))$('#gh-proxy').value=STATE.gh_proxy||'';if($('#gh-mode'))$('#gh-mode').value=STATE.gh_mode||'auto';if(document.activeElement!==$('#gh-token'))$('#gh-token').value=STATE.gh_token||'';
   segv('#log-limit',STATE.log_limit,v=>saveSettings({log_limit:+v},'日志上限已设为 '+v+' MB').then(renderSettings).catch(()=>{}));
   await loadDevs();$('#dev-names').value=Object.entries(STATE.devices||{}).map(([k,v])=>k+' = '+v).join('\n')}
@@ -3564,9 +3571,9 @@ async function saveBlockBypass(el){const v=el.checked;el.disabled=true;
     if(j&&j.ok===false)throw Object.assign(new Error(j.message||'保存失败'),{data:j});
     if(DNSF)DNSF.block_bypass=v;if(STATE.dns)STATE.dns.block_bypass=v;toastRes(j,'阻止绕过 DNS 已'+(v?'开启':'关闭'));
   }catch(e){el.checked=!v;toast(errText(e))}el.disabled=false}
-async function resetDNS(){if(!confirm('恢复默认 DNS 设置？'))return;try{const j=await api('/api/dns','PUT',{reset:true});toastRes(j);STATE_VER=-1;await loadState();fillDNS();renderDNS()}catch(e){toast(e.message)}}
+async function resetDNS(){if(!confirm('恢复默认 DNS 设置？'))return;try{const j=await api('/api/dns','PUT',{reset:true});toastRes(j);STATE_VER=-1;await loadState();fillDNS();renderDNS()}catch(e){toast(errText(e))}}
 async function applyAntiLeak(){if(!confirm('一键应用防泄露设置？\n· 未知 / 国外域名走代理 DNS（经节点），国内域名走直连 DNS\n· 从代理 DNS 移除国内解析器\n· 打开「阻止客户端绕过 DNS」（拦截 853 与公共 DoH）'))return;
-  try{toast('正在校验并应用…');const j=await api('/api/dns','PUT',{preset:'antileak'});toastRes(j);STATE_VER=-1;await loadState();fillDNS();renderDNS();leakCheck()}catch(e){toast(e.message)}}
+  try{toast('正在校验并应用…');const j=await api('/api/dns','PUT',{preset:'antileak'});toastRes(j);STATE_VER=-1;await loadState();fillDNS();renderDNS();leakCheck()}catch(e){toast(errText(e))}}
 async function leakCheck(){const b=$('#leak-btn');b.disabled=true;b.textContent='检测中…';$('#leak-r').innerHTML='<span class="mut small">正在检查配置并在线测试，约需 10 秒…</span>';
   try{const r=await api('/api/dnsleak');const lv=r.live;
     let h=`<div class="small ${r.bad?'bad':r.warn?'warn':'ok'}" style="margin:2px 0 4px;font-weight:600">${r.bad?'● 发现 '+r.bad+' 项泄露风险':r.warn?'● 未发现泄露，'+r.warn+' 项建议优化':'● 未发现泄露'}</div>`;
@@ -3603,7 +3610,9 @@ async function runHealthCheck(){try{toast('开始检查…');const j=await api('
     catch(e){if(++fails>=10){clearInterval(HC_POLL);HC_POLL=null}}},3000)}catch(e){toast(e.message)}}
 async function loadHistory(){try{const h=await api('/api/history');
   $('#hist').innerHTML=h.map(x=>`<div class="row ev" style="padding:6px 0"><span class="mut" style="min-width:118px">${new Date(x.t*1000).toLocaleString('zh-CN',{hour12:false,month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})}</span><span class="sp">修改前：${x.changed.map(esc).join('、')}</span><button class="btn g sm" onclick="restoreHist(${jsq(x.id)})">恢复</button></div>`).join('')||'<span class="mut">还没有快照</span>'}catch(e){}}
-async function restoreHist(id){if(!confirm('恢复到这份快照？当前设置会先保存为新快照。'))return;try{toast('正在校验并应用…');const j=await api('/api/history','POST',{id});toast(j.message);await loadState();renderSettings()}catch(e){toast(e.message)}}
+async function restoreHist(id){if(!confirm('恢复到这份快照？当前设置会先保存为新快照。'))return;try{toast('正在校验并应用…');const j=await api('/api/history','POST',{id});
+  if(j&&j.ok===false)throw Object.assign(new Error(j.message||'恢复失败'),{data:j});
+  toastRes(j);localStorage.removeItem('ver-panel');await loadState();renderSettings()}catch(e){toast(errText(e))}}
 async function loadLogInfo(){try{const j=await api('/api/logs/info');$('#log-sizes').innerHTML=j.files.map(f=>`<div class="row" style="padding:3px 0"><span class="sp mut" style="font-family:ui-monospace,Menlo,monospace;font-size:12px">${esc(f.path)}</span><b>${f.size<0?'不存在':fmt(f.size)}</b></div>`).join('')}catch(e){}}
 async function cleanLogs(){try{const j=await api('/api/logs/clean','POST');toast(j.message);loadLogInfo()}catch(e){toast(e.message)}}
 async function saveDevNames(){const d={};for(const l of lines($('#dev-names').value)){const i=l.search(/[=\s]/);if(i<0)continue;const k=l.slice(0,i).trim(),v=l.slice(i).replace(/^[\s=]+/,'').trim();if(k&&v)d[k]=v}
@@ -3667,21 +3676,49 @@ async function downloadConfig(){try{const r=await fetch('/api/config?download=1'
 // GitHub 加速地址和 Token 一起保存：没改就不发请求；Token 框里是打码值时后端当作没改
 async function saveGhProxy(){const v=$('#gh-proxy').value.trim(),t=$('#gh-token')?$('#gh-token').value.trim():(STATE.gh_token||''),md=$('#gh-mode')?$('#gh-mode').value:(STATE.gh_mode||'auto'),b={};
   if(v!==(STATE.gh_proxy||''))b.gh_proxy=v;if(md!==(STATE.gh_mode||'auto'))b.gh_mode=md;if(t!==(STATE.gh_token||''))b.gh_token=t;if(Object.keys(b).length){await api('/api/settings','PUT',b);await loadState()}}
-// 更新通道：honk 专用版固定 honk 通道（保存到 data.json，切换后立即检查一次）
-async function setUpdChannel(v){try{const j=await api('/api/selfupdate','POST',{action:'channel',channel:v});toast(j.message);localStorage.removeItem('ver-panel');await loadState();
-  $('#pv').textContent='当前 v'+(STATE.panel_version||'-')+' · honk 通道';checkUpdate()}catch(e){toast(e.message);$('#upd-ch').value='honk'}}
-// 校验说明：GitHub API 不可用改用 SHA256SUMS 校验（note），或连校验清单也拿不到、未校验下载（warning，写明原因）
-function updNote(j){const t=j.warning||j.note;if(t)$('#upd-r').insertAdjacentHTML('beforeend',`<div class="${j.warning?'warn':'mut'}" style="margin-top:4px">${esc(t)}</div>`)}
+// 更新通道：下拉显示后端真实保存的通道（STATE.update_channel / 检查结果 channel），不恒显 honk。
+// 恢复旧备份可能带入 stable/preview：下拉如实显示该值（该选项禁用、不可再选回去），
+// 用户选 honk 版即触发 onchange 保存到 data.json，保存后立即按 honk 通道检查一次。
+const UPD_CH_NAME={honk:'honk 版',stable:'正式版（stable）',preview:'预览版（preview）'};
+function updChannel(){const ch=STATE.update_channel;return UPD_CH_NAME[ch]?ch:'stable'}
+function updChannelWarn(ch){return '⚠️ 当前后端更新通道是'+(UPD_CH_NAME[ch]||ch)+'，不是 honk 通道（可能是恢复旧备份带入的）：'
+  +'按此通道检查收不到 honk 版更新，结果也不代表 honk 版是否最新。请在上方下拉里改回「honk 版」'}
+function renderUpdChannel(){const ch=updChannel(),sel=$('#upd-ch'),pv=$('#pv'),w=$('#upd-ch-warn');
+  if(sel)sel.value=ch;
+  if(pv)pv.textContent='当前 v'+(STATE.panel_version||'-')+' · '+(UPD_CH_NAME[ch]||ch)+'通道'+(ch!=='honk'?' ⚠️ 非 honk 通道':'');
+  if(w){w.textContent=ch!=='honk'?updChannelWarn(ch):'';w.classList.toggle('hide',ch==='honk')}
+  return ch}
+async function setUpdChannel(v){try{const j=await api('/api/selfupdate','POST',{action:'channel',channel:v});
+    if(j.channel)STATE.update_channel=j.channel;toastRes(j);localStorage.removeItem('ver-panel');await loadState();
+    renderUpdChannel();checkUpdate()}
+  catch(e){toast(errText(e));await loadState().catch(()=>{});renderUpdChannel()}}  // 失败回滚成后端真实通道，不假显 honk
+// 校验说明：GitHub API 不可用改用 SHA256SUMS 校验（note），或连校验清单也拿不到、未校验下载（warning，写明原因）；
+// warnings 里的其余警告一并显示（channel_warning 已在结果区单独标出，不重复）
+function updNote(j){const t=j.warning||j.note;
+  if(t)$('#upd-r').insertAdjacentHTML('beforeend',`<div class="${j.warning?'warn':'mut'}" style="margin-top:4px">${esc(t)}</div>`);
+  warnList(j).filter(x=>x!==j.channel_warning&&x!==t).forEach(x=>
+    $('#upd-r').insertAdjacentHTML('beforeend',`<div class="warn" style="margin-top:4px">${esc(x)}</div>`))}
 async function checkUpdate(){const b=$('#upd-chk');b.disabled=true;$('#upd-r').innerHTML='<span class="mut">正在检查…</span>';
   try{await saveGhProxy();localStorage.removeItem('ver-panel');const j=await api('/api/selfupdate');
-    if(j.status==='error'){$('#upd-r').innerHTML=`<span class="bad">● 检查失败</span> ${esc(j.message||'各线路都没通')}`}
-    else{verSave('panel','v'+j.current,j.remote||'',j.status==='update');
-    const ch=j.changed||[];$('#upd-r').innerHTML=j.status==='update'?`<span class="warn">● 有更新</span> honk 版 v${esc(j.remote)}${j.commit?' ('+esc(j.commit.slice(0,7))+')':''}（当前 v${esc(j.current)}），变更文件：${ch.map(esc).join('、')}`:`<span class="ok">● 已是最新</span> v${esc(j.current)}${j.via?'（经'+esc(j.via)+'核对）':''}`;updNote(j)}}
-  catch(e){$('#upd-r').innerHTML=`<span class="bad">● 检查失败</span> ${esc(e.message)}`}b.disabled=false}
-async function doUpdate(){if(!confirm('从 GitHub 下载并更新面板文件？更新后面板自动重启（核心不受影响）。'))return;const b=$('#upd-btn');b.disabled=true;
+    if(j.channel)STATE.update_channel=j.channel;const ch=renderUpdChannel(),mis=!!j.channel_mismatch||ch!=='honk';
+    const warn=mis?`<div class="warn" style="margin-bottom:4px">${esc(j.channel_warning||updChannelWarn(ch))}</div>`:'';
+    if(j.status==='error'){$('#upd-r').innerHTML=warn+`<span class="bad">● 检查失败</span> ${esc(j.message||'各线路都没通')}`;updNote(j)}
+    else{if(!mis)verSave('panel','v'+j.current,j.remote||'',j.status==='update');  // 非 honk 通道结果不缓存成 honk 的最新状态
+    const files=j.changed||[];$('#upd-r').innerHTML=warn+(j.status==='update'
+      ?`<span class="warn">● 有更新</span> ${esc(UPD_CH_NAME[ch]||ch)} v${esc(j.remote)}${j.commit?' ('+esc(j.commit.slice(0,7))+')':''}（当前 v${esc(j.current)}），变更文件：${files.map(esc).join('、')}`
+      :mis?`<span class="warn">● 该通道已是最新</span> v${esc(j.current)}${j.via?'（经'+esc(j.via)+'核对）':''}（非 honk 通道，不能说明 honk 版已是最新）`
+          :`<span class="ok">● 已是最新</span> v${esc(j.current)}${j.via?'（经'+esc(j.via)+'核对）':''}`);updNote(j)}}
+  catch(e){$('#upd-r').innerHTML=`<span class="bad">● 检查失败</span> ${esc(errText(e))}`}b.disabled=false}
+async function doUpdate(){const ch=renderUpdChannel();
+  if(ch!=='honk'){const w=updChannelWarn(ch);$('#upd-r').innerHTML=`<span class="warn">● 已取消更新</span> ${esc(w)}`;toast(w);return}
+  if(!confirm('从 GitHub 下载并更新面板文件？更新后面板自动重启（核心不受影响）。'))return;const b=$('#upd-btn');b.disabled=true;
   $('#upd-r').innerHTML='<span class="mut">正在下载并校验…</span>';
-  try{await saveGhProxy();const j=await api('/api/selfupdate','POST',{});$('#upd-r').innerHTML=`<span class="ok">● ${esc(j.message)}</span>`;updNote(j);
-    if(j.changed&&j.changed.length)setTimeout(()=>location.reload(),5000)}catch(e){$('#upd-r').innerHTML=`<span class="bad">${esc(e.message)}</span>`}b.disabled=false}
+  try{await saveGhProxy();const j=await api('/api/selfupdate','POST',{});
+    if(j.channel)STATE.update_channel=j.channel;renderUpdChannel();
+    $('#upd-r').innerHTML=`<span class="ok">● ${esc(j.message)}</span>`;updNote(j);
+    if(j.changed&&j.changed.length)setTimeout(()=>location.reload(),5000)}
+  catch(e){if(e.data&&e.data.channel)STATE.update_channel=e.data.channel;renderUpdChannel();
+    $('#upd-r').innerHTML=`<span class="bad">${esc(errText(e))}</span>`}b.disabled=false}
 // 系统优化
 let SO=null;
 async function loadSysopt(){try{SO=await api('/api/sysopt');renderSysopt()}catch(e){$('#so-list').innerHTML=`<span class="bad small">${esc(e.message)}</span>`}}
@@ -3870,7 +3907,11 @@ function saveTests(){const t=$('#tests').value.split('\n').map(l=>l.split('|')).
 function saveGroupOpts(){saveSettings({sub_interval:+$('#sub-int').value},'已应用').catch(()=>{})}
 async function backup(){if(!confirm('⚠️ 备份含敏感信息：订阅链接（含面板登录 token）、手动节点密码、Telegram Token。拿到备份文件等于拿到全部节点，请勿外发或上传网盘。继续下载？'))return;try{const j=await api('/api/backup');const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(j,null,2)],{type:'application/json'}));
   a.download='shunt-backup-'+new Date().toISOString().slice(0,10)+'.json';a.click()}catch(e){toast(e.message)}}
-async function restore(){const inp=$('#restore-file'),f=inp.files[0];inp.value='';if(!f)return;if(!confirm(`用「${f.name}」恢复设置？备份含订阅链接、节点密码等敏感信息，请确认文件来源可信。当前设置会先保存为配置快照。`))return;try{const j=JSON.parse(await f.text());const r=await api('/api/restore','POST',j);toast(r.message);loadState().then(fillSettings)}catch(e){toast('恢复失败：'+e.message)}}
+async function restore(){const inp=$('#restore-file'),f=inp.files[0];inp.value='';if(!f)return;if(!confirm(`用「${f.name}」恢复设置？备份含订阅链接、节点密码等敏感信息，请确认文件来源可信。当前设置会先保存为配置快照。`))return;try{const j=JSON.parse(await f.text());const r=await api('/api/restore','POST',j);
+  if(r&&r.ok===false)throw Object.assign(new Error(r.message||'恢复失败'),{data:r});
+  toastRes(r);localStorage.removeItem('ver-panel');await loadState();fillSettings();
+  if(typeof renderUpdChannel==='function')renderUpdChannel()}  // 旧备份可能带入 stable 通道：恢复后立即如实显示+警告
+  catch(e){toast('恢复失败：'+errText(e))}}
 let _rz=0;addEventListener('resize',()=>{clearTimeout(_rz);_rz=setTimeout(()=>{drawChart();if(TAB==='统计')drawDays()},120)});
 async function start(){
   try{await loadState()}catch(e){if(e.message==='未登录')return;toast('面板服务连接失败：'+e.message)}
