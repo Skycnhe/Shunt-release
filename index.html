@@ -2726,6 +2726,11 @@ async function pickStrategy(pol,scope,tag){try{toast('正在切换策略并重�
   const j=await api('/api/proxy-policy','POST',{policy:pol,scope:scope||'',tag:tag||'proxy'});
   if(j&&j.ok===false)throw Object.assign(new Error(j.message||'保存失败'),{data:j});
   toastRes(j);STATE_VER=-1;await loadState().catch(()=>{});loadProxies()}catch(e){toast(errText(e));loadProxies()}}
+// 全局自动/地区竞技组名 → 后端 tag（与 honk _HONK_REGION_CODES/REGIONS 对应，走同一 /api/proxy-policy 落盘）
+const REGION_TAG={'香港':'hk','台湾':'tw','日本':'jp','新加坡':'sg','美国':'us','韩国':'kr','英国':'gb','德国':'de','法国':'fr','荷兰':'nl','加拿大':'ca','澳大利亚':'au','俄罗斯':'ru','印度':'in','土耳其':'tr','马来西亚':'my','泰国':'th','越南':'vn','菲律宾':'ph','阿根廷':'ar','巴西':'br','其他':'other'};
+function autoTag(g){if(g==='⚡ 全局自动选择')return 'auto';
+  if(!g.endsWith(AUTO_TAIL)||(STATE.group_meta||{})[g]?.kind==='custom')return '';
+  return REGION_TAG[g.replace(/^\S+\s+/,'').slice(0,-AUTO_TAIL.length)]||''}
 function renderPolicies(){const sel=GL.filter(g=>g!=='GLOBAL'&&(PROXIES[g].all||[]).length>1);
   $('#pol-card').classList.toggle('hide',!sel.length);
   $('#policies').innerHTML=sel.map(g=>{const p=PROXIES[g],i=GL.indexOf(g),d=lastDelay(g);
@@ -2737,6 +2742,13 @@ function renderPolicies(){const sel=GL.filter(g=>g!=='GLOBAL'&&(PROXIES[g].all||
         +(svc?'':regionGroups().map(r=>`<option value="strat:urltest|${esc(r)}">📁 ${esc(r)}（最低延迟）</option>`).join('')+regionGroups().map(r=>`<option value="strat:score|${esc(r)}">📁 ${esc(r)}（智能评分）</option>`).join(''))
         +p.all.filter(n=>!isGroup(n)).map(n=>`<option value="node:${esc(n)}">${esc(n)}</option>`).join('');
       return `<div class="pitem">${head}${svc?`<div class="mut small">${esc(svc[1])}</div>`:''}<select onchange="pickSelStrategy(this.value,${jsq(svc?svc[0]:'proxy')})">${opts}</select></div>`
+        .replace('<select',`<select data-cur="${esc(cur)}"`)}
+    const atag=autoTag(g);
+    if(atag){const pol=(STATE.group_policies||{})[atag]||'urltest',node=(STATE.group_nodes||{})[atag]||'';
+      const cur=pol==='selector'?'node:'+(node||p.now||''):'strat:'+pol+'|';
+      const opts=STRATS.map(([pp,scope,label])=>`<option value="strat:${pp}|${scope}">${esc(label)}</option>`).join('')
+        +p.all.filter(n=>!isGroup(n)).map(n=>`<option value="node:${esc(n)}">${esc(n)}</option>`).join('');
+      return `<div class="pitem">${head}<div class="mut small">${p.all.length} 个成员${p.now?' · 当前 '+esc(p.now):''}</div><select onchange="pickSelStrategy(this.value,${jsq(atag)})">${opts}</select></div>`
         .replace('<select',`<select data-cur="${esc(cur)}"`)}
     if(p.type!=='Selector')return `<div class="pitem">${head}<div class="mut small">${esc(GT[p.type]||p.type)} · ${p.all.length} 个成员${p.now?' · 当前 '+esc(p.now):''}（策略在「策略组」页切换）</div></div>`;
     return `<div class="pitem">${head}
