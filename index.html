@@ -1564,7 +1564,7 @@ main:has(#ov.ovc){padding-top:4px}
       <div class="row" style="margin-top:8px"><input id="pl-email" placeholder="邮箱" class="sp"><input id="pl-pw" type="password" placeholder="密码" autocomplete="off" class="sp"></div>
       <div class="row" style="margin-top:8px"><span class="sp mut small">登录过期时更新订阅会保留旧节点并提示重新登录</span><button class="btn" id="pl-btn" onclick="panelLogin()">登录并添加订阅</button></div></div>
     <div class="card"><h3>手动导入单个节点</h3>
-      <div class="mut small" style="margin-bottom:6px">每行一个链接，支持 vless:// vmess:// ss:// trojan:// hysteria2:// (hy2://) tuic://；导入的节点会加入「🖐️ 手动选择」「⚡ 全局自动选择」与对应地区的竞技组；ssr / snell / wireguard / http 代理节点 honk 不支持，会被跳过</div>
+      <div class="mut small" style="margin-bottom:6px">每行一个链接，支持 vless:// vmess:// ss:// trojan:// hysteria2:// (hy2://) tuic:// wireguard://；导入的节点会加入「🖐️ 手动选择」「⚡ 全局自动选择」与对应地区的竞技组；ssr / snell / http 代理节点 honk 不支持，会被跳过</div>
       <textarea id="node-links" rows="4" placeholder="vless://uuid@host:443?security=reality&...#香港 01"></textarea>
       <div class="row" style="margin-top:8px"><span class="sp"></span><button class="btn" onclick="importNodes()">导入并应用</button></div>
       <div class="tw" style="margin-top:10px"><table><thead><tr><th>名称</th><th>类型</th><th>服务器</th><th>延迟</th><th></th></tr></thead><tbody id="mynodes"></tbody></table></div></div>
@@ -2156,7 +2156,7 @@ async function loadQS(){let px;try{px=await loadPX()}catch(e){$('#qs-card').clas
   if(!tabs.includes(QS_G))QS_G=SEL;
   $('#qs-tabs').innerHTML=tabs.map(n=>`<button class="${n===QS_G?'on':''}" role="tab" aria-selected="${n===QS_G}" onclick="qsTab(${jsq(n)})" title="${esc(n)}：${px[n].all.length} 个成员">${esc(n)} · ${px[n].all.length}</button>`).join('');
   const grp=px[QS_G],gch=nowChain(QS_G);
-  $('#qs-now').textContent=gch.length?'当前：'+gch.join(' → ')+(PROXIES[gch[0]]?.type==='LoadBalance'?'　⚠ 主出口是负载均衡，建议改用竞技组':''):'';
+  $('#qs-now').textContent=gch.length?'当前：'+gch.join(' → ')+(PROXIES[gch[0]]?.type==='LoadBalance'?'　⚠ 主出口是负载均衡，建议改用竞技组':grp.type&&grp.type!=='Selector'?'　（'+(typeof GT!=='undefined'?(GT[grp.type]||grp.type):grp.type)+'，点节点将固定为手动选择并保存）':''):'';
   $('#qs-now').title=PROXIES[gch[0]]?.type==='LoadBalance'&&typeof LB_TIP==='string'?LB_TIP:'';
   qsFoldApply();
   if(!grp.all.length){$('#qs').innerHTML=`<div class="empty"><div class="et">「${esc(QS_G)}」当前没有可用节点</div><div class="mut small">该组的成员范围暂时匹配不到节点，流量按直连走，不会扩大成全部节点。去订阅页更新订阅，或在策略组页调整范围</div><button class="btn g sm" onclick="go('订阅')">去更新订阅</button></div>`;return}
@@ -2166,14 +2166,20 @@ async function loadQS(){let px;try{px=await loadPX()}catch(e){$('#qs-card').clas
 // 按名字切换（不按序号）：从节点页切回概览时 PROXIES 已被节点页换成新数据、这里的列表还没重画，序号会指到别的组
 async function qsPick(n){if(typeof n!=='string'||!n)return;const g=QS_G;
   if(typeof lbConfirm==='function'&&!lbConfirm(g,n))return;
-  try{if(g!==SEL&&typeof SVC!=='undefined'&&SVC[g]&&!isGroup(n)){
-      // 服务组选单个节点：固定该服务组为手动选择（与节点页 pickName 同一路径，热重载不断流）
-      toast('正在切换并重载核心…');
-      const j=await api('/api/proxy-policy','POST',{policy:'selector',scope:'',node:n,tag:SVC[g][0]});
+  // 快速切换一律落盘（/api/proxy-policy 写 data.json 并重载）：以前走运行时 PUT，重启/重载就丢，
+  // 且 score/urltest/fallback 组 PUT 直接被核心拒绝（死入口）。点节点 = 固定为手动选择，与节点页同一逻辑
+  try{let body=null;
+    if(!isGroup(n)&&!(n.endsWith('竞技')&&!PROXIES[n]))body={policy:'selector',scope:'',node:n,tag:(typeof SVC!=='undefined'&&SVC[g])?SVC[g][0]:'proxy'};
+    else if(g===SEL&&n.endsWith('竞技')&&(isGroup(n)||!PROXIES[n]))body={policy:'urltest',scope:n,tag:'proxy'};  // 选地区组 = 该地区最低延迟
+    else if(g===SEL&&n===G_MANUAL&&PROXIES[G_MANUAL]?.now&&!isGroup(PROXIES[G_MANUAL].now))
+      body={policy:'selector',scope:'',node:PROXIES[G_MANUAL].now,tag:'proxy'};
+    else if(g===SEL&&n==='⚡ 全局自动选择')body={policy:'urltest',scope:'',tag:'proxy'};
+    if(body){toast('正在切换并重载核心…');
+      const j=await api('/api/proxy-policy','POST',body);
       if(j&&j.ok===false)throw Object.assign(new Error(j.message||'保存失败'),{data:j});
       toastRes(j);STATE_VER=-1;await loadState().catch(()=>{});
-    }else{await core('/proxies/'+encodeURIComponent(g),'PUT',{name:n});toast(g+' → '+n)}
-    loadQS()}catch(e){toast(errText(e))}}
+    }else{await core('/proxies/'+encodeURIComponent(g),'PUT',{name:n});toast(g+' → '+n+'（临时切换，核心重载后恢复）')}
+    loadQS()}catch(e){toast(errText(e));loadQS()}}
 async function qsTest(b){b.disabled=true;b.classList.add('busy');b.textContent='测速中…';
   const gs=[QS_G].concat((PROXIES[QS_G]?.all||[]).filter(n=>PROXIES[n]?.all));
   const errs=[];for(let k=0;k<gs.length;k+=2)errs.push(...await Promise.all(gs.slice(k,k+2).map(testGroupDelay)));  // 每次最多 2 组（后端整组测速名额也是 2 个）：以前十几个组同时发，超出 honk 的 10 个测速名额，多出来的直接回 503 记成超时
@@ -2279,7 +2285,7 @@ function renderDnsQ(q){q=q||{};const el=$('#ovdns-body');if(!el)return;const T=q
 // 概览「地区延迟」热力格：每个地区竞技组一行，成员节点一格（最近一次延迟着色），行尾是该地区最快的延迟；数据来自 /api/px（与节点页同一份）
 const heatCls=d=>d===undefined?'h0':d<=0?'h6':d<120?'h1':d<200?'h2':d<300?'h3':d<500?'h4':'h5';
 function renderHeat(px){const el=$('#heat');if(!el)return;
-  const rg=Object.keys(px).filter(n=>px[n]&&px[n].all&&n.endsWith('竞技')&&px[n].type==='URLTest');
+  const rg=Object.keys(px).filter(n=>px[n]&&px[n].all&&n.endsWith('竞技')&&(STATE.group_meta||{})[n]?.kind!=='custom');  // 地区组改非 urltest 后热力格不消失
   if(!rg.length){el.innerHTML=`<div class="empty"><div class="et">还没有地区竞技组</div><div class="mut small">在「策略组」页打开「地区分组」后，这里按地区显示节点延迟</div><button class="btn g sm" onclick="go('策略组')">去打开</button></div>`;return}
   const rows=rg.map(g=>{const ms=(px[g].all||[]).filter(n=>!(px[n]&&px[n].all)),ds=ms.map(n=>[n,lastDelay(n)]),ok=ds.filter(x=>x[1]>0).map(x=>x[1]);
     return {g,ds,best:ok.length?Math.min(...ok):undefined,dead:ds.filter(x=>x[1]!==undefined&&x[1]<=0).length}}).sort((a,b)=>(a.best??1e9)-(b.best??1e9));
@@ -2578,7 +2584,7 @@ function toggleDead(){HIDEDEAD=!HIDEDEAD;localStorage.setItem('mp_hidedead',HIDE
 let GOPEN=(()=>{try{const o=JSON.parse(localStorage.getItem('mp_gopen')||'{}');return o&&typeof o==='object'&&!Array.isArray(o)?o:{}}catch{return {}}})();
 const HCURL='http://www.gstatic.com/generate_204';  // 节点测速地址：http 免 TLS 握手（timeout 5000）
 const GT={Selector:'手动选择',URLTest:'自动测速',Fallback:'故障转移',LoadBalance:'负载均衡',Score:'智能评分'};
-const GTC={Selector:'k-sel',URLTest:'k-auto',Fallback:'k-fb',LoadBalance:'k-lb'};
+const GTC={Selector:'k-sel',URLTest:'k-auto',Fallback:'k-fb',LoadBalance:'k-lb',Score:'k-auto'};
 const isGroup=n=>!!(PROXIES[n]&&PROXIES[n].all);
 async function loadProxies(){setNView(NVIEW,false);document.querySelectorAll('#nsort button').forEach(b=>{b.classList.toggle('on',b.dataset.v===NSORT);b.onclick=()=>{NSORT=b.dataset.v;localStorage.setItem('mp_nsort',NSORT);renderGroups()}});
   document.querySelectorAll('#hf button').forEach(b=>{b.classList.toggle('on',b.dataset.v===HF);b.onclick=()=>{HF=b.dataset.v;localStorage.setItem('mp_hf',HF);renderGroups()}});
@@ -2638,7 +2644,7 @@ function gOpen(g){if(NF.q||NF.r)return true;return g in GOPEN?GOPEN[g]:(g===SEL|
 // 筛选：关键词 + 地区（地区 = 「xx竞技」组的成员）
 let NF={q:'',r:''};
 const AUTO_TAIL='竞技';
-function regionGroups(){return Object.keys(PROXIES).filter(n=>isGroup(n)&&n.endsWith(AUTO_TAIL)&&PROXIES[n].type==='URLTest')}
+function regionGroups(){return Object.keys(PROXIES).filter(n=>isGroup(n)&&n.endsWith(AUTO_TAIL)&&(STATE.group_meta||{})[n]?.kind!=='custom')}
 function nfVisible(n){const q=NF.q,r=NF.r;
   if(q&&!n.toLowerCase().includes(q))return false;
   if(r){const lab=r.slice(0,-AUTO_TAIL.length).split(' ').pop();if(isGroup(n))return n.includes(lab);return (PROXIES[r]?.all||[]).includes(n)}
@@ -2735,7 +2741,9 @@ function renderPolicies(){const sel=GL.filter(g=>g!=='GLOBAL'&&(PROXIES[g].all||
     if(p.type!=='Selector')return `<div class="pitem">${head}<div class="mut small">${esc(GT[p.type]||p.type)} · ${p.all.length} 个成员${p.now?' · 当前 '+esc(p.now):''}（策略在「策略组」页切换）</div></div>`;
     return `<div class="pitem">${head}
       <select onchange="pickName(${i},this.value)">${p.all.map(n=>`<option ${n===p.now?'selected':''} value="${esc(n)}">${isGroup(n)?'📁 ':''}${esc(n)}</option>`).join('')}</select></div>`}).join('');
-  document.querySelectorAll('#policies select[data-cur]').forEach(s=>{s.value=s.dataset.cur})}
+  document.querySelectorAll('#policies select[data-cur]').forEach(s=>{s.value=s.dataset.cur;
+    if(s.value!==s.dataset.cur){const o=document.createElement('option');o.value=s.dataset.cur;o.disabled=true;
+      o.textContent='当前：'+s.dataset.cur.replace(/^(strat:|node:)/,'')+'（已失效，请重新选择）';s.prepend(o);s.value=s.dataset.cur}})}
 async function pickSelStrategy(v,tag){if(v.startsWith('strat:')){const [pol,scope]=v.slice(6).split('|');return pickStrategy(pol,scope||'',tag||'proxy')}
   const n=v.slice(5);try{toast('正在切换并重载核心…');
   const j=await api('/api/proxy-policy','POST',{policy:'selector',scope:'',node:n,tag:tag||'proxy'});
@@ -2744,15 +2752,30 @@ async function pickSelStrategy(v,tag){if(v.startsWith('strat:')){const [pol,scop
 const LB_MAIN=['🚀 节点选择','📹 YouTube','🔍 Google','📲 Telegram','🤖 AI 服务','🎬 Netflix','🎬 其他流媒体','🐟 漏网之鱼'];
 const LB_TIP='负载均衡（honk 只有逐连接轮询）把连接分到组内多个节点：单线程下载只走其中一个，出口 IP 也会变。日常主出口建议用竞技组';
 function lbConfirm(g,n){return !(PROXIES[n]?.type==='LoadBalance'&&LB_MAIN.includes(g))||confirm(`把「${g}」指向「${n}」？\n\n${LB_TIP}。`)}
+// 内置组名 → 后端 tag（落盘固定节点用）：已知组直接映射，地区组从 /api/groups 的 builtin 名单查并缓存
+let BUILTIN_TAG=null;
+async function builtinTag(g){const known={[SEL]:'proxy',[G_MANUAL]:'manual','⚡ 全局自动选择':'auto','🎬 其他流媒体':'streaming'};
+  if(known[g])return known[g];if(SVC[g])return SVC[g][0];
+  if(typeof GI!=='undefined'&&GI&&Array.isArray(GI.builtin)){const hit=GI.builtin.find(x=>x.name===g);if(hit)return hit.tag}
+  if(!BUILTIN_TAG){try{const j=await api('/api/groups');BUILTIN_TAG={};(j.builtin||[]).forEach(x=>{if(x.name&&x.tag)BUILTIN_TAG[x.name]=x.tag})}catch(e){BUILTIN_TAG={}}}
+  return BUILTIN_TAG[g]||''}
+// 点选节点落盘：走 /api/proxy-policy 写 data.json 并重载，重启/重载后不丢（以前只走运行时 PUT）
+async function persistNodePick(tag,n){toast('正在切换并重载核心…');
+  const j=await api('/api/proxy-policy','POST',{policy:'selector',scope:'',node:n,tag});
+  if(j&&j.ok===false)throw Object.assign(new Error(j.message||'保存失败'),{data:j});
+  toastRes(j);STATE_VER=-1;await loadState().catch(()=>{})}
 async function pickName(i,n){const g=GL[i],p=PROXIES[g];if(!p)return;
   if(g===SEL&&!isGroup(n))return pickSelStrategy('node:'+n);  // 选单个节点：恢复 selector 固定该节点
   if(SVC[g]&&!isGroup(n))return pickSelStrategy('node:'+n,SVC[g][0]);  // 服务组选节点：固定到该服务组
   if(!lbConfirm(g,n))return;
   if(p.type==='LoadBalance'){toast('负载均衡组按策略自动分配连接，不能手动指定节点');return}
-  // honk 的自动测速 / 故障转移组不支持临时固定（Clash API 回 selection is unsupported）：引导到策略组页改成手动选择
-  if(p.type!=='Selector'){toast(`honk 不支持临时固定「${g}」的节点：到「策略组」页把它改成「手动选择」并选节点`);return}
-  try{await core('/proxies/'+encodeURIComponent(g),'PUT',{name:n});
-    toast(`${g} → ${n}`);loadProxies()}catch(e){toast(e.message)}}
+  // honk 的自动测速 / 故障转移 / 智能评分组不支持临时固定（Clash API 回 selection is unsupported）：引导到策略组页改成手动选择
+  if(p.type!=='Selector'&&g!==G_MANUAL){toast(`honk 不支持临时固定「${g}」的节点：到「策略组」页把它改成「手动选择」并选节点`);return}
+  try{const tag=isGroup(n)?'':await builtinTag(g);
+    if(tag){await persistNodePick(tag,n)}  // manual/地区 selector/自动 selector 等内置组：落盘
+    else{await core('/proxies/'+encodeURIComponent(g),'PUT',{name:n});
+      toast(`${g} → ${n}（临时切换，核心重载后恢复）`)}  // 自定义组无落盘固定位，明示临时
+    loadProxies()}catch(e){toast(errText(e));loadProxies()}}
 function pick(i,j){pickName(i,GALL[i][j])}
 async function testGroup(i,btn){btn.disabled=true;btn.classList.add('busy');btn.textContent='测速中…';
   const err=await testGroupDelay(GL[i]);
@@ -2842,10 +2865,13 @@ function renderBuiltin(){const el=$('#builtin-list');if(!el)return;
     const opts=mem||GI.nodes||[];
     const nodeOpts=opts.slice();
     if(g.node&&!nodeOpts.includes(g.node))nodeOpts.push(g.node);
+    const exitOpts=(GI.nodes||[]).slice();  // exit 节点已删除时也列出来标明，不让下拉空白假装没设
+    if(g.exit&&!exitOpts.includes(g.exit))exitOpts.push(g.exit);
+    const exitSel=g.tag?`<div style="margin-top:4px"><select style="max-width:170px" onchange="saveBuiltinExit('${g.tag}',this.value)" title="exit 落地：选中节点后再经落地节点出去（链式两跳，如 CF 入口→SK5 落地；UDP 需落地支持，SK5 落地 UDP 不通）"><option value="" ${g.exit?'':'selected'}>无 exit 落地</option>${exitOpts.map(n=>`<option value="${esc(n)}" ${n===g.exit?'selected':''}>exit→${esc(n)}${(GI.nodes||[]).includes(n)?'':'（已不存在）'}</option>`).join('')}</select></div>`:'';
+    const nodeSel=g.tag&&(g.policy==='selector'||g.tag==='manual')?`<div style="margin-top:4px"><select style="max-width:170px" onchange="saveBuiltinNode('${g.tag}',this.value)" title="${mem?'只列组内成员':'后端未回组内成员名单，暂列全部节点，选了组外节点保存时会提示'}"><option value="" ${g.node?'':'selected'}>默认（组内第一个节点）</option>${nodeOpts.map(n=>`<option value="${esc(n)}" ${n===g.node?'selected':''}>${esc(n)}${mem&&!mem.includes(n)?'（不在组内）':''}</option>`).join('')}</select></div>`:'';
     return `<tr><td style="white-space:normal"><b style="font-weight:600">${esc(g.name)}</b>${g.desc?`<div class="mut small">${esc(g.desc)}</div>`:''}${g.scope?`<div class="mut small">范围：${esc(g.scope)}</div>`:''}${actualType?`<div class="mut small">实际类型：${esc(GT[actualType]||actualType)}</div>`:''}${isDown?'<div class="warn small">负载均衡已降级为最低延迟（该组出口 IP 须稳定，轮询会换 IP）</div>':''}${g.node&&g.policy==='selector'?`<div class="mut small">固定节点：${esc(g.node)}${mem&&!mem.includes(g.node)?' <span class="bad">（不在组内成员中，保存后可能被忽略）</span>':''}</div>`:''}${warnHTML(g)}</td>
-    <td>${g.tag==='manual'?`<span class="tag k-sel">手动选择（恒定）</span>`:g.tag?`<select style="max-width:170px" onchange="saveBuiltinPol('${g.tag}',this.value)">${Object.entries(HPOL).map(([v,l])=>`<option value="${v}" ${v===g.policy?'selected':''}>${l}</option>`).join('')}</select>`
-      +`<div style="margin-top:4px"><select style="max-width:170px" onchange="saveBuiltinExit('${g.tag}',this.value)" title="exit 落地：选中节点后再经落地节点出去（链式两跳，如 CF 入口→SK5 落地；UDP 需落地支持，SK5 落地 UDP 不通）"><option value="" ${g.exit?'':'selected'}>无 exit 落地</option>${(GI.nodes||[]).map(n=>`<option value="${esc(n)}" ${n===g.exit?'selected':''}>exit→${esc(n)}</option>`).join('')}</select></div>`
-      +(g.policy==='selector'?`<div style="margin-top:4px"><select style="max-width:170px" onchange="saveBuiltinNode('${g.tag}',this.value)" title="${mem?'只列组内成员':'后端未回组内成员名单，暂列全部节点，选了组外节点保存时会提示'}"><option value="" ${g.node?'':'selected'}>默认（组内第一个节点）</option>${nodeOpts.map(n=>`<option value="${esc(n)}" ${n===g.node?'selected':''}>${esc(n)}${mem&&!mem.includes(n)?'（不在组内）':''}</option>`).join('')}</select></div>`:'')
+    <td>${g.tag==='manual'?`<span class="tag k-sel">手动选择（恒定）</span>`+exitSel+nodeSel  // manual 也有 exit/固定节点入口（以前整行只有标签，无处可设）
+      :g.tag?`<select style="max-width:170px" onchange="saveBuiltinPol('${g.tag}',this.value)">${Object.entries(HPOL).map(([v,l])=>`<option value="${v}" ${v===g.policy?'selected':''}>${l}</option>`).join('')}</select>`+exitSel+nodeSel
       :`<span class="tag k-auto">${esc(HPOL[g.policy]||g.policy)}</span>`}</td>
     <td style="white-space:nowrap">${cnt==null?'—':cnt+' 个'}</td></tr>`}).join('')
     ||'<tr><td colspan="3" class="mut">还没有节点，添加订阅后这里会显示各策略组</td></tr>';
@@ -2859,7 +2885,7 @@ async function saveBuiltinPol(tag,pol){try{toast('正在切换策略并重载核
   catch(e){toast(errText(e));loadGroupsPage()}}
 async function saveBuiltinExit(tag,exit){try{toast('正在保存 exit 落地并重载核心…');
   const g=(GI.builtin||[]).find(x=>x.tag===tag)||{};
-  const j=await api('/api/proxy-policy','POST',{tag,policy:g.policy||'urltest',node:g.node||'',exit});
+  const j=await api('/api/proxy-policy','POST',{tag,policy:tag==='manual'?'selector':(g.policy||'urltest'),node:g.node||'',exit});
   if(j&&j.ok===false)throw Object.assign(new Error(j.message||'保存失败'),{data:j});
   toastRes(j);await loadGroupsPage()}catch(e){toast(errText(e));loadGroupsPage()}}
 async function saveBuiltinNode(tag,node){try{toast('正在固定节点并重载核心…');
@@ -3379,9 +3405,14 @@ async function loadOutbounds(){const el=$('#ob-body');if(!el)return;
   catch(e){el.innerHTML=`<tr><td colspan="7" class="mut">${esc(e.message)}</td></tr>`}}
 async function loadNativeStats(){const el=$('#native-stats');if(!el)return;
   try{const j=await api('/api/honk/native-stats');const parts=[];
-    if(j.usage&&!j.usage.error)parts.push(`近90天用量 ↑${fmt(j.usage.total_up)} ↓${fmt(j.usage.total_down)}（${(j.usage.buckets||[]).length} 天有记录）`);
-    if(j.dns&&!j.dns.error){const c=j.dns.counters||{},ks=Object.keys(c).filter(k=>c[k]>0).slice(0,6);parts.push('DNS 计数 '+ks.map(k=>esc(k)+'='+c[k]).join(' · '))}
+    // 单项失败明示原因（以前 error 全丢弃、统一误导成「需 beta.8」）；其余项照常显示
+    if(j.usage&&!j.usage.error)parts.push(`近${j.usage.retention_days||90}天用量 ↑${fmt(j.usage.total_up)} ↓${fmt(j.usage.total_down)}（${(j.usage.buckets||[]).length} 天有记录）`);
+    else if(j.usage)parts.push('用量统计不可用：'+esc(j.usage.error));
+    if(j.dns&&!j.dns.error){const c=j.dns.counters||{},ks=Object.keys(c).filter(k=>c[k]>0).slice(0,6);
+      parts.push(ks.length?'DNS 计数 '+ks.map(k=>esc(k)+'='+c[k]).join(' · '):'DNS 计数暂无记录')}
+    else if(j.dns)parts.push('DNS 统计不可用：'+esc(j.dns.error));
     if(j.rules&&!j.rules.error&&(j.rules.rows||[]).length)parts.push('规则流量 Top：'+j.rules.rows.slice(0,3).map(r=>esc(r.expression.slice(0,40))+' '+fmt(r.up+r.down)).join(' · '));
+    else if(j.rules&&j.rules.error)parts.push('规则流量统计不可用：'+esc(j.rules.error));
     el.innerHTML=parts.join('<br>')||'Native 统计暂无数据（需 honk-core beta.8+ 并重新应用配置）'}
   catch(e){el.textContent=e.message}}
 async function loadStats(){loadOutbounds();loadNativeStats();try{STATS=await api('/api/stats');await loadDevs()}catch(e){$('#st-dev').innerHTML=$('#st-node').innerHTML=`<tr><td colspan="5" class="bad">${esc(e.message)}</td></tr>`;return toast(e.message)}
@@ -3547,7 +3578,7 @@ function fillSubSched(){const ss=STATE.sub_sched||{},a=$('#sc-sub-st'),b=$('#sub
   if(b)b.innerHTML='订阅按这个间隔由面板更新，与「每天更新订阅」共用一个任务。'+subSchedText('auto')}
 function fillSchedule(){fillSubSched();const s=STATE.schedule||{};const _st=String(s.sub_update||'').split(',');$('#sc-sub').value=_st[0]||'';$('#sc-sub2').value=_st[1]||'';$('#sc-restart').value=s.core_restart||'';$('#sc-geo').value=s.geo_update||'';$('#sc-lat').value=String(s.latency||0);
   $('#sc-events').innerHTML=(STATE.sched_events||[]).slice(0,6).map(e=>`<div class="ev"><span class="mut">${new Date(e.t*1000).toLocaleString('zh-CN',{hour12:false})}</span> ${esc(e.msg)}</div>`).join('')}
-async function saveSchedule(btn){return busyBtn(btn,async()=>{try{const j=await api('/api/schedule','PUT',{sub_update:[$('#sc-sub').value,$('#sc-sub2').value].filter(Boolean).join(','),core_restart:$('#sc-restart').value,geo_update:$('#sc-geo').value,latency:+$('#sc-lat').value});toast(j.message);await loadState();fillSchedule()}catch(e){toast(e.message)}})}
+async function saveSchedule(btn){return busyBtn(btn,async()=>{try{const j=await api('/api/schedule','PUT',{sub_update:[$('#sc-sub').value,$('#sc-sub2').value].filter(Boolean).join(','),core_restart:$('#sc-restart').value,geo_update:$('#sc-geo').value,latency:+$('#sc-lat').value});toast(j.message);await loadState();fillSchedule()}catch(e){toast(e.message);await loadState().catch(()=>{});fillSchedule()}})}
 async function runTask(k){if(k==='core_restart'&&!confirm('立即重启核心？'))return;try{toast('执行中…');const j=await api('/api/schedule/run','POST',{task:k});toast(j.message)}catch(e){toast(e.message)}await loadState();fillSchedule()}
 async function fillHealthCfg(){try{const j=await api('/api/health/status');const c=j.cfg||{};$('#hc-enabled').checked=!!c.enabled;$('#hc-time').value=c.time||'03:00';$('#hc-warn').value=c.warn_days||3;$('#hc-hide').value=c.hide_days||7;
   const st=j.running?'检查中…':(j.last_run?('上次：'+new Date(j.last_run*1000).toLocaleString('zh-CN',{hour12:false,month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})):'未运行过');
@@ -3564,7 +3595,7 @@ async function restoreHist(id){if(!confirm('恢复到这份快照？当前设置
 async function loadLogInfo(){try{const j=await api('/api/logs/info');$('#log-sizes').innerHTML=j.files.map(f=>`<div class="row" style="padding:3px 0"><span class="sp mut" style="font-family:ui-monospace,Menlo,monospace;font-size:12px">${esc(f.path)}</span><b>${f.size<0?'不存在':fmt(f.size)}</b></div>`).join('')}catch(e){}}
 async function cleanLogs(){try{const j=await api('/api/logs/clean','POST');toast(j.message);loadLogInfo()}catch(e){toast(e.message)}}
 async function saveDevNames(){const d={};for(const l of lines($('#dev-names').value)){const i=l.search(/[=\s]/);if(i<0)continue;const k=l.slice(0,i).trim(),v=l.slice(i).replace(/^[\s=]+/,'').trim();if(k&&v)d[k]=v}
-  try{const j=await api('/api/devices','PUT',{devices:d});toast(j.message);await loadDevs();$('#dev-names').value=Object.entries(STATE.devices||{}).map(([k,v])=>k+' = '+v).join('\n')}catch(e){toast(e.message)}}
+  try{const j=await api('/api/devices','PUT',{devices:d});toast(j.message);await loadDevs();$('#dev-names').value=Object.entries(STATE.devices||{}).map(([k,v])=>k+' = '+v).join('\n')}catch(e){toast(e.message);$('#dev-names').value=Object.entries(STATE.devices||{}).map(([k,v])=>k+' = '+v).join('\n')}}
 const SVC_TXT={start:'启动',stop:'停止',restart:'重启'};
 const SVC_BTN={start:'#h-start',stop:'#h-stop',restart:'#h-restart'};
 var SVC_ING='';  // 正在进行的启停操作（renderCore 期间保持「重启中…」，实时流中途报「已停止」不覆盖）
@@ -3600,15 +3631,18 @@ async function delDnsCache(b){if(b.name===''&&!b.id&&!b.all)return toast('请先
   try{const j=await api('/api/honk/dnscache','POST',b);toast(j.message);loadDnsCache()}catch(e){toast(e.message)}}
 // 已应用的内核配置（honk 快照）：每次应用前自动保存；回滚 = 恢复那次的面板设置并重新应用
 async function loadHonkSnaps(){const el=$('#hsnap');if(!el)return;
-  try{const j=await api('/api/honk/snapshots');const L={'重载前':'应用新配置前','':'手动保存'};
+  try{const j=await api('/api/honk/snapshots');const L={'重载前':'应用新配置前','':'手动保存','手动保存':'手动保存'};
+    const prevI=(j.snapshots||[]).findIndex(x=>x.label==='重载前');  // 「上一版」只标最新一份应用前快照，手动快照排第一时不抢标签
     const dm=j.deadman||{},DM={protecting:'断网自动回滚保护中（独立进程探测连通性）',ok:'上次应用已确认连通',rolled_back:'上次应用不通，已自动回滚',failed:'上次回滚失败'};
     el.innerHTML=(DM[dm.state]?`<div class="${dm.state==='rolled_back'||dm.state==='failed'?'warn':'mut'} small" style="padding:4px 0">${DM[dm.state]}${dm.detail?'：'+esc(dm.detail):''}</div>`:'')
     +'<div class="row" style="padding:4px 0"><span class="sp mut small">每次应用前自动快照，保留最近 15 份</span><button class="btn g sm" onclick="saveHonkSnap()">手动保存快照</button></div>'
-    +(j.snapshots||[]).map((x,i)=>`<div class="row ev" style="padding:6px 0"><span class="mut" style="min-width:118px">${new Date(x.time*1000).toLocaleString('zh-CN',{hour12:false,month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})}</span><span class="sp">${esc(L[x.label]??x.label)}${i===0?' <span class="tag">上一版</span>':''}</span><button class="btn g sm" onclick="restoreHonkSnap(${jsq(x.id)})">回滚</button></div>`).join('')||'<span class="mut">还没有应用过新配置</span>'}
+    +(j.snapshots||[]).map((x,i)=>`<div class="row ev" style="padding:6px 0"><span class="mut" style="min-width:118px">${new Date(x.time*1000).toLocaleString('zh-CN',{hour12:false,month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})}</span><span class="sp">${esc(L[x.label]??x.label)}${i===prevI?' <span class="tag">上一版</span>':''}</span><button class="btn g sm" onclick="restoreHonkSnap(${jsq(x.id)})">回滚</button></div>`).join('')||'<span class="mut">还没有应用过新配置</span>'}
   catch(e){el.innerHTML=`<span class="mut">${esc(e.message)}</span>`}}
-async function saveHonkSnap(){try{const j=await api('/api/honk/snapshots','POST',{action:'create'});toast(j.message);loadHonkSnaps()}catch(e){toast(e.message)}}
+async function saveHonkSnap(){try{const j=await api('/api/honk/snapshots','POST',{action:'create'});toastRes(j);loadHonkSnaps()}catch(e){toast(errText(e))}}
 async function restoreHonkSnap(id){if(!confirm('回滚到这次应用前的配置？当前设置会先存入「配置快照」，可以再改回来。'))return;
-  try{toast('正在校验并应用…');const j=await api('/api/honk/snapshots','POST',{id});toast(j.message);await loadState();renderSettings()}catch(e){toast(e.message)}}
+  try{toast('正在校验并应用…');const j=await api('/api/honk/snapshots','POST',{id});
+    if(j&&j.ok===false)throw Object.assign(new Error(j.message||'恢复失败'),{data:j});
+    toastRes(j);await loadState();renderSettings()}catch(e){toast(errText(e));loadHonkSnaps()}}
 // 配置查看 / 面板更新
 let CFG_TXT='';
 async function viewConfig(){const box=$('#cfg-box');if(!box.classList.contains('hide')){box.classList.add('hide');$('#cfg-btn').textContent='查看';return}
@@ -3719,19 +3753,39 @@ function honkNote(j){const cfg=j.honk_cfg||{preset:true};
   +'<label class="small"><input type="checkbox" id="honk-aff" '+(cfg.tcp_udp_affinity===false?'':'checked')+'> TCP/UDP 亲和</label>'
   +'<span class="small">断网回滚保护（秒，0 关）</span><input id="honk-deadman" type="number" min="0" max="3600" value="'+(cfg.deadman==null?60:cfg.deadman)+'" style="width:70px">'
   +'<button class="btn g sm" onclick="honkPreset()">保存</button></div>'
-  +'<div class="mut small">空闲暂停：组没流量超过空闲秒数就停测速探测，有流量自动恢复，省节点检查量（Workers 配额）；关掉则一直测。TCP/UDP 亲和：新 UDP 流优先跟随 TCP 选中的节点。断网回滚：应用新配置后保护期内独立进程探测不通，自动恢复上一份快照。</div>'
+  +'<div class="mut small">空闲暂停：组没流量超过空闲秒数就停测速探测，有流量自动恢复，省节点检查量（Workers 配额）；关掉写 86400 秒（约 1 天无流量才暂停，近似常测；核心没有「永不暂停」的值）。空闲秒数小于测速间隔时组可能还没测一轮就暂停。TCP/UDP 亲和：新 UDP 流优先跟随 TCP 选中的节点。断网回滚：应用新配置后保护期内独立进程探测不通，自动恢复上一份快照。</div>'
   +'<div class="mt"><div class="small">代理链节点（每行一条：链名 = 入口节点 -&gt; 落地节点，2-4 跳；如 CF优选 -&gt; rockcloud落地）</div>'
   +'<textarea id="honk-chains" rows="3" style="width:100%" placeholder="日本落地链 = jp38 -> rockcloud-jp">'+esc((cfg.chains||[]).map(c=>c.name+' = '+(c.hops||[]).join(' -> ')).join('\n'))+'</textarea>'
   +'<button class="btn g sm" onclick="honkPreset()">保存代理链</button> <span class="mut small">链节点会作为普通节点进组，整链测延迟；SK5 作落地时 UDP 不通（QUIC 回落 TCP）</span></div>'
   +'<div class="mut small">乐观缓存：解析过期先回旧答案、后台刷新，重复打开站点不用等国外上游经代理查询。国外 DNS 用 UDP 少一轮 TLS 握手更快，但节点不支持 UDP 转发时国外解析会失败，默认 DoH 求稳。国内直连解析不受影响。</div>'
   ;
   return h}
+// 代理链行解析：格式不对的行明示行号并整单不保存（以前无 '=' 的行被静默丢弃，保存后链悄悄少一条）
+function parseChainLines(text){const chains=[],seen=new Set();
+  const lines=String(text||'').split('\n');
+  for(let li=0;li<lines.length;li++){const x=lines[li].trim();if(!x)continue;
+    const i=x.indexOf('=');
+    if(i<0)return{error:`代理链第 ${li+1} 行格式不对（应为「链名 = 入口节点 -> 落地节点」），本次未保存：${x.slice(0,60)}`};
+    const name=x.slice(0,i).trim(),hops=x.slice(i+1).split('->').map(h=>h.trim());
+    if(!name)return{error:`代理链第 ${li+1} 行缺链名，本次未保存`};
+    if(name.length>60)return{error:`代理链第 ${li+1} 行链名超过 60 字，本次未保存`};
+    if(seen.has(name))return{error:`代理链链名「${name}」重复，本次未保存`};
+    if(hops.some(h=>!h))return{error:`代理链第 ${li+1} 行有空的跳（-> 两边都要有节点名），本次未保存`};
+    if(hops.length<2||hops.length>4)return{error:`代理链第 ${li+1} 行是 ${hops.length} 跳（只支持 2-4 跳），本次未保存`};
+    seen.add(name);chains.push({name,hops})}
+  if(chains.length>20)return{error:`代理链最多 20 条（现在 ${chains.length} 条），本次未保存`};
+  return{chains}}
 async function honkPreset(){
+  const parsed=parseChainLines(($('#honk-chains')||{value:''}).value);
+  if(parsed.error){toast(parsed.error);$('#honk-chains')?.focus();return}  // 保留输入供修正，不静默丢行
   try{const j=await api('/api/honk/preset','POST',{preset:$('#honk-preset').checked,check_interval:+($('#honk-ci')||{}).value||600,tolerance:+($('#honk-tol')||{}).value||0,dns_cache:($('#honk-dnscache')||{}).checked!==false,dns_cache_ttl:+($('#honk-dnsttl')||{}).value||600,dns_remote_mode:($('#honk-dnsmode')||{}).value||'doh',
     lan_interface:($('#honk-lan')||{}).value||'',wan_interface:($('#honk-wan')||{}).value||'',
     idle_pause:($('#honk-idle')||{}).checked!==false,idle_timeout:+($('#honk-idlet')||{}).value||1800,
     tcp_udp_affinity:($('#honk-aff')||{}).checked!==false,deadman:+($('#honk-deadman')||{}).value||0,
-    chains:($('#honk-chains')||{value:''}).value.split('\n').map(x=>x.trim()).filter(Boolean).map(x=>{const i=x.indexOf('=');return i<0?null:{name:x.slice(0,i).trim(),hops:x.slice(i+1).split('->').map(h=>h.trim()).filter(Boolean)}}).filter(Boolean)});toastRes(j);loadHonkCore()}catch(e){toast(errText(e))}}
+    chains:parsed.chains});
+    if(j&&j.ok===false)throw Object.assign(new Error(j.message||'保存失败'),{data:j});
+    toastRes(j);loadHonkCore()}
+  catch(e){toast(errText(e));await loadHonkCore().catch(()=>{})}}  // 保存失败：整卡按已保存值重画回滚，不假装已生效
 // 内核实际加载的 GeoIP / GeoSite（honk 原生接口 /geodata）：文件时间、大小、来源，判断地理数据是不是太旧
 async function loadGeoInfo(){const el=$('#geo-info');if(!el)return;
   try{const j=await api('/api/honk/geodata');const N={geoip:'GeoIP',geosite:'GeoSite'};
@@ -3796,7 +3850,9 @@ function fillSettings(){$('#tests').value=(STATE.tests||[]).map(t=>t.name+'|'+t.
   const _si=$('#sub-int');if(_si&&![..._si.options].some(o=>o.value==='0'))_si.insertAdjacentHTML('afterbegin','<option value="0">关闭（不自动更新）</option>');
   if(_si)_si.value=String(STATE.sub_interval==null?86400:STATE.sub_interval);if(typeof fillSubSched==='function')fillSubSched();
   $('#tg-token').value=STATE.tg_token||'';$('#tg-chat').value=STATE.tg_chat||''}
-async function saveSettings(o,msg){try{toast('保存中…');const j=await api('/api/settings','PUT',o);if(j&&j.ok===false)throw Object.assign(new Error(j.message||'保存失败'),{data:j});toastRes(j,msg||j.message);STATE_VER=-1;await loadState();fillSettings()}catch(e){toast(errText(e));throw e}}
+async function saveSettings(o,msg){try{toast('保存中…');const j=await api('/api/settings','PUT',o);if(j&&j.ok===false)throw Object.assign(new Error(j.message||'保存失败'),{data:j});toastRes(j,msg||j.message);STATE_VER=-1;await loadState();fillSettings()}
+  catch(e){toast(errText(e));STATE_VER=-1;await loadState().catch(()=>{});fillSettings();  // 保存失败界面回滚成已保存的值，不假装已生效
+    if(typeof TAB!=='undefined'&&TAB==='设置'&&typeof renderSettings==='function')await renderSettings().catch(()=>{});throw e}}
 function saveTests(){const t=$('#tests').value.split('\n').map(l=>l.split('|')).filter(a=>a.length>=2&&a[1].trim().startsWith('http')).map(a=>({name:a[0].trim(),url:a.slice(1).join('|').trim()}));
   if(!t.length)return toast('格式：名称|网址');saveSettings({tests:t},'已保存').then(()=>testSites(1)).catch(()=>{})}
 function saveGroupOpts(){saveSettings({sub_interval:+$('#sub-int').value},'已应用').catch(()=>{})}
@@ -4005,8 +4061,9 @@ function cmdkActions(){const run=STATE.running,L=[];
     {k:'操作',t:document.documentElement.dataset.theme==='light'?'切换到深色':'切换到浅色',s:'外观',run:toggleTheme},
     {k:'操作',t:'添加订阅',s:'订阅',run:goAddSub},{k:'操作',t:'检查面板更新',s:'设置 → 备份与更新',run:()=>goUpd('upd-chk')});
   return L}
-// 可以手动切换的组：选择 / 自动测速 / 故障转移（负载均衡组按策略分配，不能指定）
-const cmdSwitchable=g=>{const p=PROXIES[g];return p&&p.all&&g!=='GLOBAL'&&['Selector','URLTest','Fallback'].includes(p.type)};
+// 可以手动切换的组：选择 / 自动测速 / 故障转移 / 智能评分（负载均衡组按策略分配，不能指定；
+// score 以前不在名单里，命令面板里整组是死入口）
+const cmdSwitchable=g=>{const p=PROXIES[g];return p&&p.all&&g!=='GLOBAL'&&['Selector','URLTest','Fallback','Score'].includes(p.type)};
 function cmdkItems(q){const terms=q.toLowerCase().split(/\s+/).filter(Boolean),hit=s=>terms.every(t=>s.toLowerCase().includes(t));
   let L=TABS.map(t=>({k:'页面',t,s:'打开页面',w:(TAB_SLUG[t]||'overview home')+' 页面',run:()=>go(t)})).concat(cmdkActions());
   if(!terms.length)return L;
@@ -4029,14 +4086,31 @@ function cmdkHover(i){if(i===CMDK_I)return;CMDK_I=i;document.querySelectorAll('#
 function cmdkRun(i){const x=CMDK_L[i];if(!x)return;closePalette();setTimeout(()=>x.run(),0)}
 function cmdkRefresh(){if(TAB==='节点')loadProxies();else if(TAB==='概览')loadQS()}
 async function cmdPick(g,o){const p=PROXIES[g];if(!p)return;if(typeof lbConfirm==='function'&&!lbConfirm(g,o))return;
-  try{await core('/proxies/'+encodeURIComponent(g),'PUT',{name:o});toast(p.type==='Selector'?`${g} → ${o}`:`${g} 已固定为 ${o}`);cmdkRefresh()}catch(e){toast(e.message)}}
-// 选中一个节点：在「🖐️ 手动选择」里选它；「🚀 节点选择」没指向手动选择时先确认，再一并切过去
-async function cmdNode(n){const m=PROXIES[G_MANUAL],s=PROXIES[SEL];
-  if(!m||!(m.all||[]).includes(n)){const g=Object.keys(PROXIES).find(k=>PROXIES[k].type==='Selector'&&(PROXIES[k].all||[]).includes(n));if(g)return cmdPick(g,n);return toast('没有可以直接选择这个节点的组')}
-  const also=s&&s.now!==G_MANUAL&&(s.all||[]).includes(G_MANUAL);
-  if(also&&!confirm(`切换到「${n}」？\n\n会把「${G_MANUAL}」选为该节点，并把「${SEL}」切到「${G_MANUAL}」（当前是「${s.now}」）。`))return;
-  try{await core('/proxies/'+encodeURIComponent(G_MANUAL),'PUT',{name:n});if(also)await core('/proxies/'+encodeURIComponent(SEL),'PUT',{name:G_MANUAL});
-    toast(`已切换到 ${n}`);cmdkRefresh()}catch(e){toast(e.message)}}
+  // 落盘切换（与概览/节点页同一路径）：以前只走运行时 PUT，重启/重载就丢，score/urltest 组还会被核心拒绝
+  try{let body=null;
+    if(!isGroup(o))body={policy:'selector',scope:'',node:o,tag:await builtinTag(g)};
+    else if(g===SEL&&o.endsWith('竞技'))body={policy:'urltest',scope:o,tag:'proxy'};
+    else if(g===SEL&&o===G_MANUAL&&PROXIES[G_MANUAL]?.now&&!isGroup(PROXIES[G_MANUAL].now))
+      body={policy:'selector',scope:'',node:PROXIES[G_MANUAL].now,tag:'proxy'};
+    else if(g===SEL&&o==='⚡ 全局自动选择')body={policy:'urltest',scope:'',tag:'proxy'};
+    if(body&&body.tag){toast('正在切换并重载核心…');
+      const j=await api('/api/proxy-policy','POST',body);
+      if(j&&j.ok===false)throw Object.assign(new Error(j.message||'保存失败'),{data:j});
+      toastRes(j);STATE_VER=-1;await loadState().catch(()=>{});
+    }else if(p.type==='Selector'){await core('/proxies/'+encodeURIComponent(g),'PUT',{name:o});
+      toast(`${g} → ${o}（临时切换，核心重载后恢复）`)}
+    else{toast(`honk 不支持临时固定「${g}」的节点：到「策略组」页把它改成「手动选择」并选节点`);return}
+    cmdkRefresh()}catch(e){toast(errText(e));cmdkRefresh()}}
+// 选中一个节点：把「🚀 节点选择」固定为该节点并落盘（以前只 PUT 手动选择/节点选择，重启就丢）
+async function cmdNode(n){const m=PROXIES[G_MANUAL];
+  if((!m||!(m.all||[]).includes(n))&&!(PROXIES[SEL]?.all||[]).includes(n)){
+    const g=Object.keys(PROXIES).find(k=>PROXIES[k].type==='Selector'&&(PROXIES[k].all||[]).includes(n));
+    if(g)return cmdPick(g,n);return toast('没有可以直接选择这个节点的组')}
+  if(!confirm(`切换到「${n}」？\n\n会把「${SEL}」固定为该节点并保存（当前策略会被改为手动选择）。`))return;
+  try{toast('正在切换并重载核心…');
+    const j=await api('/api/proxy-policy','POST',{policy:'selector',scope:'',node:n,tag:'proxy'});
+    if(j&&j.ok===false)throw Object.assign(new Error(j.message||'保存失败'),{data:j});
+    toastRes(j);STATE_VER=-1;await loadState().catch(()=>{});cmdkRefresh()}catch(e){toast(errText(e));cmdkRefresh()}}
 document.addEventListener('keydown',e=>{const k=(e.key||'').toLowerCase();
   if((e.ctrlKey||e.metaKey)&&!e.altKey&&k==='k'){if($('#app').classList.contains('hide'))return;e.preventDefault();cmdkOpen()?closePalette():openPalette();return}
   if(!cmdkOpen()){const t=e.target,typing=t&&(t.isContentEditable||/^(input|textarea|select)$/i.test(t.tagName||''));
