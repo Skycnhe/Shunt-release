@@ -4,7 +4,7 @@
 
 本文件由 tools/build.py 生成，内嵌了 shunt/ 目录下全部模块的源码。请修改 shunt/ 下的文件后重新生成，不要直接改这里。
 """
-PANEL_VERSION = "10.3.13"
+PANEL_VERSION = "10.3.14"
 import importlib.util, linecache, marshal, os, sys, types, zlib
 
 _SRC = {}
@@ -414,7 +414,7 @@ LEGACY_AUTO = "♻️ 自动选择"  # v5 及以前的名称，读取旧数据�
 AUTO_ORDER = ["日本", "新加坡", "香港", "美国"]  # 「自动优选」组在节点选择中的顺序，其余地区按识别顺序排在后面
 LB_ORDER = ["香港", "日本", "新加坡", "美国"]    # 「负载均衡」组的顺序
 SCHEMA = 9
-PANEL_VERSION = "10.3.13"
+PANEL_VERSION = "10.3.14"
 L, R = "(?<![A-Za-z])", "(?![A-Za-z])"  # 英文缩写两侧不能紧挨字母，避免 (?i)US 误匹配 Russia / Plus / Australia
 # 地区代码大小写不敏感：hk01/sg01/us01/tw01/jp38 这类小写命名也是对应地区节点
 # （以前只有 jp 修过，其余小写代码全漏判「其他」，进不了媒体/AI 范围）。
@@ -1123,7 +1123,7 @@ def rs_file(name):
 
 '''
 _SRC['shunt.links'] = '''"""单节点链接解析"""
-import base64, json, re
+import base64, ipaddress, json, re
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .base import (
@@ -1394,23 +1394,44 @@ def parse_socks(line):
 
 
 def parse_wireguard(line):
-    """wireguard://私钥@endpoint:端口?publickey=&address=172.16.0.2/32&mtu=&keepalive=（beta.8 单 peer）"""
+    """wireguard://私钥@endpoint:端口?publickey=&address=172.16.0.2/32&mtu=&keepalive=（beta.8 单 peer）。
+    入口即校验 host/端口/address/mtu：坏链接在导入时报错，不存进去生成配置时毒化整份"""
     qs, host, port, name, user, pw = link_parts(line)
-    priv = user or q1(qs, "privatekey", "private-key")
-    pub = q1(qs, "publickey", "public-key")
+    priv = user or q1(qs, "privatekey", "private-key", "privateKey")
+    pub = q1(qs, "publickey", "public-key", "publicKey")
     addr = q1(qs, "address")
-    if not priv or not pub or not addr:
-        raise ValueError("WireGuard 链接缺私钥 / publickey / address（隧道地址）")
-    p = {"name": name, "type": "wireguard", "server": host, "port": int(port), "udp": True,
-         "private-key": priv, "public-key": pub, "address": addr}
-    if q1(qs, "presharedkey", "preshared-key"):
-        p["preshared-key"] = q1(qs, "presharedkey", "preshared-key")
-    if q1(qs, "allowedips", "allowed-ips"):
-        p["allowed-ips"] = q1(qs, "allowedips", "allowed-ips")
-    if q1(qs, "mtu"):
-        p["mtu"] = int(q1(qs, "mtu"))
-    if q1(qs, "keepalive"):
-        p["keepalive"] = int(q1(qs, "keepalive"))
+    if not host or not priv or not pub or not addr:
+        raise ValueError("WireGuard 链接缺 endpoint / 私钥 / publickey / address（隧道地址）")
+    try:
+        port_n = int(port)
+    except (TypeError, ValueError):
+        raise ValueError("WireGuard 端口无效")
+    if not 1 <= port_n <= 65535:
+        raise ValueError("WireGuard 端口超出范围 1-65535")
+    addrs = []
+    for x in [y.strip() for y in addr.split(",") if y.strip()]:
+        try:
+            iface = ipaddress.ip_interface(x if "/" in x else x + ("/128" if ":" in x else "/32"))
+        except ValueError:
+            raise ValueError(f"WireGuard address 无效：{x}")
+        addrs.append(f"{iface.ip}/{iface.network.prefixlen}")
+    if not addrs:
+        raise ValueError("WireGuard 链接缺 address（隧道地址）")
+    p = {"name": name, "type": "wireguard", "server": host, "port": port_n, "udp": True,
+         "private-key": priv, "public-key": pub, "address": ",".join(addrs)}
+    if q1(qs, "presharedkey", "preshared-key", "presharedKey"):
+        p["preshared-key"] = q1(qs, "presharedkey", "preshared-key", "presharedKey")
+    if q1(qs, "allowedips", "allowed-ips", "allowedIps"):
+        p["allowed-ips"] = q1(qs, "allowedips", "allowed-ips", "allowedIps")
+    for key, label, lo, hi in (("mtu", "mtu", 576, 9000), ("keepalive", "keepalive", 0, 3600)):
+        if q1(qs, key):
+            try:
+                v = int(q1(qs, key))
+            except ValueError:
+                raise ValueError(f"WireGuard {label} 无效")
+            if not lo <= v <= hi:
+                raise ValueError(f"WireGuard {label} 超出范围 {lo}-{hi}")
+            p[key] = v
     if q1(qs, "reserved"):
         p["reserved"] = q1(qs, "reserved")
     if q1(qs, "udp").lower() == "false":
@@ -4172,8 +4193,9 @@ def _honk_maps():
         return None, None
 
 
-_HONK_TYPE = {"selector": "Selector", "urltest": "URLTest", "url_test": "URLTest", "load_balance": "LoadBalance", "loadbalance": "LoadBalance", "fallback": "Fallback", "score": "Score",
-              "loadbalance": "LoadBalance", "score": "URLTest"}
+# score 绝不能译成 URLTest：align 按 type 挑滞后组全量测速，score 组被误译就会每轮重载全量测一遍吃 Workers 配额
+_HONK_TYPE = {"selector": "Selector", "urltest": "URLTest", "url_test": "URLTest", "load_balance": "LoadBalance",
+              "loadbalance": "LoadBalance", "fallback": "Fallback", "score": "Score"}
 
 
 def _honk_req(path, body, tags):
@@ -4609,7 +4631,8 @@ def cover_groups(tested_tag):
     want = {m.get("name") for m in (j0 or {}).get("members") or [] if isinstance(m, dict) and m.get("kind") == "node"}
     cand = []
     for name, g in byname.items():
-        if (g.get("policy") or {}).get("kind") in AUTO_KINDS:
+        # score 不作覆盖组：对 score 组 /group/delay 是全量测速，正是智能评分要省的检查量（CF Workers 配额）
+        if (g.get("policy") or {}).get("kind") in ("urltest", "fallback"):
             j = _group_detail(g.get("id"))
             mem = {m.get("name") for m in (j or {}).get("members") or [] if isinstance(m, dict) and m.get("kind") == "node"}
             if mem & want:
@@ -4850,6 +4873,36 @@ _HONK_GROUP_TAGS = {"proxy", "auto", "manual", "ai_service", "streaming", "direc
 # honk-core 组 policy：beta.7 实测 selector/urltest/fallback/loadbalance；score 为 beta.8 智能评分
 # （真实流量观测+有界探测选路，官方 groups.md policy: score）。loadbalance 只有逐连接轮询
 HONK_POLICIES = ("selector", "urltest", "fallback", "loadbalance", "score")
+
+
+def _honk_beta8(version):
+    """核心版本是否支持 beta.8 专属字段（score / tcp_udp_affinity / WireGuard 出站）。
+    已知 beta.7 及更早 → False（生成时降级，不让整份配置陪葬）；beta.8+/正式版 → True；
+    版本未知（核心未装/读不到）→ None，调用方按新版生成并警告（沙箱/未装核心时不误降级）"""
+    m = re.search(r"v?(\\d+)\\.(\\d+)\\.(\\d+)(?:-beta\\.?(\\d+))?", str(version or ""))
+    if not m:
+        return None
+    major, minor, patch, beta = int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4)
+    if (major, minor, patch) > (0, 1, 0):
+        return True
+    if (major, minor, patch) < (0, 1, 0):
+        return False
+    return beta is None or int(beta) >= 8
+
+
+_HONK_VER_CACHE = [None, ""]
+
+
+def _honk_installed_version():
+    """已装核心版本（按二进制 mtime+size 缓存，build_honk 每次生成不再反复跑 -v）"""
+    try:
+        st = os.stat(HONK_BIN)
+        key = (HONK_BIN, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return ""
+    if _HONK_VER_CACHE[0] != key:
+        _HONK_VER_CACHE[:] = [key, honk_version()]
+    return _HONK_VER_CACHE[1]
 # 实测 beta.7 节点协议只有 socks5/socks4/socks4a/ss/trojan/anytls/vmess/vless/hysteria2/hysteria/hy2/tuic/juicity，
 # http/https 代理节点会让整份配置 fatal，只能跳过
 _HONK_LINK_SCHEMES = {"ss", "vmess", "vless", "trojan", "hysteria2", "hy2", "hysteria", "hy", "tuic", "anytls",
@@ -4906,6 +4959,17 @@ def _honk_small_mem():
     return False
 
 
+def _honk_clean_name(v, limit=200):
+    """配置里引用的名字（链名/hop/exit/scope/固定节点）：去首尾空白、换行压成空格。
+    换行原样进注释行就是注入（可写出非法 config.dae 甚至伪造组定义）"""
+    return re.sub(r"[\\r\\n]+", " ", str(v or "")).strip()[:limit].strip()
+
+
+def _honk_comment(v):
+    """注释行净化：任何用户可控文本进 # 注释前压掉换行，防注释注入"""
+    return re.sub(r"[\\r\\n]+", " ", str(v or ""))
+
+
 def honk_cfg(d):
     """d["honk"] 合并默认值；check_interval / deadman 单位秒"""
     raw = d.get("honk") if isinstance(d, dict) else None
@@ -4952,17 +5016,17 @@ def honk_cfg(d):
            "tcp_udp_affinity": bool(raw.get("tcp_udp_affinity", True)),
            # 组 exit 落地（beta.7+ exit）：{组tag: 节点名或组名}，选中节点后再叠一跳出口（如 CF 入口→SK5 落地）
            # 代理链节点（beta.7+）：[{name, hops:[节点名...]}] 2-4 跳，生成 node{} 里 A -> B 链节点
-           "chains": [{"name": str(c.get("name") or "")[:60],
-                       "hops": [str(h)[:200] for h in (c.get("hops") or []) if isinstance(h, str) and h.strip()][:4]}
+           "chains": [{"name": _honk_clean_name(c.get("name"), 60),
+                       "hops": [_honk_clean_name(h) for h in (c.get("hops") or []) if isinstance(h, str) and h.strip()][:4]}
                       for c in (raw.get("chains") or []) if isinstance(c, dict) and str(c.get("name") or "").strip()][:20]
            if isinstance(raw.get("chains"), list) else [],
-           "group_exits": {str(k)[:40]: str(v)[:200] for k, v in (raw.get("group_exits") or {}).items()
+           "group_exits": {_honk_clean_name(k, 40): _honk_clean_name(v) for k, v in (raw.get("group_exits") or {}).items()
                            if isinstance(v, str) and v.strip()} if isinstance(raw.get("group_exits"), dict) else {},
            "proxy_policy": pol if pol in HONK_POLICIES else "selector",
-           "proxy_scope": str(raw.get("proxy_scope") or "")[:60],
-           "proxy_node": str(raw.get("proxy_node") or "")[:200],
+           "proxy_scope": _honk_clean_name(raw.get("proxy_scope"), 60),
+           "proxy_node": _honk_clean_name(raw.get("proxy_node")),
            "group_policies": {str(k)[:40]: v for k, v in gp.items() if v in HONK_POLICIES and str(k) != "manual"},  # manual 恒 selector：存量 urltest 不认（v10.2.4）
-           "group_nodes": {str(k)[:40]: str(v)[:200] for k, v in gn.items() if isinstance(v, str) and v},
+           "group_nodes": {_honk_clean_name(k, 40): _honk_clean_name(v) for k, v in gn.items() if isinstance(v, str) and v.strip()},
            # 场景规则：优先级（routing 里按此顺序生成，先命中先生效）、AI / 流媒体出口组、各场景追加的域名
            "scenario_order": _sc_order(raw.get("scenario_order")),
            "scenario_targets": {k: str(v)[:40] for k, v in (raw.get("scenario_targets") or {}).items()
@@ -5069,43 +5133,150 @@ def _honk_qs(q):
     return ("?" + "&".join(f"{k}={quote(str(v), safe='')}" for k, v in items)) if items else ""
 
 
+def _wg_get(p, *names):
+    """WG 字段多写法取值：private-key / private_key / privateKey / privatekey 都认（订阅源写法不一，
+    以前 camelCase 键被静默忽略、密钥读成空）。精确键优先，其次去 -/_ 后小写比对"""
+    if not isinstance(p, dict):
+        return None
+    for n in names:
+        if p.get(n) not in (None, ""):
+            return p[n]
+    norm = {re.sub(r"[-_]", "", str(k)).lower(): v for k, v in p.items()}
+    for n in names:
+        v = norm.get(re.sub(r"[-_]", "", n).lower())
+        if v not in (None, ""):
+            return v
+    return None
+
+
+def _wg_int(v, label, lo, hi):
+    if isinstance(v, bool):
+        raise ValueError(f"WireGuard {label} 无效：{v!r}")
+    try:
+        n = int(str(v).strip()) if isinstance(v, str) else int(v)
+    except (TypeError, ValueError):
+        raise ValueError(f"WireGuard {label} 无效：{v!r}")
+    if not lo <= n <= hi:
+        raise ValueError(f"WireGuard {label} 超出范围 {lo}-{hi}：{n}")
+    return n
+
+
+def _wg_addrs(v, label):
+    """隧道地址 / allowed-ips：字符串（逗号分隔）或列表 → 规范化 CIDR 列表；坏地址抛错跳过节点，
+    不再 str(列表) 拼成垃圾参数毒化整份配置。无前缀按主机地址补 /32 或 /128"""
+    items = []
+    if isinstance(v, (list, tuple)):
+        for x in v:
+            items += [y.strip() for y in str(x).split(",") if y.strip()]
+    elif v not in (None, ""):
+        items = [y.strip() for y in str(v).split(",") if y.strip()]
+    out = []
+    for x in items:
+        try:
+            iface = ipaddress.ip_interface(x if "/" in x else x + ("/128" if ":" in x else "/32"))
+        except ValueError:
+            raise ValueError(f"WireGuard {label} 无效：{x}")
+        out.append(f"{iface.ip}/{iface.network.prefixlen}")
+    return out
+
+
+def _honk_wg_proxy(p):
+    """WG 节点（Clash 经典 / Clash peers / sing-box local_address+peer_public_key / sing-box peers）
+    → 规范化 Clash 字段字典。honk beta.8 只支持单 peer：多 peer、缺 host/端口/密钥/隧道地址、
+    坏 address、port/mtu 越界一律抛 ValueError，调用方跳过该节点并警告，不毒化整份配置"""
+    if not isinstance(p, dict):
+        raise ValueError("WireGuard 节点格式无效")
+    peers = p.get("peers")
+    peer = {}
+    if peers is not None:
+        if not isinstance(peers, list) or not peers or not all(isinstance(x, dict) for x in peers):
+            raise ValueError("WireGuard peers 格式无效")
+        if len(peers) > 1:
+            raise ValueError(f"WireGuard 多 peer（{len(peers)} 个）honk 只支持单 peer")
+        peer = peers[0]
+    server = _wg_get(peer, "server", "address", "endpoint") or _wg_get(p, "server", "endpoint")
+    # sing-box peers[].address 是 endpoint 主机；顶层 address 是隧道地址，两者别混（peer 优先取上面）
+    port = _wg_get(peer, "port", "server_port") or _wg_get(p, "port", "server_port")
+    server = str(server or "").strip().strip("[]")
+    if not server or re.search(r"[\\s/@'\\"#]", server):
+        raise ValueError("WireGuard 节点缺 endpoint 主机或主机无效")
+    if port in (None, ""):
+        raise ValueError("WireGuard 节点缺 endpoint 端口")
+    port = _wg_int(port, "端口", 1, 65535)
+    priv = str(_wg_get(p, "private-key", "private_key") or "").strip()
+    pub = str(_wg_get(peer, "public-key", "public_key") or
+              _wg_get(p, "public-key", "public_key", "peer_public_key", "peer-public-key") or "").strip()
+    for label, key in (("private-key", priv), ("public-key", pub)):
+        if not key or not re.fullmatch(r"[A-Za-z0-9+/=_-]+", key):
+            raise ValueError(f"WireGuard 节点缺 {label} 或密钥格式无效")
+    addr = _wg_addrs(_wg_get(p, "address", "local_address", "local-address"), "address（隧道地址）")
+    if not addr:
+        ips = [x for x in (_wg_get(p, "ip"), _wg_get(p, "ipv6")) if x not in (None, "")]
+        addr = _wg_addrs(ips, "address（隧道地址）")
+    if not addr:
+        raise ValueError("WireGuard 节点缺 address（隧道地址）")
+    out = {"type": "wireguard", "server": server, "port": port, "private-key": priv,
+           "public-key": pub, "address": ",".join(addr)}
+    psk = _wg_get(peer, "preshared-key", "preshared_key", "pre_shared_key") or \\
+        _wg_get(p, "preshared-key", "preshared_key", "pre_shared_key")
+    if psk:
+        psk = str(psk).strip()
+        if not re.fullmatch(r"[A-Za-z0-9+/=_-]+", psk):
+            raise ValueError("WireGuard preshared-key 格式无效")
+        out["preshared-key"] = psk
+    allowed = _wg_addrs(_wg_get(peer, "allowed-ips", "allowed_ips") or
+                         _wg_get(p, "allowed-ips", "allowed_ips"), "allowed-ips")
+    if allowed:
+        out["allowed-ips"] = allowed
+    mtu = _wg_get(p, "mtu")
+    if mtu not in (None, ""):
+        out["mtu"] = _wg_int(mtu, "mtu", 576, 9000)
+    keep = _wg_get(peer, "persistent-keepalive", "persistent_keepalive", "persistent_keepalive_interval", "keepalive") or \\
+        _wg_get(p, "persistent-keepalive", "persistent_keepalive", "keepalive")
+    if keep not in (None, ""):
+        out["keepalive"] = _wg_int(keep, "keepalive", 0, 3600)
+    reserved = _wg_get(peer, "reserved")
+    if reserved in (None, ""):
+        reserved = _wg_get(p, "reserved")
+    if reserved not in (None, ""):
+        parts = reserved if isinstance(reserved, (list, tuple)) else str(reserved).split(",")
+        vals = [_wg_int(x, "reserved", 0, 255) for x in parts if str(x).strip() != ""]
+        if len(vals) != 3:
+            raise ValueError("WireGuard reserved 必须是 3 个 0-255 整数")
+        out["reserved"] = vals
+    if p.get("udp") is False:
+        out["udp"] = False
+    return out
+
+
 def _honk_uri_from_proxy(p, name):
     """订阅节点 proxy 字典（Clash 字段，见 links.py）→ 分享 URI；不支持抛 ValueError"""
     if p.get("dialer-proxy") and p["dialer-proxy"] != "DIRECT":
         raise ValueError("链式代理（dialer-proxy）honk 不支持")
     t = str(p.get("type") or "").lower()
+    frag = "#" + quote(str(name), safe="")
+    if t in ("wireguard", "wg"):
+        # beta.8 单 peer WG 出站：先统一规范化+校验（Clash peers/address 列表/camelCase 都在这里收口）
+        w = _honk_wg_proxy(p)
+        q = {"publickey": w["public-key"], "address": w["address"], "tcp_congestion_control": "bbr"}
+        if w.get("preshared-key"):
+            q["presharedkey"] = w["preshared-key"]
+        if w.get("allowed-ips"):
+            q["allowedips"] = ",".join(w["allowed-ips"])
+        if w.get("mtu"):
+            q["mtu"] = str(w["mtu"])
+        if w.get("keepalive"):
+            q["keepalive"] = str(w["keepalive"])
+        if w.get("reserved"):
+            q["reserved"] = ",".join(str(x) for x in w["reserved"])
+        if w.get("udp") is False:
+            q["udp"] = "false"
+        _qs = "?" + "&".join(f"{k}={quote(str(v), safe=',/')}" for k, v in q.items())
+        return f"wireguard://{quote(w['private-key'], safe='')}@{_honk_hostport(w['server'], w['port'])}{_qs}{frag}"
     server, port = p.get("server"), p.get("port")
     if not server or not port:
         raise ValueError("缺少服务器或端口")
     hp = _honk_hostport(server, port)
-    frag = "#" + quote(str(name), safe="")
-    if t in ("wireguard", "wg"):
-        # beta.8 单 peer WG 出站：wireguard://私钥@endpoint?publickey=&address=...（字段规范名，BBR 显式写）
-        priv = str(p.get("private-key") or p.get("private_key") or "")
-        pub = str(p.get("public-key") or p.get("public_key") or "")
-        addr = str(p.get("address") or "")
-        if not addr:
-            _ips = [str(p[k]) for k in ("ip", "ipv6") if p.get(k)]
-            addr = ",".join(x if "/" in x else x + ("/128" if ":" in x else "/32") for x in _ips)
-        if not priv or not pub or not addr:
-            raise ValueError("WireGuard 节点缺 private-key / public-key / address（隧道地址）")
-        q = {"publickey": pub, "address": addr, "tcp_congestion_control": "bbr"}
-        if p.get("preshared-key") or p.get("preshared_key"):
-            q["presharedkey"] = str(p.get("preshared-key") or p.get("preshared_key"))
-        if p.get("allowed-ips") or p.get("allowed_ips"):
-            _ai = p.get("allowed-ips") or p.get("allowed_ips")
-            q["allowedips"] = ",".join(_ai) if isinstance(_ai, list) else str(_ai)
-        if p.get("mtu"):
-            q["mtu"] = str(int(p["mtu"]))
-        if p.get("keepalive") or p.get("persistent-keepalive"):
-            q["keepalive"] = str(int(p.get("keepalive") or p.get("persistent-keepalive")))
-        if p.get("reserved"):
-            _r = p["reserved"]
-            q["reserved"] = ",".join(str(x) for x in _r) if isinstance(_r, list) else str(_r)
-        if p.get("udp") is False:
-            q["udp"] = "false"
-        _qs = "?" + "&".join(f"{k}={quote(str(v), safe=',/')}" for k, v in q.items())
-        return f"wireguard://{quote(priv, safe='')}@{hp}{_qs}{frag}"
     if t == "ss":
         userinfo = base64.urlsafe_b64encode(
             f"{p.get('cipher') or ''}:{p.get('password') or ''}".encode()).decode().rstrip("=")
@@ -5215,11 +5386,21 @@ def _honk_fix_link(uri):
     if sl in ("wireguard", "wg"):
         _p = urlsplit(uri)
         _q = {k.lower(): v for k, v in parse_qsl(_p.query, keep_blank_values=True)}
-        if not (_p.username or _q.get("privatekey")) or not _q.get("publickey") or not _q.get("address"):
-            raise ValueError("WireGuard 链接缺私钥 / publickey / address")
-        if "tcp_congestion_control" not in _q:  # beta.8 默认 cubic，显式写 bbr 不靠省略
-            uri = uri.split("#", 1)[0] + ("&" if "?" in uri.split("#", 1)[0] else "?") + "tcp_congestion_control=bbr" + ("#" + uri.split("#", 1)[1] if "#" in uri else "")
-        return "wireguard://" + uri.split("://", 1)[1]
+        try:
+            _port = _p.port
+        except ValueError:
+            raise ValueError("WireGuard 链接端口无效")
+        _proxy = {"type": "wireguard", "server": _p.hostname or "", "port": _port,
+                  "private-key": unquote(_p.username or "") or _q.get("privatekey") or _q.get("private-key") or "",
+                  "public-key": _q.get("publickey") or _q.get("public-key") or "",
+                  "address": _q.get("address") or "", "preshared-key": _q.get("presharedkey") or "",
+                  "allowed-ips": _q.get("allowedips") or _q.get("allowed-ips") or "",
+                  "mtu": _q.get("mtu") or "", "keepalive": _q.get("keepalive") or "",
+                  "reserved": _q.get("reserved") or ""}
+        if (_q.get("udp") or "").lower() == "false":
+            _proxy["udp"] = False
+        # 校验不过抛错跳过该节点（无 host/端口、坏 address、mtu 越界不再进配置毒化整份）；重建为规范写法含 BBR
+        return _honk_uri_from_proxy(_proxy, unquote(_p.fragment))
     parts = urlsplit(uri)
     q = {k.lower(): v for k, v in parse_qsl(parts.query, keep_blank_values=True)}
     if sl in ("hy", "hysteria"):
@@ -5259,32 +5440,9 @@ def _honk_outbound_to_proxy(o):
         if o.get(k) is not None:
             p[k] = o[k]
     if t in ("wireguard", "wg"):
-        # beta.8 单 peer WG 出站：wireguard://私钥@endpoint?publickey=&address=...（字段规范名，BBR 显式写）
-        priv = str(p.get("private-key") or p.get("private_key") or "")
-        pub = str(p.get("public-key") or p.get("public_key") or "")
-        addr = str(p.get("address") or "")
-        if not addr:
-            _ips = [str(p[k]) for k in ("ip", "ipv6") if p.get(k)]
-            addr = ",".join(x if "/" in x else x + ("/128" if ":" in x else "/32") for x in _ips)
-        if not priv or not pub or not addr:
-            raise ValueError("WireGuard 节点缺 private-key / public-key / address（隧道地址）")
-        q = {"publickey": pub, "address": addr, "tcp_congestion_control": "bbr"}
-        if p.get("preshared-key") or p.get("preshared_key"):
-            q["presharedkey"] = str(p.get("preshared-key") or p.get("preshared_key"))
-        if p.get("allowed-ips") or p.get("allowed_ips"):
-            _ai = p.get("allowed-ips") or p.get("allowed_ips")
-            q["allowedips"] = ",".join(_ai) if isinstance(_ai, list) else str(_ai)
-        if p.get("mtu"):
-            q["mtu"] = str(int(p["mtu"]))
-        if p.get("keepalive") or p.get("persistent-keepalive"):
-            q["keepalive"] = str(int(p.get("keepalive") or p.get("persistent-keepalive")))
-        if p.get("reserved"):
-            _r = p["reserved"]
-            q["reserved"] = ",".join(str(x) for x in _r) if isinstance(_r, list) else str(_r)
-        if p.get("udp") is False:
-            q["udp"] = "false"
-        _qs = "?" + "&".join(f"{k}={quote(str(v), safe=',/')}" for k, v in q.items())
-        return f"wireguard://{quote(priv, safe='')}@{hp}{_qs}{frag}"
+        # sing-box WG：private_key + peer_public_key/local_address（旧）或 peers[]+address[]（新），统一规范化
+        return _honk_wg_proxy(dict(o, type="wireguard", server=o.get("server"),
+                                   port=o.get("server_port") or o.get("port")))
     if t == "ss":
         p["cipher"] = o.get("method")
         if o.get("plugin"):
@@ -5371,7 +5529,7 @@ def _honk_uri_key(uri):
     return base
 
 
-def _honk_collect_nodes(d, warn):
+def _honk_collect_nodes(d, warn, beta8=None):
     """手动节点（原 link）+ 订阅节点（sub_outbounds 字典转 URI）。
     返回 [{name 显示名, tag, uri, sub 订阅名或 None, orig 订阅原名}]"""
     nodes, used, skipped = [], set(), []
@@ -5380,6 +5538,9 @@ def _honk_collect_nodes(d, warn):
     def _add_node(name, uri, sub, orig):
         """按 URI 内容去重（honk node ID 重复会整份配置校验失败）：重复的保留第一个，
         被去掉的名字记为别名，自定义组按原名引用时映射到保留的节点"""
+        if beta8 is False and str(uri).lower().startswith("wireguard://"):
+            skipped.append(f"{name or 'WireGuard 节点'}（WireGuard 出站需 honk-core beta.8+，当前核心较旧，已跳过该节点、其余配置照常生成；升级核心后自动恢复）")
+            return
         key = _honk_uri_key(uri)
         if key in seen_uri:
             kept = seen_uri[key]
@@ -5433,8 +5594,8 @@ def _honk_collect_nodes(d, warn):
                 skipped.append(f"{disp_name}（{e}）")
                 continue
             _add_node(disp_name, uri, sub_name, str(p.get("name") or disp_name))
-    if any(str(n.get("uri") or "").startswith("wireguard://") for n in nodes):
-        warn.append("WireGuard 出站需 honk-core beta.8+，beta.7 核心校验会拒绝整份配置（先在内核更新里升级核心）")
+    if beta8 is None and any(str(n.get("uri") or "").startswith("wireguard://") for n in nodes):
+        warn.append("WireGuard 出站需 honk-core beta.8+；当前读不到核心版本，若是 beta.7 生成时会跳过 WG 节点（先在内核更新里升级核心）")
     if dup_names:
         warn.append(f"honk 去掉 {len(dup_names)} 个重复节点（同端点同凭据，honk node ID 会重复）："
                     + "、".join(dup_names[:8]) + ("…" if len(dup_names) > 8 else ""))
@@ -5973,14 +6134,36 @@ def _honk_delay_ranks(nodes):
     return out
 
 
-def build_honk(d):
-    """面板数据 → (config.dae 文本, warnings)。组成员 = 范围内全部节点，不按评分/延迟裁剪（v10.2.5）"""
+def build_honk(d, core_version=None):
+    """面板数据 → (config.dae 文本, warnings)。组成员 = 范围内全部节点，不按评分/延迟裁剪（v10.2.5）。
+    core_version 缺省读已装核心版本做 beta.8 门控（测试可注入，如 "v0.1.0-beta.7"）；
+    已知旧核心时 score 降级 urltest、亲和字段省略、WG 节点跳过，整份配置不陪葬"""
     warn = []
     hc = honk_cfg(d)
     gc = gcfg(d)
     sc = hc["scenarios"]
     preset = hc["preset"]
-    nodes = _honk_collect_nodes(d, warn)
+    beta8 = _honk_beta8(_honk_installed_version() if core_version is None else core_version)
+    if beta8 is False:
+        warn.append("当前 honk-core 低于 beta.8：智能评分（score）已降级为最低延迟（urltest）、"
+                    "TCP/UDP 亲和字段已省略、WireGuard 节点已跳过，其余配置照常生成；升级核心后自动恢复")
+    # 链截断明示：honk_cfg 只留前 20 条/每条前 4 跳/链名 60 字，以前静默截断、出口 IP 变了都不知道
+    _raw_honk = d.get("honk") if isinstance(d, dict) and isinstance(d.get("honk"), dict) else {}
+    _raw_chains = _raw_honk.get("chains") if isinstance(_raw_honk.get("chains"), list) else []
+    _named_chains = [c for c in _raw_chains if isinstance(c, dict) and str(c.get("name") or "").strip()]
+    if len(_named_chains) > 20:
+        warn.append(f"代理链有 {len(_named_chains)} 条，超过上限 20 条，只生成前 20 条，其余 {len(_named_chains) - 20} 条已丢弃")
+    for _c in _named_chains[:20]:
+        _nm = _honk_clean_name(_c.get("name"), 60)
+        _raw_hops = [h for h in (_c.get("hops") or []) if isinstance(h, str) and h.strip()]
+        if len(_raw_hops) > 4:
+            warn.append(f"代理链「{_nm}」有 {len(_raw_hops)} 跳，超过上限 4 跳，只保留前 4 跳，出口节点已变，请确认")
+        if len(str(_c.get("name") or "").strip()) > 60:
+            warn.append(f"代理链名「{_nm}…」超过 60 字已截断，引用该链名的地方请同步改名")
+    if hc["idle_pause"] and hc["idle_timeout"] < hc["check_interval"]:
+        warn.append(f"空闲暂停秒数（{hc['idle_timeout']}）小于健康检查间隔（{hc['check_interval']} 秒）："
+                    "组可能还没测完一轮就暂停，选中节点更新会变慢；建议空闲秒数不小于检查间隔")
+    nodes = _honk_collect_nodes(d, warn, beta8=beta8)
     all_tags = [n["tag"] for n in nodes]
     name_to_tag = {}
     for n in nodes:
@@ -5989,11 +6172,31 @@ def build_honk(d):
         for alias in n.get("aliases") or []:  # 被去重的重复节点原名 → 保留的节点
             name_to_tag.setdefault(alias, n["tag"])
     # 代理链节点：hops 按节点名解析成 tag，链本身作为一个节点进组（整链健康口径）。
-    # 跳数 2-4、每跳须存在且不自引用；不合格整条跳过并警告，不生成坏配置
+    # 跳数 2-4、每跳须存在；自环（A->A）/环路（A->B->A）/嵌套链（hop 是另一条链）/链名重名
+    # 一律整条跳过并警告，不生成环路配置（以前注释承诺检查、实际全放行）
+    _chain_names = {c["name"] for c in hc["chains"]}
+    _seen_chain_names = set()
     for _ch in hc["chains"]:
         _hops = [name_to_tag.get(h, "") for h in _ch["hops"]]
-        if not 2 <= len(_ch["hops"]) <= 4 or not all(_hops) or _ch["name"] in name_to_tag:
-            warn.append(f"代理链「{_ch['name']}」无效（需 2-4 跳、每跳是已存在节点名、链名不与节点重名），已跳过")
+        _why = ""
+        if _ch["name"] in _seen_chain_names:
+            _why = "链名与另一条代理链重名"
+        elif not 2 <= len(_ch["hops"]) <= 4:
+            _why = "需 2-4 跳"
+        elif _ch["name"] in _ch["hops"]:
+            _why = "链引用了自己（自环）"
+        elif any(h in _chain_names for h in _ch["hops"]):
+            _why = "hop 里有另一条代理链（嵌套链不支持，请展开成普通节点）"
+        elif len(set(_ch["hops"])) != len(_ch["hops"]) or (all(_hops) and len(set(_hops)) != len(_hops)):
+            _why = "hop 重复成环（如 A -> B -> A / A -> A）"
+        elif not all(_hops):
+            _miss = "、".join(h for h, t in zip(_ch["hops"], _hops) if not t)
+            _why = f"hop 节点不存在：{_miss}"
+        elif _ch["name"] in name_to_tag:
+            _why = "链名与节点重名"
+        _seen_chain_names.add(_ch["name"])
+        if _why:
+            warn.append(f"代理链「{_ch['name']}」无效（{_why}），已跳过")
             continue
         _tag = _honk_node_tag(_ch["name"], len(nodes) + 1, {n["tag"] for n in nodes}, warn)
         nodes.append({"name": _ch["name"], "tag": _tag, "uri": "", "sub": None, "orig": _ch["name"], "chain": _hops})
@@ -6321,19 +6524,30 @@ def build_honk(d):
         # 全部成员进组（v10.2.5）：urltest/fallback/loadbalance/selector 都不裁剪，
         # 评分低/测速失败的节点也在组内，由核心健康检查判活与选最低延迟
         tags = list(dict.fromkeys(tags))
+        if policy == "score" and beta8 is False:
+            policy = "urltest"  # beta.7 不认 score，整份配置会被拒；降级最低延迟（警告在 build 开头统一发）
+        if exit_target and not tags:
+            warn.append(f"组 {tag} 当前没有成员，exit 落地「{tag_name.get(exit_target, exit_target)}」已忽略（空组流量按 final 走）")
+            exit_target = ""
+        if exit_target and tags and (exit_target == default or tags == [exit_target]):
+            # exit 自指：固定/唯一成员就是落地节点本身，选中后再叠自己成环；忽略 exit 并警告
+            warn.append(f"组 {tag} 的 exit 落地节点「{tag_name.get(exit_target, exit_target)}」就是该组"
+                        "固定/唯一成员（自指成环），已忽略 exit")
+            exit_target = ""
         if exit_target and final == "direct":
             # final:direct + exit 会塌缩成直拨落地（绕过入口，如直连 rockcloud 暴露家里 IP）；改 block 保链
             final = "block"
             warn.append(f"组 {tag} 设了 exit 落地：无可用入口时改为断开（block），不直连落地节点")
-        if default and default not in tags:
+        if default and policy != "selector":
+            # 固定节点与自动策略冲突：以前固定在成员内时静默丢弃（score 组尤其误导，以为钉住了）
+            warn.append(f"组 {tag} 固定了节点「{tag_name.get(default, default)}」，但策略是 {policy}："
+                        "固定节点只在手动选择（selector）时生效，当前按该策略自动选、固定值不生效")
+        elif default and default not in tags:
             if policy == "selector":
                 # 固定节点在成员范围外（地区组选了区外节点、proxy 范围外、服务组范围外）：
                 # 补进成员保证选了真生效，并明示范围已被固定节点突破
                 tags.append(default)
                 warn.append(f"组 {tag} 的固定节点「{tag_name.get(default, default)}」不在成员范围内，已补进成员使其生效")
-            else:
-                warn.append(f"组 {tag} 固定了节点「{tag_name.get(default, default)}」，但策略是 {policy}："
-                            "固定节点只在手动选择（selector）时生效，当前按该策略自动选")
         if policy == "fallback":
             # 故障转移顺序 = node 声明顺序。主备优先（ordered）按用户成员顺序；其余按延迟/评分排序，
             # 主用是最快可用节点（以前按地区拼序，900ms HK 主用活着永不切 60ms JP）。
@@ -6366,7 +6580,10 @@ def build_honk(d):
             tags = sorted(tags, key=lambda t: node_pos.get(t, len(node_pos)))
         group_tags.append(tag)
         if comment:
-            group_out.append(f"    # {comment}")
+            _cmt = _honk_comment(comment)
+            if beta8 is False:
+                _cmt = _cmt.replace("policy: score", "policy: urltest（score 已降级）")
+            group_out.append(f"    # {_cmt}")
         group_out.append(f"    {tag} {{")
         if tags:
             group_out.append("        filter: name(" + ", ".join(_honk_q(t) for t in tags) + ")")
@@ -6377,9 +6594,13 @@ def build_honk(d):
         group_out.append(f"        policy: {policy}")
         if policy == "urltest" and tolerance is not None:
             group_out.append(f"        tolerance: {int(tolerance)}")
-        # 空闲暂停：显式写 idle_timeout（纯整数秒，groups.md）；关暂停写 86400 近似常测
-        group_out.append(f"        idle_timeout: {hc['idle_timeout'] if hc['idle_pause'] else 86400}")
-        if policy in ("urltest", "fallback", "score"):
+        # 空闲暂停只对有健康检查的自动组有意义：selector（手动选）/空组不写 idle_timeout
+        # （以前全组都写，空组/手动组带无意义字段）；关暂停写 86400 近似常测（核心无永不暂停值）
+        if tags and policy in ("urltest", "fallback", "score", "loadbalance"):
+            group_out.append(f"        idle_timeout: {hc['idle_timeout'] if hc['idle_pause'] else 86400}")
+        # 亲和开关覆盖全部非空组（含 selector/loadbalance，以前这两类关不掉、全局开关静默不生效）；
+        # beta.7 不认该字段，整段省略不陪葬
+        if tags and beta8 is not False:
             group_out.append(f"        tcp_udp_affinity: {'true' if hc['tcp_udp_affinity'] else 'false'}")
         if exit_target:
             group_out.append(f"        exit: {_honk_q(exit_target)}")
@@ -6405,16 +6626,30 @@ def build_honk(d):
         if _gn_name and _gn_name not in name_to_tag:
             warn.append(f"固定节点「{_gn_name}」已不存在（节点被删或改名），该组的固定选择已忽略")
     # group {} 先攒在 group_out，node {} 顺序排好后一起拼（见 fallback_wishes 说明）
-    def _exit_for(tag):
-        """组 exit 落地：group_exits 存节点名，生成时解析成节点 tag；节点没了/指向组内自己则警告并忽略，不生成坏配置"""
-        name = hc["group_exits"].get(tag, "")
+    _exit_consumed = set()
+    _group_names = (set(builtin_tags) | set(region_name_tags) | set(custom_tag_by_name)
+                    | {t for t, _, _, _ in HONK_SERVICE_GROUPS} | set(_HONK_GROUP_TAGS)
+                    | set(_HONK_REGION_CODES) | {"other", "streaming", "auto", "manual", "proxy"})
+
+    def _exit_for(tag, *alt_keys):
+        """组 exit 落地：group_exits 存节点名，生成时解析成节点 tag。
+        节点没了/误填组名则警告并忽略；alt_keys 供自定义组按组名存 exit 时也能命中"""
+        name = ""
+        for k in (tag,) + alt_keys:
+            _exit_consumed.add(k)
+            if not name:
+                name = hc["group_exits"].get(k, "")
+        name = _honk_clean_name(name)
         if not name:
             return ""
         t = name_to_tag.get(name, "")
-        if not t:
+        if t:
+            return t
+        if name in _group_names:
+            warn.append(f"组 {tag} 的 exit 填的是组名「{name}」：exit 只能填节点名，已忽略 exit（直连选中节点出去）")
+        else:
             warn.append(f"组 {tag} 的 exit 落地节点「{name}」已不存在，已忽略 exit（直连选中节点出去）")
-            return ""
-        return t
+        return ""
     _group("proxy", proxy_pol, proxy_tags, tolerance=auto_tol, exit_target=_exit_for("proxy"),
            default=name_to_tag.get(hc["proxy_node"], ""),
            comment=G_SEL + f"（policy: {proxy_pol}" + (f"，范围 {hc['proxy_scope']}" if scope_tags is not None else "") + "）")
@@ -6422,7 +6657,7 @@ def build_honk(d):
         _group("auto", gp.get("auto", "urltest"), all_tags, tolerance=auto_tol, comment=G_AUTO, exit_target=_exit_for("auto"),
                default=name_to_tag.get(hc["group_nodes"].get("auto", ""), ""))
         _group("manual", "selector", all_tags, tolerance=auto_tol, comment=G_MANUAL,  # 手动选择恒 selector，不认存量 group_policies.manual
-               default=name_to_tag.get(hc["group_nodes"].get("manual", ""), ""))
+               default=name_to_tag.get(hc["group_nodes"].get("manual", ""), ""), exit_target=_exit_for("manual"))
         for code in emit_regions:
             rname = dict(zip(_HONK_REGION_CODES, [r[0] for r in REGIONS])).get(code, G_OTHER)
             rtags = list(region_tags[code] if code != "other" else other_tags)
@@ -6469,9 +6704,21 @@ def build_honk(d):
             ctol = cg.get("tolerance")
             ctol = auto_tol if ctol is None else int(ctol)
             prio = policy == "fallback" and bool(cg.get("priority"))
+            # 自定义组 interval/tolerance 存了不用要明示：honk 检查间隔只有全局值，容差只对 urltest 生效
+            if cg.get("interval"):
+                warn.append(f"自定义组「{cg['name']}」的测速间隔 {cg['interval']} 秒在 honk 里不生效"
+                            f"（检查间隔只有全局值 {hc['check_interval']} 秒），已忽略该组间隔")
+            if policy != "urltest" and cg.get("tolerance") is not None:
+                warn.append(f"自定义组「{cg['name']}」的容差在 {policy} 策略下不生效（容差只对最低延迟 urltest 生效），已忽略")
             _group(entry["tag"], policy, entry["tags"], tolerance=ctol,
                    final=entry["marker"] or "direct", ordered=prio,
+                   exit_target=_exit_for(entry["tag"], cg["name"]),
                    comment=cg["name"] + ("（主备优先：按成员顺序）" if prio else ""))
+    # exit 静默丢弃兜底：给未生成组（地区无节点/地区组关/无可用节点/未知组）存的 exit 必须明示
+    for _k, _v in hc["group_exits"].items():
+        if _k not in _exit_consumed:
+            warn.append(f"组 {_k} 当前未生成（无该组节点、地区组已关或组名无法识别），"
+                        f"其 exit 落地「{_v}」已忽略；该组恢复生成后自动生效")
     if fallback_wishes:
         _ranked = list(pri_order)
         for _ftag, _ftags in fallback_wishes:
@@ -6487,7 +6734,7 @@ def build_honk(d):
         out.append("node {")
         for n in nodes:
             if n["tag"] != n["name"]:
-                out.append(f"    # {n['name']}")
+                out.append(f"    # {_honk_comment(n['name'])}")
             if n.get("chain"):
                 out.append(f"    {_honk_q(n['tag'])}: " + " -> ".join(_honk_q(h) for h in n["chain"]))
             else:
@@ -7042,24 +7289,19 @@ def honk_group_options(text):
 
 
 def write_honk_config(d, path=None):
-    """生成并写入 config.dae（0600，目录不存在先建），返回路径"""
+    """生成并写入 config.dae（0600，目录不存在先建），返回路径。
+    deadman 已回滚过的同一份坏配置不在此重复写入：重启核心前按 data.json 重新
+    生成（core_prep/--gen）时若生成结果正是被回滚的坏配置，保留回滚后的
+    config.dae，避免刚回滚就被重启流程应用回来抖动；手动保存走 core 的
+    替换路径不受此限，应用确认连通后抑制自动解除"""
     path = path or HONK_CONF
     text, _ = build_honk(d)
-    folder = os.path.dirname(os.path.abspath(path))
-    os.makedirs(folder, exist_ok=True)
-    tmp = path + f".tmp{os.getpid()}"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        raise
+    if honk_config_suppressed(text) and os.path.isfile(path) \\
+            and _hash_file(path) != _hash_bytes(text.encode()):
+        print(time.strftime("%F %T"),
+              "[honk] 生成结果是已自动回滚的坏配置，保留回滚后的 config.dae 不重复应用", flush=True)
+        return path
+    _atomic_write_bytes(path, text.encode())
     return path
 
 
@@ -7462,101 +7704,463 @@ def _honk_snap_dir():
     return os.path.join(PANEL_DIR, "honk_snapshots")
 
 
-def honk_snapshot(label=""):
-    """把当前 HONK_CONF + data.json 存一份快照（保留最近 15 份），返回快照 id"""
-    base = _honk_snap_dir()
-    os.makedirs(base, exist_ok=True)
-    now = int(time.time())
-    sid = time.strftime("%Y%m%d-%H%M%S", time.localtime(now)) + f"-{now % 1000:03d}"
-    folder = os.path.join(base, sid)
-    k = 2
-    while os.path.exists(folder):
-        folder = os.path.join(base, f"{sid}-{k}")
-        k += 1
-    sid = os.path.basename(folder)
-    os.makedirs(folder)
-    for src, name in ((HONK_CONF, "config.dae"), (DATA_FILE, "data.json")):
-        dst = os.path.join(folder, name)
-        if os.path.isfile(src):
-            shutil.copy2(src, dst)
-        else:
-            open(dst, "w").close()
-        os.chmod(dst, 0o600)
-    with open(os.path.join(folder, "meta.json"), "w", encoding="utf-8") as f:
-        json.dump({"id": sid, "time": now, "label": str(label or "")}, f, ensure_ascii=False)
-    snaps = honk_snapshots()
-    for old in snaps[15:]:
-        shutil.rmtree(os.path.join(base, old["id"]), ignore_errors=True)
-    return sid
+# ---------------------------------------------------------------- 快照与断网自动回滚（deadman）
+# v10.3.14 审计修复（高 5-10 + 中 deadman/快照项）：
+# - 快照在临时目录里写齐（config+data+meta）再原子 rename 发布，全程持锁；
+#   meta 带 verified / data_matches_config / config 哈希，畸形 meta 不打崩列表与回滚。
+# - deadman 在应用时就绑定回滚目标 sid（优先 verified 快照），保护期内手动快照
+#   （可能是坏配置）不会被选为回滚目标；快照失败由 core 中止应用，不退化旧快照。
+# - 回滚同时恢复快照的 data.json（与旧 config 对应的修改前数据，三方合并保留
+#   保护期内用户另改的项、凭据类字段保留当前值），否则周期核对 / 重启前按
+#   data.json 重新生成会把坏配置应用回来形成抖动循环；无修改前数据时靠
+#   「坏配置哈希抑制」阻止周期核对与重启生成重复应用同一份坏配置。
+# - 判定看后半程探测的成功比例与最近结果，探测铺满整个窗口并留宽限期，
+#   后半程恢复不误回滚、1/6 通过不算通；wait 过小按最短窗口执行。
+# - 回滚持重载锁并复查代次，重启后验证核心与连通性才报 rolled_back，
+#   空/损坏/校验不过的快照拒绝恢复，绝不把正式配置截成 0 字节。
+DEADMAN_MIN_WAIT = 30        # 保护窗口下限（秒）：wait 填太小核心还没重启完就判定，保护形同虚设
+DEADMAN_GRACE = 15           # 窗口到期后宽限（秒）：后半程刚恢复时多探几轮再决定，不误回滚
+DEADMAN_GRACE_INTERVAL = 2   # 宽限期探测间隔（秒）
+DEADMAN_VERIFY_TIMEOUT = 30  # 回滚重启后等核心 API 活过来的上限（秒）
+_HONK_SNAP_LOCK = threading.RLock()
+_HONK_DEADMAN_LOCK = threading.Lock()
+_HONK_DEADMAN = {"gen": 0, "until": 0, "state": "idle", "detail": "", "at": 0,
+                 "wait": 0, "sid": "", "verified_hash": "", "suppressed_hash": "",
+                 "suppressed_at": 0, "active": False}
+_DEADMAN_LOADED = [False]
+# 探测端点分属不同服务组（Google / YouTube / Cloudflare）：单组死节点或单端点
+# 故障不误回滚好配置；一轮里任一端点通即算出口通（deadman 防的是断网，不是单服务故障）
+_HONK_PROBE_URLS = ("https://www.gstatic.com/generate_204",
+                    "https://www.youtube.com/generate_204",
+                    "https://cp.cloudflare.com/generate_204")
+_PROXY_ENV_KEYS = {"http_proxy", "https_proxy", "all_proxy", "no_proxy", "ftp_proxy"}
+
+
+def _hash_bytes(raw):
+    return hashlib.sha256(raw or b"").hexdigest()
+
+
+def _hash_file(path):
+    try:
+        with open(path, "rb") as f:
+            return _hash_bytes(f.read())
+    except OSError:
+        return ""
+
+
+def _atomic_write_bytes(path, raw):
+    """同目录唯一临时文件（O_EXCL、0600、fsync）+ os.replace：并发恢复/写入不共用 tmp 路径"""
+    folder = os.path.dirname(os.path.abspath(path))
+    os.makedirs(folder, exist_ok=True)
+    tmp = None
+    for _ in range(20):
+        cand = f"{path}.tmp{os.getpid()}-{threading.get_ident()}-{time.time_ns()}"
+        try:
+            fd = os.open(cand, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            tmp = cand
+            break
+        except FileExistsError:
+            continue
+    if tmp is None:
+        raise OSError(f"无法创建临时文件：{path}")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(raw)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _deadman_file():
+    return os.path.join(PANEL_DIR, "honk_deadman.json")
+
+
+def _persist_deadman_locked():
+    """deadman 状态落盘（须持 _HONK_DEADMAN_LOCK）：面板重启后能提示保护中断/恢复，
+    verified / suppressed 哈希也不因重启丢失。写失败不拦主流程"""
+    try:
+        raw = json.dumps({k: _HONK_DEADMAN[k] for k in
+                          ("until", "state", "detail", "at", "wait", "sid",
+                           "verified_hash", "suppressed_hash", "suppressed_at")},
+                         ensure_ascii=False).encode()
+        _atomic_write_bytes(_deadman_file(), raw)
+    except Exception:
+        pass
+
+
+def _set_deadman(**kw):
+    with _HONK_DEADMAN_LOCK:
+        _HONK_DEADMAN.update(kw)
+        _HONK_DEADMAN["at"] = int(time.time())
+        _persist_deadman_locked()
+
+
+def _ensure_deadman_loaded():
+    """进程内首次用到 deadman 时读回落盘状态（verified/suppressed 哈希、上一轮状态）"""
+    if _DEADMAN_LOADED[0]:
+        return
+    _DEADMAN_LOADED[0] = True
+    try:
+        with open(_deadman_file(), encoding="utf-8") as f:
+            saved = json.load(f)
+    except (OSError, ValueError):
+        return
+    if not isinstance(saved, dict):
+        return
+    with _HONK_DEADMAN_LOCK:
+        if _HONK_DEADMAN["gen"] == 0 and _HONK_DEADMAN["state"] == "idle":
+            for k in ("until", "state", "detail", "at", "wait", "sid"):
+                if k in saved:
+                    _HONK_DEADMAN[k] = saved[k]
+            if _HONK_DEADMAN["state"] not in ("idle", "protecting", "ok", "rolled_back", "failed"):
+                _HONK_DEADMAN.update(state="idle", detail="", until=0)
+        for k in ("verified_hash", "suppressed_hash"):
+            if isinstance(saved.get(k), str) and saved[k] and not _HONK_DEADMAN[k]:
+                _HONK_DEADMAN[k] = saved[k]
+        try:
+            _HONK_DEADMAN["suppressed_at"] = int(saved.get("suppressed_at") or 0)
+        except (TypeError, ValueError):
+            pass
+
+
+def honk_suppressed_hash():
+    """已自动回滚过的坏配置哈希：周期核对/重启生成同一份配置时抑制重复应用（防抖动）"""
+    _ensure_deadman_loaded()
+    with _HONK_DEADMAN_LOCK:
+        return _HONK_DEADMAN["suppressed_hash"] or ""
+
+
+def honk_config_suppressed(text):
+    h = honk_suppressed_hash()
+    return bool(h) and _hash_bytes((text or "").encode()) == h
+
+
+def _safe_meta_time(v, fallback):
+    """meta.time 可能是字符串/浮点/列表/None（手改或旧版损坏）：安全转 int，不打崩列表与回滚"""
+    if isinstance(v, bool):
+        return fallback
+    try:
+        t = int(float(v))
+    except (TypeError, ValueError, OverflowError):
+        return fallback
+    return t if 0 < t < 4102444800 else fallback
+
+
+def _snap_meta(folder):
+    try:
+        with open(os.path.join(folder, "meta.json"), encoding="utf-8") as f:
+            meta = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return meta if isinstance(meta, dict) else {}
 
 
 def honk_snapshots():
-    """[{id, time, label}]，新到旧"""
+    """[{id, time, label, verified, has_config, data_matches_config}]，新到旧。畸形 meta 不崩"""
     base = _honk_snap_dir()
     out = []
-    try:
-        names = os.listdir(base)
-    except OSError:
-        return out
-    for name in names:
-        folder = os.path.join(base, name)
-        if not os.path.isdir(folder):
-            continue
+    with _HONK_SNAP_LOCK:
         try:
-            with open(os.path.join(folder, "meta.json"), encoding="utf-8") as f:
-                meta = json.load(f)
-        except (OSError, ValueError):
-            meta = {}
-        out.append({"id": name, "time": int(meta.get("time") or os.path.getmtime(folder)),
-                    "label": str(meta.get("label") or "")})
+            names = os.listdir(base)
+        except OSError:
+            return out
+        for name in names:
+            if name.startswith(".tmp"):
+                continue  # 正在写/写一半崩掉的临时快照目录，未发布不算快照
+            folder = os.path.join(base, name)
+            if not os.path.isdir(folder):
+                continue
+            meta = _snap_meta(folder)
+            try:
+                mtime = int(os.path.getmtime(folder))
+            except OSError:
+                mtime = 0
+            label = meta.get("label")
+            label = label if isinstance(label, str) else ""
+            try:
+                has_config = os.path.getsize(os.path.join(folder, "config.dae")) > 0
+            except OSError:
+                has_config = False
+            dmc = meta.get("data_matches_config")
+            if not isinstance(dmc, bool):
+                dmc = label != "重载前"  # 旧版「重载前」快照存的是新 data，与旧 config 不对应
+            out.append({"id": name, "time": _safe_meta_time(meta.get("time"), mtime),
+                        "label": label, "verified": meta.get("verified") is True,
+                        "has_config": has_config, "data_matches_config": dmc})
     out.sort(key=lambda x: (x["time"], x["id"]), reverse=True)
     return out
 
 
-def honk_snapshot_restore(sid):
-    """把快照的 config.dae 写回 HONK_CONF（data.json 不自动恢复，路径放在 msg 里）。返回 (ok, msg)"""
+def honk_snapshot(label="", data=None, data_matches_config=None, verified=None, bind=False):
+    """把当前 HONK_CONF + 面板数据存一份快照（保留最近 15 份），返回快照 id；失败抛异常。
+
+    data 给出时存这份数据（core 传修改前的 prev，与旧 config 对应），不给则复制
+    当前 data.json。data_matches_config 标明快照里的 data 是否与 config 对应
+    （周期核对等没有 prev 的重载传 False，回滚时不拿它覆盖 data.json）。
+    verified 不给时自动判定：config 哈希等于已确认连通的哈希，或从未有过
+    deadman 判定且当前不在保护期（长期稳定运行的旧配置）。"""
+    _ensure_deadman_loaded()
+    with _HONK_SNAP_LOCK:
+        base = _honk_snap_dir()
+        os.makedirs(base, exist_ok=True)
+        try:
+            with open(HONK_CONF, "rb") as f:
+                conf_raw = f.read()
+        except OSError:
+            conf_raw = b""
+        if data is not None:
+            if not isinstance(data, dict):
+                raise ValueError("快照数据不是 dict")
+            data_raw = json.dumps(data, ensure_ascii=False, indent=2).encode()
+            if data_matches_config is None:
+                data_matches_config = True
+        else:
+            try:
+                with open(DATA_FILE, "rb") as f:
+                    data_raw = f.read()
+            except OSError:
+                data_raw = b""
+            if data_matches_config is None:
+                data_matches_config = True
+        conf_hash = _hash_bytes(conf_raw) if conf_raw.strip() else ""
+        if verified is None:
+            with _HONK_DEADMAN_LOCK:
+                vh, st = _HONK_DEADMAN["verified_hash"], _HONK_DEADMAN["state"]
+            verified = bool(conf_hash) and (conf_hash == vh
+                                            or (not vh and st in ("idle", "ok")))
+        now = int(time.time())
+        sid = time.strftime("%Y%m%d-%H%M%S", time.localtime(now)) + f"-{now % 1000:03d}"
+        k = 2
+        while os.path.exists(os.path.join(base, sid)):
+            sid = f"{sid.rsplit('-', 1)[0]}-{now % 1000:03d}-{k}" if k == 2 else \\
+                sid.rsplit("-", 1)[0] + f"-{k}"
+            k += 1
+        tmp_dir = os.path.join(base, f".tmp-{sid}-{os.getpid()}-{threading.get_ident()}-{time.time_ns()}")
+        os.makedirs(tmp_dir)
+        try:
+            os.chmod(tmp_dir, 0o700)
+            _atomic_write_bytes(os.path.join(tmp_dir, "config.dae"), conf_raw)
+            _atomic_write_bytes(os.path.join(tmp_dir, "data.json"), data_raw)
+            meta = {"id": sid, "time": now, "label": str(label or ""),
+                    "verified": bool(verified), "has_config": bool(conf_raw.strip()),
+                    "has_data": bool(data_raw.strip()),
+                    "data_matches_config": bool(data_matches_config),
+                    "config_sha256": conf_hash}
+            _atomic_write_bytes(os.path.join(tmp_dir, "meta.json"),
+                                json.dumps(meta, ensure_ascii=False).encode())
+            os.rename(tmp_dir, os.path.join(base, sid))  # 写齐才发布：列表/回滚看不到半份快照
+        except BaseException:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            raise
+        if bind:  # 应用前快照创建即绑定：deadman 正式启动前的修剪也不许删掉回滚目标
+            with _HONK_DEADMAN_LOCK:
+                _HONK_DEADMAN["sid"] = sid
+        # 修剪：保留最近 15 份，但 deadman 已绑定的回滚目标与最新 verified 快照不删
+        snaps = honk_snapshots()
+        with _HONK_DEADMAN_LOCK:
+            bound = _HONK_DEADMAN["sid"]
+        protected = {bound} if bound else set()
+        for s in snaps:
+            if s["verified"]:
+                protected.add(s["id"])
+                break
+        for old in snaps[15:]:
+            if old["id"] not in protected:
+                shutil.rmtree(os.path.join(base, old["id"]), ignore_errors=True)
+        for name in os.listdir(base):  # 清理崩溃遗留的临时快照目录（1 小时前的）
+            if name.startswith(".tmp"):
+                p = os.path.join(base, name)
+                try:
+                    if time.time() - os.path.getmtime(p) > 3600:
+                        shutil.rmtree(p, ignore_errors=True)
+                except OSError:
+                    pass
+        return sid
+
+
+# 回滚恢复 data 时保留当前值的字段：凭据/设备/系统类不随快照回退（旧密码、旧 token
+# 带回来会把人锁在门外），与配置快照 HISTORY_SKIP 同口径再加凭据项
+_SNAP_DATA_KEEP = {"panel_password", "password", "pw_hash", "pw_default", "tg_token"}
+
+
+def _restore_snapshot_data(snap_data, applied):
+    """把快照 data 合并回 data.json。applied 是坏配置应用时的数据：三方合并只退回
+    这次改过、且当前仍等于 applied 的项，保护期内用户另改的保留。返回说明文本"""
+    try:
+        with open(DATA_FILE, encoding="utf-8") as f:
+            cur = json.load(f)
+        if not isinstance(cur, dict):
+            cur = {}
+    except (OSError, ValueError):
+        cur = {}
+    try:
+        from .data import HISTORY_SKIP
+        keep = set(HISTORY_SKIP) | _SNAP_DATA_KEEP
+    except Exception:
+        keep = set(_SNAP_DATA_KEEP)
+    out = dict(cur)
+    if isinstance(applied, dict):
+        for key in set(snap_data) | set(applied) | set(cur):
+            if key in keep:
+                continue
+            if cur.get(key, None) == applied.get(key, None) and (key in cur) == (key in applied):
+                if key in snap_data:
+                    out[key] = snap_data[key]
+                else:
+                    out.pop(key, None)
+            # 当前值已不同于 applied：保护期内用户改过，保留当前
+    else:
+        for key, val in snap_data.items():
+            if key not in keep:
+                out[key] = val
+    _atomic_write_bytes(DATA_FILE, json.dumps(out, ensure_ascii=False, indent=2).encode())
+    try:  # 让 data.load() 缓存失效，周期核对立刻按恢复后的数据生成
+        from . import data as _dm
+        with _dm.LOCK:
+            _dm._DATA_GEN[0] += 1
+            _dm._DATA_CACHE.pop("v", None)
+            _dm._CONFIG_VERSION[0] += 1
+    except Exception:
+        pass
+    return "已恢复快照里的面板数据（data.json）"
+
+
+def honk_snapshot_restore(sid, restore_data=False, applied=None):
+    """把快照 config.dae 写回 HONK_CONF；restore_data 时同时恢复快照 data.json
+    （deadman 回滚用，防周期核对按坏 data 重新应用）。返回 (ok, msg)。
+    空/损坏/哈希对不上/核心校验不过的快照拒绝恢复，正式配置原样不动"""
     sid = str(sid or "")
-    if not re.fullmatch(r"[A-Za-z0-9_.\\-]+", sid) or sid in (".", ".."):
+    if not re.fullmatch(r"[A-Za-z0-9_.\\-]+", sid) or sid in (".", "..") or sid.startswith(".tmp"):
         return False, "快照 id 无效"
     folder = os.path.join(_honk_snap_dir(), sid)
-    src = os.path.join(folder, "config.dae")
-    if not os.path.isfile(src):
-        return False, f"快照 {sid} 不存在"
-    try:
-        os.makedirs(os.path.dirname(os.path.abspath(HONK_CONF)), exist_ok=True)
-        tmp = HONK_CONF + f".tmp{os.getpid()}"
-        shutil.copy2(src, tmp)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, HONK_CONF)
-    except OSError as e:
-        return False, f"恢复快照失败：{e}"
+    with _HONK_SNAP_LOCK:
+        meta = _snap_meta(folder)
+        src = os.path.join(folder, "config.dae")
+        try:
+            with open(src, "rb") as f:
+                conf_raw = f.read()
+        except OSError:
+            return False, f"快照 {sid} 不存在"
+        if not conf_raw.strip():
+            return False, f"快照 {sid} 的 config.dae 为空，拒绝恢复（正式配置未动）"
+        want_hash = meta.get("config_sha256")
+        if isinstance(want_hash, str) and want_hash and _hash_bytes(conf_raw) != want_hash:
+            return False, f"快照 {sid} 的 config.dae 哈希对不上（已损坏），拒绝恢复"
+        snap_data, data_note = None, ""
+        if restore_data:
+            dmc = meta.get("data_matches_config")
+            if dmc is False or (not isinstance(dmc, bool) and meta.get("label") == "重载前"):
+                data_note = "快照无修改前面板数据，未恢复 data.json（靠抑制重复应用防抖动）"
+            else:
+                try:
+                    with open(os.path.join(folder, "data.json"), "rb") as f:
+                        data_raw = f.read()
+                except OSError:
+                    data_raw = b""
+                if not data_raw.strip():
+                    data_note = "快照里面板数据为空，未恢复 data.json"
+                else:
+                    try:
+                        snap_data = json.loads(data_raw.decode("utf-8"))
+                    except (ValueError, UnicodeDecodeError):
+                        return False, f"快照 {sid} 的 data.json 已损坏，拒绝恢复（正式配置未动）"
+                    if not isinstance(snap_data, dict) or not snap_data:
+                        return False, f"快照 {sid} 的 data.json 不是有效的面板数据，拒绝恢复"
+        if os.path.isfile(HONK_BIN):  # 恢复前用核心校验一遍：坏快照不许替换正在跑的配置
+            ok, err = check_honk_config(src)
+            if not ok:
+                return False, f"快照 {sid} 未通过 honk-core 校验，拒绝恢复：{err[:200]}"
+        try:
+            if snap_data is not None:
+                data_note = _restore_snapshot_data(snap_data, applied)
+            _atomic_write_bytes(HONK_CONF, conf_raw)
+        except OSError as e:
+            return False, f"恢复快照失败：{e}" + (f"（{data_note}）" if data_note else "")
+    if restore_data:
+        return True, f"已恢复 honk 配置快照 {sid} 到 {HONK_CONF}；{data_note}"
     return True, (f"已恢复 honk 配置快照 {sid} 到 {HONK_CONF}；"
                   f"快照里的面板数据在 {os.path.join(folder, 'data.json')}（未自动恢复，需要时手动导入）")
 
 
-_HONK_DEADMAN = {"gen": 0, "until": 0, "state": "idle", "detail": "", "at": 0}
-
-
 def honk_deadman_state():
-    """断网自动回滚状态（UI 提示用）：protecting 保护中 / ok 已确认连通 / rolled_back 已回滚 / idle"""
+    """断网自动回滚状态（UI 提示用）：protecting 保护中 / ok 已确认连通 /
+    rolled_back 已回滚并验证 / failed 回滚失败或保护中断 / idle。
+    面板重启后保护线程已消失：窗口还没过就恢复保护，已过则明确报中断，不假装还在保护"""
+    _ensure_deadman_loaded()
     with _HONK_DEADMAN_LOCK:
-        return {k: _HONK_DEADMAN[k] for k in ("until", "state", "detail", "at")}
+        st = {k: _HONK_DEADMAN[k] for k in ("until", "state", "detail", "at", "wait", "sid")}
+        active = _HONK_DEADMAN["active"]
+    now = time.time()
+    if st["state"] == "protecting" and active and now > (st["until"] or 0) + DEADMAN_GRACE + 180:
+        _set_deadman(state="failed", active=False, until=0,
+                     detail="断网回滚保护超时未完成（探测/回滚线程异常），未确认连通，请检查核心与网络")
+        st.update(state="failed", until=0,
+                  detail="断网回滚保护超时未完成（探测/回滚线程异常），未确认连通，请检查核心与网络")
+        return st
+    if st["state"] == "protecting" and not active:
+        remain = int((st["until"] or 0) - now)
+        if remain > 5 and st["sid"]:
+            # 面板重启后窗口还没过：按剩余时间恢复保护（applied 数据已丢，恢复 data 走整份合并）
+            try:
+                from .data import load
+                d = load()
+            except Exception:
+                d = {}
+            with _HONK_DEADMAN_LOCK:
+                _HONK_DEADMAN["gen"] += 1
+                gen = _HONK_DEADMAN["gen"]
+                _HONK_DEADMAN.update(active=True,
+                                     detail=f"面板重启后已恢复断网回滚保护（剩余 {remain} 秒，回滚目标快照 {st['sid']}）")
+                _persist_deadman_locked()
+            mode = str(d.get("mode") or "rule").lower()
+            threading.Thread(target=_deadman_run,
+                             args=(gen, remain, remain, str(d.get("secret") or ""),
+                                   mode if mode in ("rule", "global", "direct") else "rule",
+                                   None, st["sid"]),
+                             daemon=True, name="honk-deadman").start()
+            st["detail"] = f"面板重启后已恢复断网回滚保护（剩余 {remain} 秒，回滚目标快照 {st['sid']}）"
+            return st
+        _set_deadman(state="failed", active=False, until=0,
+                     detail="面板重启，断网回滚保护已中断且未自动回滚，请检查连通性（不通时可在下方手动回滚快照）")
+        st.update(state="failed", until=0,
+                  detail="面板重启，断网回滚保护已中断且未自动回滚，请检查连通性（不通时可在下方手动回滚快照）")
+    return st
 
 
-def _honk_probe_subprocess(timeout=6):
+def _honk_probe_subprocess(timeout=6, round_no=0, urls=None):
     """独立子进程连通性探测（hl-probe 思路）：面板进程本身可能被 honk 的进程直连规则绕过，
-    在面板里测 generate_204 会误报；子进程流量按普通客户端走分流，测的才是真出口。"""
+    在面板里测 generate_204 会误报；子进程流量按普通客户端走分流，测的才是真出口。
+    一轮依次试多个不同服务组的端点（轮次间轮换顺序），任一通即算通；
+    子进程清掉代理环境变量并禁用 urllib 代理，免得继承的 http_proxy 把探测带偏"""
+    urls = list(urls or _HONK_PROBE_URLS)
+    if urls:
+        k = round_no % len(urls)
+        urls = urls[k:] + urls[:k]
+    per = max(2, int(timeout) // max(1, len(urls)))
     code = ("import urllib.request,sys;"
-            "req=urllib.request.Request('https://www.gstatic.com/generate_204',method='HEAD');"
-            "r=urllib.request.urlopen(req,timeout=5);sys.exit(0 if r.status in (200,204) else 1)")
+            "op=urllib.request.build_opener(urllib.request.ProxyHandler({}));"
+            "t=float(sys.argv[1]);"
+            "\\nfor u in sys.argv[2:]:"
+            "\\n try:"
+            "\\n  r=op.open(urllib.request.Request(u,method='HEAD'),timeout=t)"
+            "\\n  sys.exit(0 if r.status in (200,204) else 1)"
+            "\\n except Exception: pass"
+            "\\nsys.exit(1)")
+    env = {k: v for k, v in os.environ.items() if k.lower() not in _PROXY_ENV_KEYS}
     try:
         import sys as _sys
-        r = subprocess.run([_sys.executable, "-c", code], timeout=timeout,
+        r = subprocess.run([_sys.executable, "-c", code, str(per)] + urls,
+                           timeout=timeout + 3, env=env,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return r.returncode == 0
     except Exception:
         return False
-_HONK_DEADMAN_LOCK = threading.Lock()
 
 
 def _honk_core_alive(secret=""):
@@ -7564,74 +8168,246 @@ def _honk_core_alive(secret=""):
         req = urllib.request.Request(f"http://127.0.0.1:{CTRL_PORT}/version")
         if secret:
             req.add_header("Authorization", "Bearer " + secret)
-        with urllib.request.urlopen(req, timeout=3) as r:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=3) as r:
             return r.status == 200
     except Exception:
         return False
 
 
-def honk_deadman(d=None):
-    """应用新配置成功后调用：后台等 deadman 秒，期间周期检查核心 Clash API 与面板端口；
-    到期核心仍不通就恢复最近一份快照并重启核心。重复调用只保留最新一次（代次计数）"""
+def _honk_manual_stop():
+    try:
+        from .notify import WD
+        return bool(WD.get("manual_stop"))
+    except Exception:
+        return False
+
+
+def _honk_deadman_decide(results, core_ok, wait, mode="rule"):
+    """判定是否连通 → (ok, 说明)。results=[(距开始秒数, 是否通)]。
+    看后半程样本：最近两轮都通（后半程恢复）或成功比例≥2/3 且最近一轮通才算通；
+    累计 1/6 通过、样本太少都不算通。核心 API 不通直接判不通"""
+    if not core_ok:
+        return False, "核心 Clash API 不通"
+    second = [ok for t, ok in results if t >= wait / 2]
+    pool = second if len(second) >= 2 else [ok for _t, ok in results][-3:]
+    oks = sum(1 for ok in pool if ok)
+    note = f"后半程探测 {oks}/{len(pool)} 通过"
+    if mode == "direct":
+        note += "（直连模式：仅确认直连与核心，代理出口未验证，恢复代理模式时会重新保护）"
+    if not pool:
+        return False, "无连通性探测样本"
+    if len(pool) >= 2 and pool[-1] and pool[-2]:
+        return True, note
+    if pool[-1] and oks * 3 >= len(pool) * 2 and oks >= 2:
+        return True, note
+    return False, note
+
+
+def _deadman_finish(gen, state, detail, **kw):
+    with _HONK_DEADMAN_LOCK:
+        if _HONK_DEADMAN["gen"] != gen:
+            return False  # 已有更新的一次应用，旧线程不许覆盖新状态
+        _HONK_DEADMAN.update(state=state, detail=detail, active=False, until=0, **kw)
+        _HONK_DEADMAN["at"] = int(time.time())
+        _persist_deadman_locked()
+        return True
+
+
+def _deadman_rollback(gen, sid, applied, secret, mode, wait, why):
+    """执行回滚：持重载锁与用户保存串行，锁内复查代次；恢复 config+data 后重启
+    并验证核心 API 与连通性，全部确认才报 rolled_back，任一步失败如实报 failed"""
+    if not sid:
+        log_err("honk 断网回滚", f"新配置应用 {wait} 秒后仍不通（{why}），且没有绑定快照可恢复")
+        _deadman_finish(gen, "failed", f"新配置不通（{why}）且无绑定快照可恢复，请手动检查")
+        return
+    try:
+        from .core import RELOAD_LOCK
+    except Exception:
+        RELOAD_LOCK = None
+    locked = RELOAD_LOCK.acquire(timeout=120) if RELOAD_LOCK is not None else True
+    if not locked:
+        _deadman_finish(gen, "failed", "回滚等待重载锁超时，未执行回滚，请手动回滚快照")
+        return
+    try:
+        with _HONK_DEADMAN_LOCK:
+            if _HONK_DEADMAN["gen"] != gen:
+                return  # 用户已应用更新的配置，旧回滚作废，不覆盖手动修复
+        if _honk_manual_stop():
+            _deadman_finish(gen, "ok", "用户已手动停止核心，断网回滚保护已取消（未重启核心）")
+            return
+        bad_hash = _hash_file(HONK_CONF)
+        if bad_hash:  # 先抑制同一坏配置被周期核对/重启生成重复应用，再恢复
+            _set_deadman(suppressed_hash=bad_hash, suppressed_at=int(time.time()))
+        ok, msg = honk_snapshot_restore(sid, restore_data=True, applied=applied)
+        if not ok:
+            log_err("honk 断网回滚", f"新配置应用 {wait} 秒后仍不通（{why}），恢复快照 {sid} 失败：{msg}")
+            _deadman_finish(gen, "failed", f"新配置不通（{why}），自动回滚失败：{msg}")
+            return
+        code, out = -1, ""
+        try:
+            from .sysopt import svc_restart
+            code, out = svc_restart(timeout=90, why="honk 断网自动回滚",
+                                    cancel=_honk_manual_stop)
+        except Exception as e:
+            out = str(e)
+            log_err("honk 断网回滚重启", e)
+        core_ok, probe_ok, probes = False, False, 0
+        if code == 0:
+            deadline = time.time() + DEADMAN_VERIFY_TIMEOUT
+            while time.time() < deadline:
+                if _honk_core_alive(secret):
+                    core_ok = True
+                    break
+                time.sleep(min(1, max(0.05, deadline - time.time())))
+            if core_ok:
+                for rn in range(2):
+                    probes += 1
+                    if _honk_probe_subprocess(round_no=rn):
+                        probe_ok = True
+                        break
+        if code != 0 and _honk_manual_stop():
+            _deadman_finish(gen, "ok",
+                            f"已恢复快照 {sid} 的配置与面板数据，用户已手动停止核心，未重启核心")
+            return
+        if code != 0 or not core_ok or not probe_ok:
+            detail = (f"已恢复快照 {sid} 的配置与面板数据，但核心重启/验证未确认"
+                      f"（重启码 {code}，核心{'活' if core_ok else '不通'}，连通性探测 "
+                      f"{'通' if probe_ok else '不通'}），未假报回滚成功，请手动检查核心"
+                      + (f"：{str(out)[-160:]}" if out else ""))
+            log_err("honk 断网回滚", f"新配置应用 {wait} 秒后仍不通（{why}），{detail}；{msg}")
+            _deadman_finish(gen, "failed", detail)
+            return
+        log_err("honk 断网回滚",
+                f"新配置应用 {wait} 秒后仍不通（{why}），已自动回滚到快照 {sid} 并验证通过；{msg}")
+        _deadman_finish(gen, "rolled_back",
+                        f"已自动回滚到快照 {sid} 并验证核心与连通性通过；{msg}；"
+                        "同一坏配置的自动应用已抑制，手动保存可重试",
+                        verified_hash=_hash_file(HONK_CONF))
+    finally:
+        if RELOAD_LOCK is not None and locked:
+            RELOAD_LOCK.release()
+
+
+def _deadman_run(gen, wait, wait_raw, secret, mode, applied, sid):
+    try:
+        start = time.time()
+        deadline = start + wait
+        interval = min(60.0, max(0.25, wait / 8.0))  # 探测铺满整个窗口，不在前半程耗尽
+        results, round_no = [], 0
+        while time.time() < deadline:
+            with _HONK_DEADMAN_LOCK:
+                if _HONK_DEADMAN["gen"] != gen:
+                    return
+            if _honk_manual_stop():
+                _deadman_finish(gen, "ok", "用户已手动停止核心，断网回滚保护已取消（未回滚、未重启核心）")
+                return
+            ok = _honk_probe_subprocess(round_no=round_no)
+            results.append((time.time() - start, ok))
+            round_no += 1
+            elapsed = time.time() - start
+            if elapsed >= wait / 2 and len(results) >= 2 and results[-1][1] and results[-2][1] \\
+                    and _honk_core_alive(secret):
+                _deadman_finish(gen, "ok",
+                                f"核心正常，{_honk_deadman_decide(results, True, wait, mode)[1]}",
+                                verified_hash=_hash_file(HONK_CONF), suppressed_hash="")
+                return
+            nxt = start + round_no * interval
+            time.sleep(max(0.05, min(nxt - time.time(), deadline - time.time())))
+        core_ok = _honk_core_alive(secret)
+        ok, why = _honk_deadman_decide(results, core_ok, wait, mode)
+        grace_end = time.time() + DEADMAN_GRACE
+        while not ok and time.time() < grace_end:
+            with _HONK_DEADMAN_LOCK:
+                if _HONK_DEADMAN["gen"] != gen:
+                    return
+            if _honk_manual_stop():
+                _deadman_finish(gen, "ok", "用户已手动停止核心，断网回滚保护已取消（未回滚、未重启核心）")
+                return
+            if not core_ok:
+                time.sleep(min(1, max(0.05, grace_end - time.time())))
+                core_ok = _honk_core_alive(secret)
+                ok, why = _honk_deadman_decide(results, core_ok, wait, mode)
+                continue
+            results.append((time.time() - start, _honk_probe_subprocess(round_no=round_no)))
+            round_no += 1
+            ok, why = _honk_deadman_decide(results, core_ok, wait, mode)
+            if not ok:
+                time.sleep(min(DEADMAN_GRACE_INTERVAL, max(0.05, grace_end - time.time())))
+        if ok:
+            _deadman_finish(gen, "ok", f"核心正常，{why}",
+                            verified_hash=_hash_file(HONK_CONF), suppressed_hash="")
+            return
+        _deadman_rollback(gen, sid, applied, secret, mode, wait, why)
+    except Exception as e:
+        log_err("honk 断网回滚保护", e)
+        _deadman_finish(gen, "failed", f"断网回滚保护线程异常，未确认连通：{e}")
+
+
+def honk_deadman(d=None, snapshot_id=None):
+    """应用新配置成功后调用：后台在保护窗口内周期探测（独立子进程多端点），
+    到期仍不通就回滚到应用时绑定的快照（config+data）并重启验证。
+    snapshot_id 是应用前快照（core 传）；未验证的快照自动退到最新 verified 快照。
+    返回实际保护秒数（0=已关闭；填太小按 DEADMAN_MIN_WAIT 执行）。重复调用只保留最新一次"""
+    _ensure_deadman_loaded()
     if d is None:
         try:
             from .data import load
             d = load()
         except Exception:
             d = {}
-    hc = honk_cfg(d)
-    wait = hc["deadman"]
+    if not isinstance(d, dict):
+        d = {}
+    wait_raw = honk_cfg(d)["deadman"]
     secret = str(d.get("secret") or "")
+    mode = str(d.get("mode") or "rule").lower()
+    if mode not in ("rule", "global", "direct"):
+        mode = "rule"
     with _HONK_DEADMAN_LOCK:
         _HONK_DEADMAN["gen"] += 1
         gen = _HONK_DEADMAN["gen"]
-    if wait <= 0:
-        return
-
-    def _run():
-        deadline = time.time() + wait
+    if wait_raw <= 0:
+        # 关闭保护也要取消上一轮并清状态：以前 state 永久停在 protecting
+        # 用户明确应用且关保护：同一坏配置的抑制一并解除，由用户负责
         with _HONK_DEADMAN_LOCK:
-            _HONK_DEADMAN.update(until=int(deadline), state="protecting", detail="", at=int(time.time()))
-        probes = oks = 0
-        while time.time() < deadline:
-            with _HONK_DEADMAN_LOCK:
-                if _HONK_DEADMAN["gen"] != gen:
-                    return  # 已有更新的一次应用，这次作废
-            if _honk_core_alive(secret) and probes < 6:
-                probes += 1
-                if _honk_probe_subprocess():
-                    oks += 1
-                    if oks >= 1 and time.time() > deadline - wait / 2:
-                        break  # 后半程确认连通即可提前结束保护
-            time.sleep(min(5, max(0.1, deadline - time.time())))
-        with _HONK_DEADMAN_LOCK:
-            if _HONK_DEADMAN["gen"] != gen:
-                return
-        core_ok = _honk_core_alive(secret)
-        if core_ok and (oks > 0 or probes < 3):
-            # 核心活着且探通过（或探测样本太少不误判）：不回滚
-            with _HONK_DEADMAN_LOCK:
-                _HONK_DEADMAN.update(state="ok", detail=f"核心正常，连通性探测 {oks}/{probes} 通过", at=int(time.time()))
-            return
-        snaps = honk_snapshots()
-        if not snaps:
-            log_err("honk 断网回滚", f"新配置应用 {wait} 秒后仍不通（核心{'活' if core_ok else '死'}，探测 {oks}/{probes}），且没有快照可恢复")
-            with _HONK_DEADMAN_LOCK:
-                _HONK_DEADMAN.update(state="failed", detail="不通且无快照可恢复", at=int(time.time()))
-            return
-        ok, msg = honk_snapshot_restore(snaps[0]["id"])
-        log_err("honk 断网回滚", f"新配置应用 {wait} 秒后仍不通（核心{'活' if core_ok else '死'}，探测 {oks}/{probes}），自动恢复最近快照：{msg}")
-        with _HONK_DEADMAN_LOCK:
-            _HONK_DEADMAN.update(state="rolled_back" if ok else "failed",
-                                 detail=f"已自动回滚到快照 {snaps[0]['id']}" if ok else msg, at=int(time.time()))
-        if ok:
-            try:
-                from .sysopt import svc_restart
-                svc_restart(timeout=90, why="honk 断网自动回滚")
-            except Exception as e:
-                log_err("honk 断网回滚重启", e)
-
-    threading.Thread(target=_run, daemon=True, name="honk-deadman").start()
+            if _HONK_DEADMAN["gen"] == gen:  # 已被更新的一次应用 supersede 时不覆盖其状态
+                _HONK_DEADMAN.update(state="idle", detail="断网回滚保护已关闭（0 秒）",
+                                     until=0, wait=0, sid="", active=False,
+                                     suppressed_hash="", at=int(time.time()))
+                _persist_deadman_locked()
+        return 0
+    wait = max(wait_raw, DEADMAN_MIN_WAIT)
+    snaps = honk_snapshots()
+    bound = None
+    if snapshot_id:
+        cur = next((s for s in snaps if s["id"] == snapshot_id), None)
+        if cur is not None and cur["verified"] and cur["has_config"]:
+            bound = cur
+        else:
+            bound = next((s for s in snaps if s["verified"] and s["has_config"]
+                          and (cur is None or s["time"] <= cur["time"])), None) or cur
+    else:
+        bound = next((s for s in snaps if s["verified"] and s["has_config"]), None) \\
+            or (snaps[0] if snaps else None)
+    sid = bound["id"] if bound else ""
+    detail = f"{wait} 秒保护中，回滚目标快照 {sid or '无（不通时无法自动回滚）'}"
+    if bound is not None and not bound["verified"]:
+        detail += "（该快照未验证，无 verified 快照可退）"
+    if wait_raw < wait:
+        detail += f"；设置的 {wait_raw} 秒太短，已按最短 {wait} 秒保护"
+    if mode == "direct":
+        detail += "；直连模式仅确认直连与核心，代理出口未验证"
+    with _HONK_DEADMAN_LOCK:
+        if _HONK_DEADMAN["gen"] != gen:
+            return wait  # 已有更新的一次应用接管保护，这次不启动旧线程
+        _HONK_DEADMAN.update(state="protecting", detail=detail,
+                             until=int(time.time() + wait), wait=wait, sid=sid,
+                             active=True, at=int(time.time()))
+        _persist_deadman_locked()
+    threading.Thread(target=_deadman_run,
+                     args=(gen, wait, wait_raw, secret, mode, d, sid),
+                     daemon=True, name="honk-deadman").start()
+    return wait
 '''
 _SRC['shunt.core'] = '''"""核心交互（honk 专用版）：写 config.dae → honk-core 校验 → 热重载核心（失败回退重启），失败回滚 data.json。"""
 import itertools, json, os, re, signal, threading, time
@@ -7641,7 +8417,7 @@ from .errlog import log_err
 from .corehttp import core, core_json
 from .data import config_version, load, read_json, save
 from .groups import provider_nodes
-from .honk import HONK_CONF, build_honk, check_honk_config, honk_deadman, honk_geo_sync, honk_snapshot, write_honk_config
+from .honk import HONK_CONF, build_honk, check_honk_config, honk_config_suppressed, honk_deadman, honk_geo_sync, honk_snapshot, write_honk_config
 from .sysopt import core_procs, svc_restart
 from .notify import WD, core_alive, core_proc_alive
 
@@ -8275,6 +9051,8 @@ def _reload_core(prev, force=False):
     clean_stale_tmp()
     tmp = None
     unchanged = False
+    suppressed = False
+    snapshot_sid = None
     applied = None
     try:
         for i in range(RELOAD_TRIES):
@@ -8310,11 +9088,26 @@ def _reload_core(prev, force=False):
                     tmp = None
                     unchanged = True
                     break
+                if prev is None and not force and honk_config_suppressed(_text):
+                    # 周期核对/自动更新生成的结果正是 deadman 已回滚的坏配置：
+                    # 不重复应用形成抖动循环；手动保存（带 prev）/强制重载可重试
+                    os.remove(tmp)
+                    tmp = None
+                    suppressed = True
+                    break
                 if os.path.isfile(HONK_CONF):
                     try:
-                        honk_snapshot("重载前")  # 替换前快照旧 config.dae，deadman 才能恢复上一份可用配置
+                        # 替换前快照旧 config.dae + 修改前 data（prev），deadman 绑定这份
+                        # 快照回滚；无 prev（周期核对等）时 data 与旧 config 不对应，如实标记
+                        snapshot_sid = honk_snapshot("重载前", data=prev,
+                                                     data_matches_config=prev is not None,
+                                                     bind=True)
                     except Exception as e:
+                        # 快照失败不吞掉退化到旧快照：中止应用，旧配置继续运行
                         log_err("honk 配置快照", e)
+                        if prev is not None:
+                            _revert_data(prev, applied)
+                        return False, f"应用前快照失败，未应用新配置（旧配置继续运行）：{e}"
                 os.replace(tmp, HONK_CONF)
                 tmp = None
                 break
@@ -8327,6 +9120,8 @@ def _reload_core(prev, force=False):
     if unchanged:
         sync_mode()  # 配置没变也要对账模式：恢复备份/改模式后核心模式可能还停在旧值（以前这条路不 sync，分叉不自愈）
         return True, "配置无变化，未重载核心（连接不中断）"
+    if suppressed:
+        return True, "生成结果是上次应用不通、已自动回滚的配置，周期核对不再重复应用（手动保存或强制重载可重试）"
     if WD["manual_stop"]:  # 用户手动停止了核心：只写配置，不替用户把核心拉起来
         return True, "配置已保存；核心已手动停止，下次启动时生效"
     retest_soon()
@@ -8334,8 +9129,9 @@ def _reload_core(prev, force=False):
     hup = "force" if force else _hup()
     if hup == "applied":
         sync_mode()  # 热重载成功路径以前不 sync：模式分叉只能等下次完整重启才自愈
-        honk_deadman()
-        return True, "honk 配置已热重载（连接不中断，60 秒断网自动回滚保护中）"
+        wait_s = honk_deadman(snapshot_id=snapshot_sid)
+        return True, "honk 配置已热重载（连接不中断，" + \\
+            (f"{wait_s} 秒断网自动回滚保护中）" if wait_s else "断网回滚保护已关闭）")
     svc_restart(timeout=90, why="应用新配置：" + {"force": "要求完整重启", "lowmem": "内存不够热重载",
                                                   "rejected": "核心拒绝热重载", "nosig": "核心未运行",
                                                   "timeout": "热重载未确认"}.get(hup, hup))
@@ -8350,11 +9146,12 @@ def _reload_core(prev, force=False):
             return False, "honk 启动失败，已撤销本次修改（完整日志见核心日志）"
         return False, "honk 30 秒内未响应（完整日志见核心日志）"
     sync_mode()
-    honk_deadman()
+    wait_s = honk_deadman(snapshot_id=snapshot_sid)
     why = {"rejected": "本次改动含核心的重启级设置（如升级后首次应用、接口 / 原生接口设置变化），核心拒绝热重载，已完整重启一次，现有连接会重连",
            "lowmem": "可用内存不够热重载，已完整重启一次，现有连接会重连",
            "timeout": "热重载未确认，已完整重启一次，现有连接会重连"}.get(hup)
-    return True, "honk 配置已重载" + (f"：{why}" if why else "") + "（60 秒断网自动回滚保护中）"
+    return True, "honk 配置已重载" + (f"：{why}" if why else "") + \\
+        (f"（{wait_s} 秒断网自动回滚保护中）" if wait_s else "（断网回滚保护已关闭）")
 
 
 _CORE_MODE_CACHE = {"t": 0.0, "v": None}
@@ -17822,11 +18619,22 @@ class NodesAPI:
             return self.send(400, {"message": "不支持切换策略的组：" + tag})
         warnings = []
         clear = bool(b.get("clear"))  # 取消固定节点（回到组内第一个 / 自动）
-        exit_node = str(b["exit"])[:200] if "exit" in b and b["exit"] is not None else None  # 组 exit 落地节点名，空串=清除
+        exit_node = str(b["exit"]).strip()[:200] if "exit" in b and b["exit"] is not None else None  # 组 exit 落地节点名，空串=清除
         if exit_node:
-            _names = all_node_names(load())
-            if _names and exit_node not in _names:
+            _d_exit = load()
+            _names = all_node_names(_d_exit)
+            if not _names:
+                return self.send(400, {"message": "当前没有可用节点，exit 落地无法设置（先加节点/订阅）"})
+            if exit_node not in _names:
+                from .honk import honk_group_tags
+                if exit_node in honk_group_tags(_d_exit) or exit_node in ("proxy", "auto", "manual", "streaming", "other"):
+                    return self.send(400, {"message": f"exit 只能填节点名，不能填组名：{exit_node}"})
                 return self.send(400, {"message": f"exit 落地节点不存在：{exit_node}"})
+            _members_exit = builtin_member_names(_d_exit, _names)
+            if tag in _members_exit and not _members_exit[tag]:
+                return self.send(400, {"message": f"组 {tag} 当前没有成员（地区无节点或范围为空），exit 落地设置了也不会生成，已拒绝保存"})
+            if str(b.get("node") or "").strip() == exit_node:
+                return self.send(400, {"message": "exit 落地节点与固定节点相同（自指成环），请换一个落地节点或取消固定"})
             warnings.append("exit 落地已设置：该组选中节点后再经落地节点出去（链式两跳），UDP 需落地节点支持")
         node = str(b.get("node") or "")[:200]
         d0 = load()
@@ -17915,7 +18723,9 @@ class NodesAPI:
         label = {"selector": "手动选择", "urltest": "最低延迟", "fallback": "故障转移",
                  "loadbalance": "负载均衡（逐连接轮询）", "score": "智能评分"}[eff_pol]
         if ok:
-            warnings += [w for w in last_warnings() if ("负载均衡" in w or "固定" in w) and w not in warnings]
+            warnings += [w for w in last_warnings()
+                         if any(k in w for k in ("负载均衡", "固定", "exit", "代理链", "智能评分", "beta.8", "空闲暂停"))
+                         and w not in warnings]
         return self.send(200 if ok else 500,
                          {"message": f"策略已切换为{label}" + (f"（{scope}）" if tag == "proxy" and scope else "") if ok else msg,
                           "warnings": warnings, "policy": pol, "effective_policy": eff_pol,
@@ -19095,6 +19905,7 @@ class SysAPI:
     def api_honk_preset_post(self, m, p, b, q):
         from .honk import HONK_SCENARIOS, SC_EXTRA_KEYS, SC_TARGET_KEYS, SVC_KEYS, _sc_extra, _sc_order, _svc_sets, honk_cfg
         cur = honk_cfg(load())
+        warnings = []
         if "preset" in b:
             cur["preset"] = bool(b["preset"])
         sc = b.get("scenarios")
@@ -19131,9 +19942,19 @@ class SysAPI:
         if "tcp_udp_affinity" in b:
             cur["tcp_udp_affinity"] = bool(b["tcp_udp_affinity"])
         if isinstance(b.get("chains"), list):
-            cur["chains"] = [{"name": str(c.get("name") or "")[:60],
-                              "hops": [str(h)[:200] for h in (c.get("hops") or []) if isinstance(h, str) and h.strip()][:4]}
-                             for c in b["chains"] if isinstance(c, dict) and str(c.get("name") or "").strip()][:20]
+            _named = [c for c in b["chains"] if isinstance(c, dict) and str(c.get("name") or "").strip()]
+            if len(_named) > 20:
+                warnings.append(f"代理链有 {len(_named)} 条，超过上限 20 条，只保存前 20 条，其余 {len(_named) - 20} 条已丢弃")
+            for _c in _named[:20]:
+                _hops = [h for h in (_c.get("hops") or []) if isinstance(h, str) and h.strip()]
+                if len(_hops) > 4:
+                    warnings.append(f"代理链「{str(_c.get('name')).strip()[:60]}」有 {len(_hops)} 跳，超过上限 4 跳，只保留前 4 跳，出口节点已变，请确认")
+                if len(str(_c.get("name") or "").strip()) > 60:
+                    warnings.append("代理链名超过 60 字已截断，引用该链名的地方请同步改名")
+            from .honk import _honk_clean_name
+            cur["chains"] = [{"name": _honk_clean_name(c.get("name"), 60),
+                              "hops": [_honk_clean_name(h) for h in (c.get("hops") or []) if isinstance(h, str) and h.strip()][:4]}
+                             for c in _named][:20]
         if isinstance(b.get("deadman"), (int, float)):
             cur["deadman"] = max(0, min(3600, int(b["deadman"])))
         # fast_top 已取消（v10.2.5 全部节点进组）：旧前端传来直接忽略，不存不生效
@@ -19152,7 +19973,9 @@ class SysAPI:
                     cur[k] = v
                 else:
                     cur.pop(k, None)  # 清空 = 回到自动探测
-        warnings = []
+        if cur.get("idle_pause", True) and int(cur.get("idle_timeout") or 1800) < int(cur.get("check_interval") or 600):
+            warnings.append(f"空闲暂停秒数（{cur['idle_timeout']}）小于健康检查间隔（{cur['check_interval']} 秒）："
+                            "组可能还没测完一轮就暂停，建议空闲秒数不小于检查间隔")
         prev = load()
         def _apply(d):
             d["honk"] = cur
@@ -19651,13 +20474,162 @@ class SysAPI:
 '''
 _SRC['shunt.webapi_native'] = '''"""HTTP 接口：honk 原生接口相关（按出站统计、流量 / 内存历史、DNS 缓存、geodata 元数据）、
 一键暂停 / 恢复代理、已应用配置版本（honk 快照）回滚。类 NativeAPI 由 webapi.H 继承"""
-import json, os, re, time
+import json, math, os, re, threading, time
 
 from .data import HISTORY_SKIP, load, migrate_names, update
 from .core import core_mode, last_warnings, reload_core
 from .corehttp import core
 from .ruletest import clean_target
 from .webapi_base import api_route, apply_mode_api, sub_caches_sync, sub_refetch
+
+# ---- Native 统计容错（v10.3.14）：核心畸形响应单项降级、短缓存 + 并行，单项不拖垮整卡 ----
+_NATIVE_STATS_TTL = 10.0        # 成功/部分成功缓存秒数（统计页 30 秒轮询，多 tab 共用一份）
+_NATIVE_STATS_ERR_TTL = 5.0     # 全失败短缓存：核心挂起时不让每个 tab 都去撞内核限流
+_NATIVE_STATS_WAIT = 6.0        # 三项并行总等待上限（单项核心超时 5 秒，串行最坏 15 秒）
+_NATIVE_STATS_CACHE = {"t": 0.0, "ttl": 0.0, "v": None}
+_NATIVE_STATS_LOCK = threading.Lock()
+_NATIVE_NODES_CACHE = {"t": 0.0, "v": None}
+_NATIVE_NODES_LOCK = threading.Lock()
+
+
+def _native_cache_clear():
+    with _NATIVE_STATS_LOCK:
+        _NATIVE_STATS_CACHE.update(t=0.0, ttl=0.0, v=None)
+    with _NATIVE_NODES_LOCK:
+        _NATIVE_NODES_CACHE.update(t=0.0, v=None)
+
+
+def _native_sanitize(v, _depth=0):
+    """核心 JSON 清洗：非有限数（Infinity/NaN，json.loads 会放行）/负数/巨数一律钳制，
+    字符串截断、容器限深限宽。统计口径都是非负计数，负数只可能是畸形响应"""
+    if v is None or isinstance(v, bool):
+        return v
+    if isinstance(v, int):
+        return min(max(v, 0), 1 << 62)
+    if isinstance(v, float):
+        if not math.isfinite(v):
+            return 0
+        return min(max(v, 0.0), float(1 << 62))
+    if isinstance(v, str):
+        return v[:500]
+    if _depth >= 6:
+        return None
+    if isinstance(v, dict):
+        return {str(k)[:120]: _native_sanitize(x, _depth + 1) for k, x in list(v.items())[:200]}
+    if isinstance(v, (list, tuple)):
+        return [_native_sanitize(x, _depth + 1) for x in list(v)[:500]]
+    return str(v)[:500]
+
+
+def _native_one(fn):
+    """单项统计：异常/畸形形状只降级这一项，绝不冒泡成整端点 500"""
+    try:
+        ok, r = fn()
+    except Exception as e:  # counters 为 list、Infinity 计数等畸形响应都在这里兜住
+        return {"error": f"核心返回了无法解析的统计数据（{type(e).__name__}），该项已跳过"}
+    if not ok:
+        return {"error": str(r)[:300] if r else "核心未返回该项统计"}
+    if not isinstance(r, dict):
+        return {"error": "核心返回的统计形状无法识别，该项已跳过"}
+    return _native_sanitize(r)
+
+
+def _native_stats_cached(fns):
+    now = time.monotonic()
+    with _NATIVE_STATS_LOCK:
+        if _NATIVE_STATS_CACHE["v"] is not None and now - _NATIVE_STATS_CACHE["t"] < _NATIVE_STATS_CACHE["ttl"]:
+            return _NATIVE_STATS_CACHE["v"]
+    from concurrent.futures import ThreadPoolExecutor, wait  # 惰性导入：concurrent.futures 不进面板启动常驻
+    out = {}
+    pool = ThreadPoolExecutor(max_workers=len(fns))
+    try:
+        futs = {pool.submit(_native_one, fn): key for key, fn in fns}
+        done, pending = wait(futs, timeout=_NATIVE_STATS_WAIT)
+        for fut in done:
+            out[futs[fut]] = fut.result()
+        for fut in pending:  # 超时项单独降级，其余照常返回；后台线程跑完即弃，不堵请求
+            out[futs[fut]] = {"error": "核心统计响应超时，该项已跳过"}
+    finally:
+        pool.shutdown(wait=False)
+    out = {key: out[key] for key, _ in fns}
+    ttl = _NATIVE_STATS_ERR_TTL if all("error" in v for v in out.values()) else _NATIVE_STATS_TTL
+    with _NATIVE_STATS_LOCK:
+        _NATIVE_STATS_CACHE.update(t=time.monotonic(), ttl=ttl, v=out)
+    return out
+
+
+def _native_rows(j, *keys):
+    """核心列表形状容错：裸 list / {nodes|items|data|...: [...]} / {id: {...}} 映射都认"""
+    if isinstance(j, list):
+        return [x for x in j if isinstance(x, dict)]
+    if isinstance(j, dict):
+        for k in keys:
+            v = j.get(k)
+            if isinstance(v, list):
+                return [x for x in v if isinstance(x, dict)]
+            if isinstance(v, dict):
+                return [dict(x, id=x.get("id") or kk) for kk, x in v.items() if isinstance(x, dict)]
+        # {id: node} 映射形状（值全是 dict 且带 name/id）
+        vals = [v for v in j.values() if isinstance(v, dict)]
+        if vals and len(vals) == len(j) and all(("name" in v or "id" in v) for v in vals):
+            return [dict(v, id=v.get("id") or k) for k, v in j.items()]
+    return None
+
+
+def _native_time_key(v):
+    """history 排序键：ISO 字符串 / epoch 秒 / epoch 毫秒统一成可比 float，认不出排最后"""
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
+        return float(v) / 1000.0 if v > 1e12 else float(v)
+    if isinstance(v, str):
+        s = v.strip()
+        try:
+            f = float(s)
+            return f / 1000.0 if f > 1e12 else f
+        except ValueError:
+            pass
+        try:
+            from datetime import datetime
+            return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return float("inf")
+    return float("inf")
+
+
+def _native_latency(v):
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(f) or f < 0:
+        return None
+    return int(round(min(f, 1e9)))
+
+
+def _native_probe_rows(j):
+    """节点详情 health/history 形状容错：health 可为 list / 单 dict / {transport: {...}}，
+    history 可为 list / {k: {...}}；字段名 observed_at|at|time、latency_ms|latency|delay 都认"""
+    if not isinstance(j, dict):
+        return []
+    health = j.get("health")
+    if isinstance(health, dict):
+        health = [dict(v, transport=v.get("transport") or k) if isinstance(v, dict) else v
+                  for k, v in health.items()] if health and not health.get("history") else [health]
+    rows = []
+    for h in health or []:
+        if not isinstance(h, dict):
+            continue
+        hist = h.get("history")
+        if isinstance(hist, dict):
+            hist = list(hist.values())
+        for x in hist or []:
+            if not isinstance(x, dict):
+                continue
+            at = x.get("observed_at", x.get("at", x.get("time", x.get("timestamp"))))
+            lat = _native_latency(x.get("latency_ms", x.get("latency", x.get("delay", x.get("ms")))))
+            rows.append({"at": at if isinstance(at, (str, int, float)) else None,
+                         "latency_ms": lat,
+                         "transport": str(h.get("transport") or x.get("transport") or "")[:20]})
+    return rows
 
 
 class NativeAPI:
@@ -19666,47 +20638,95 @@ class NativeAPI:
     @api_route("/api/honk/outbounds", "GET")
     def api_honk_outbounds(self, m, p, b, q):
         from .honknative import outbound_stats
-        ok, r = outbound_stats()
-        return self.send(200 if ok else 503, r if ok else {"message": r})
+        r = _native_one(outbound_stats)  # 畸形计数（Infinity 等）降级 503，不 500
+        return self.send(503 if "error" in r else 200, {"message": r["error"]} if "error" in r else r)
 
     @api_route("/api/honk/native-stats", "GET")
     def api_honk_native_stats(self, m, p, b, q):
-        """Native API 统计聚合（beta.8）：DNS 统计 / 90 天用量 / 每规则字节，能接多少接多少，单项失败不拖垮整卡"""
+        """Native API 统计聚合（beta.8）：DNS 统计 / 用量 / 每规则字节。三项并行 + 短缓存，
+        单项畸形/超时/失败只降级该项（{"error": ...}），整端点不 500、不串行等 15 秒"""
         from .honknative import dns_stats, rule_bytes, usage
-        out = {}
-        for key, fn in (("dns", dns_stats), ("usage", usage), ("rules", rule_bytes)):
-            ok, r = fn()
-            out[key] = r if ok else {"error": r}
-        return self.send(200, out)
+        return self.send(200, _native_stats_cached((("dns", dns_stats), ("usage", usage), ("rules", rule_bytes))))
 
     @api_route("/api/honk/probe-history", "GET")
     def api_honk_probe_history(self, m, p, b, q):
-        from urllib.parse import parse_qs
-        from .honknative import node_probe_history
+        """节点探测历史：/nodes 形状容错（list/dict/映射）、重名节点合并去重、history 按时间排序。
+        以前只认 {nodes:[...]} 一种形状且取第一个重名，核心换形状就整功能死、重名串话"""
+        from urllib.parse import parse_qs, quote
+        from .honknative import native, native_err
         name = (parse_qs(q or "").get("name") or [""])[0][:200]
         if not name:
             return self.send(400, {"message": "缺节点名"})
-        ok, r = node_probe_history(name)
-        return self.send(200 if ok else 503, r if ok else {"message": r})
+        with _NATIVE_NODES_LOCK:
+            cached = _NATIVE_NODES_CACHE["v"] if time.monotonic() - _NATIVE_NODES_CACHE["t"] < 10 else None
+        if cached is not None:
+            rows = cached
+        else:
+            code, j = native("GET", "/nodes", timeout=3)
+            rows = _native_rows(j, "nodes", "items", "data", "results") if code == 200 else None
+            if rows is None:
+                return self.send(503, {"message": native_err(code, j) if code != 200 else "核心返回的节点列表形状无法识别"})
+            with _NATIVE_NODES_LOCK:
+                _NATIVE_NODES_CACHE.update(t=time.monotonic(), v=rows)
+        ids = []
+        for n in rows:
+            if str(n.get("name") or n.get("tag") or n.get("label") or "") == name:
+                nid = str(n.get("id") or n.get("node_id") or n.get("tag") or "")
+                if nid and nid not in ids:
+                    ids.append(nid)
+        if not ids:
+            return self.send(503, {"message": f"核心里找不到节点「{name}」"})
+        ids = ids[:8]  # 重名再多也只查前 8 个，防撞内核限流
+
+        def _detail(nid):
+            code, j = native("GET", f"/nodes/{quote(nid, safe='')}", timeout=3)
+            return nid, code, j
+        hist, warnings = [], []
+        if len(ids) == 1:
+            results = [_detail(ids[0])]
+        else:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=len(ids)) as pool:
+                results = list(pool.map(_detail, ids))
+        for nid, code, j in results:
+            if code != 200 or not isinstance(j, dict):
+                warnings.append(f"重名节点 {nid} 的探测历史读取失败（{native_err(code, j)}）")
+                continue
+            hist.extend(_native_probe_rows(j))
+        if not hist and warnings and len(warnings) == len(results):
+            return self.send(503, {"message": warnings[0]})
+        seen, uniq = set(), []
+        for x in hist:  # 重名合并后同一条探测可能重复出现，去重
+            k = (str(x["at"]), x["latency_ms"], x["transport"])
+            if k not in seen:
+                seen.add(k)
+                uniq.append(x)
+        uniq.sort(key=lambda x: _native_time_key(x["at"]))
+        out = {"name": name, "history": uniq[-10:]}
+        if len(ids) > 1:
+            out["duplicates"] = len(ids)
+        if warnings:
+            out["warnings"] = warnings
+        return self.send(200, out)
 
     @api_route("/api/honk/history", "GET")
     def api_honk_history(self, m, p, b, q):
         from .honknative import history
-        ok, r = history(600)
-        return self.send(200 if ok else 503, r if ok else {"message": r})
+        r = _native_one(lambda: history(600))
+        return self.send(503 if "error" in r else 200, {"message": r["error"]} if "error" in r else r)
 
     @api_route("/api/honk/geodata", "GET")
     def api_honk_geodata(self, m, p, b, q):
         from .honknative import geodata_info
-        ok, r = geodata_info()
-        if not ok:
-            return self.send(503, {"message": r})
+        r = _native_one(geodata_info)
+        if "error" in r:
+            return self.send(503, {"message": r["error"]})
         rows = []
-        for a in r.get("assets") or []:
+        for a in r.get("assets") if isinstance(r.get("assets"), list) else []:
             if isinstance(a, dict):
                 try:
                     size = int(a.get("size_bytes") or 0)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     size = 0
                 rows.append({"kind": str(a.get("kind") or ""), "size": size, "modified": a.get("modified_at"),
                              "sha256": str(a.get("sha256") or "")[:12], "source": str(a.get("source_redacted") or "")})
@@ -19718,8 +20738,8 @@ class NativeAPI:
         from .honknative import dns_cache
         qs = parse_qs(q or "")
         dom = clean_target((qs.get("domain") or [""])[0])[:253]
-        ok, r = dns_cache(dom, 200)
-        return self.send(200 if ok else 503, r if ok else {"message": r})
+        r = _native_one(lambda: dns_cache(dom, 200))
+        return self.send(503 if "error" in r else 200, {"message": r["error"]} if "error" in r else r)
 
     @api_route("/api/honk/dnscache", "DELETE", "POST")
     def api_honk_dnscache_del(self, m, p, b, q):
@@ -19791,7 +20811,23 @@ class NativeAPI:
     @api_route("/api/honk/snapshots", "GET")
     def api_honk_snapshots(self, m, p, b, q):
         from .honk import honk_deadman_state, honk_snapshots
-        return self.send(200, {"snapshots": honk_snapshots()[:15], "deadman": honk_deadman_state()})
+        try:
+            snaps = honk_snapshots()
+        except Exception:  # 畸形 meta.time 等打崩列表接口时降级为空列表，不 500
+            snaps = []
+        rows = []
+        for x in snaps[:15] if isinstance(snaps, list) else []:
+            if not isinstance(x, dict) or not x.get("id"):
+                continue
+            t = x.get("time")
+            rows.append({"id": str(x["id"])[:120],
+                         "time": int(t) if isinstance(t, (int, float)) and math.isfinite(t) and t > 0 else 0,
+                         "label": str(x.get("label") or "")[:60]})
+        try:
+            dm = honk_deadman_state()
+        except Exception:
+            dm = {}
+        return self.send(200, {"snapshots": rows, "deadman": _native_sanitize(dm) if isinstance(dm, dict) else {}})
 
     @api_route("/api/honk/snapshots", "POST")
     def api_honk_snapshot_restore(self, m, p, b, q):
@@ -19800,7 +20836,10 @@ class NativeAPI:
         from .honk import _honk_snap_dir
         if b.get("action") == "create":  # 手动保存快照（改大设置前先存一份，保留最近 15 份）
             from .honk import honk_snapshot
-            sid = honk_snapshot("手动保存")
+            try:
+                sid = honk_snapshot("手动保存")
+            except Exception as e:
+                return self.send(500, {"message": f"保存配置快照失败：{e}"})
             return self.send(200, {"message": f"已保存配置快照 {sid}", "id": sid})
         sid = str(b.get("id") or "")
         if not re.fullmatch(r"[A-Za-z0-9_.\\-]+", sid) or sid in (".", ".."):
@@ -19809,10 +20848,15 @@ class NativeAPI:
         try:
             with open(os.path.join(folder, "data.json"), encoding="utf-8") as f:
                 snap = json.load(f)
-            with open(os.path.join(folder, "meta.json"), encoding="utf-8") as f:
-                meta = json.load(f)
         except (OSError, ValueError):
             return self.send(404, {"message": "快照不存在或已损坏"})
+        try:  # meta 畸形（手改/旧版损坏）不打崩回滚：时间未知照样能恢复 data
+            with open(os.path.join(folder, "meta.json"), encoding="utf-8") as f:
+                meta = json.load(f)
+            if not isinstance(meta, dict):
+                meta = {}
+        except (OSError, ValueError):
+            meta = {}
         if not isinstance(snap, dict) or not snap:
             return self.send(400, {"message": "这份快照没有面板设置可恢复"})
 
@@ -19825,7 +20869,11 @@ class NativeAPI:
         from .adblock import ab_compose
         ab_compose(load())
         ok, msg = reload_core(prev)  # reload 各路径已 sync_mode 对账回滚后的模式
-        when = time.strftime("%m-%d %H:%M", time.localtime(int(meta.get("time") or 0)))
+        try:
+            mt = int(float(meta.get("time")))
+            when = time.strftime("%m-%d %H:%M", time.localtime(mt)) if 0 < mt < 4102444800 else "未知时间"
+        except (TypeError, ValueError, OverflowError):
+            when = "未知时间"
         return self.send(200 if ok else 500, {"message": f"已回滚到 {when} 应用前的配置" + note if ok else msg,
                                               "warnings": last_warnings() if ok else [],
                                               "core_mode": core_mode(max_age=0)})
