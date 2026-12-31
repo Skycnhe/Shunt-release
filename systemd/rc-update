@@ -7,4 +7,4 @@ case "$ACT" in
   del|delete) systemctl disable "$SVC.service" >/dev/null 2>&1 ;;
   *) echo "usage: rc-update add|del <service>"; exit 1 ;;
 esac
-exit 0
+# 透传 systemctl 退出码（以前恒 exit 0，enable 失败也报成功）
