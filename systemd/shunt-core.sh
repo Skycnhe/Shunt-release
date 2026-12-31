@@ -8,11 +8,18 @@ export DAE_LOCATION_ASSET="/etc/honk/geo"
 case "$1" in
 pre)
     for f in /var/log/mihomo.log; do
-        if [ -f "$f" ] && [ -s "$f" ]; then mv -f "$f" "$f.1" 2>/dev/null; fi
+        if [ -f "$f" ] && [ -s "$f" ]; then
+            mv -f "$f.2" "$f.3" 2>/dev/null; mv -f "$f.1" "$f.2" 2>/dev/null; mv -f "$f" "$f.1" 2>/dev/null
+        fi
         : > "$f" 2>/dev/null
     done
     mkdir -p /etc/honk/geo
-    python3 /opt/mihomo-panel/server.py --gen >/dev/null 2>&1 || true
+    if python3 /opt/mihomo-panel/server.py --gen >/var/log/mihomo-gen.log 2>&1; then
+        rm -f /etc/honk/.gen-failed
+    else
+        date +%s > /etc/honk/.gen-failed 2>/dev/null
+        echo "honk 配置生成失败（看 /var/log/mihomo-gen.log）$([ -f /etc/honk/config.dae ] && echo '，暂用旧配置启动' || echo '')" >&2
+    fi
     if [ ! -x /usr/local/bin/honk-core ]; then
         echo "honk-core 未安装（/usr/local/bin/honk-core 不存在），请在面板「设置 → 核心 → honk 核心」下载，或重新运行 install.sh" >&2
         exit 1
