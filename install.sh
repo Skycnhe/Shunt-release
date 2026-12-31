@@ -92,7 +92,34 @@ gh_dl_verify() {
   return 1
 }
 REPO="${PANEL_REPO:-Skycnhe/Shunt-release}"; BRANCH="${PANEL_BRANCH:-shunt-honk}"
-CN=""; UPDATE_CORE=""; HTTPS=""; SELFTEST=""; HONK=1; HONK_CHECK="${SHUNT_HONK_CHECK:-}"; HONK_FAILED=""
+CN=""; UPDATE_CORE=""; HTTPS=""; SELFTEST=""; HONK=1; HONK_CHECK="${SHUNT_HONK_CHECK:-}"; HONK_FAILED=""; FAIL=""
+# 原子安装：先写同目录临时名再 mv，运行中的面板/服务不读到半截文件；已有文件留 .bak
+atomic_install() {  # $1=src $2=dst $3=mode
+  _d=$(dirname "$2"); mkdir -p "$_d" || return 1
+  _t="$2.new$$"
+  install -m "$3" "$1" "$_t" || { rm -f "$_t"; return 1; }
+  [ -f "$2" ] && cp -p "$2" "$2.bak" 2>/dev/null || true
+  mv -f "$_t" "$2"
+}
+# data.json 原子改写（python 读改写经临时文件+fsync+replace，保留 600）
+data_rewrite() {  # stdin 为 python 代码，变量 d 为 dict，改完自动落盘
+  python3 - <<'PYEOF'
+import json, os, sys
+p = "/etc/mihomo-panel/data.json"
+d = json.load(open(p))
+exec(sys.stdin.read())
+tmp = "%s.new%d" % (p, os.getpid())
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as f:
+    json.dump(d, f, ensure_ascii=False, indent=2)
+    f.flush(); os.fsync(f.fileno())
+os.replace(tmp, p)
+os.chmod(p, 0o600)
+dfd = os.open(os.path.dirname(p), os.O_RDONLY)
+try: os.fsync(dfd)
+finally: os.close(dfd)
+PYEOF
+}
 for a in "$@"; do
   case "$a" in
     --cn) CN=1 ;;
@@ -188,8 +215,9 @@ honk_install() {
   sysctl -qw net.ipv4.ip_forward=1 2>/dev/null || true
   for m in sch_ingress cls_bpf nft_queue xt_NFQUEUE; do modprobe "$m" 2>/dev/null || true; done
   grep -q ' /sys/fs/bpf bpf ' /proc/mounts 2>/dev/null || mount -t bpf bpf /sys/fs/bpf 2>/dev/null || true
-  if [ -x /usr/local/bin/honk-core ] && [ -z "$UPDATE_CORE" ]; then
-    echo ">> honk-core 已安装，跳过下载（更新 honk 核心请加 --update-core）"
+  if [ -x /usr/local/bin/honk-core ] && [ -z "$UPDATE_CORE" ] \
+      && /usr/local/bin/honk-core -v >/dev/null 2>&1; then
+    echo ">> honk-core 已安装且能运行，跳过下载（更新 honk 核心请加 --update-core）"
   else
     echo ">> 获取 honk 最新版本（daeuniverse/honk）"
     _tmp=$(mktemp -d)
@@ -261,9 +289,35 @@ for r in rels if isinstance(rels, list) else []:
         echo ">> honk-core $_ver SHA256 校验通过"
         # 只取压缩包里的 honk-core 一个文件；--no-same-owner 避免 Alpine 上 tar 按包内 uid chown 失败
         mkdir -p "$_tmp/x"
-        if tar --no-same-owner -xzf "$_tmp/$_asset" -C "$_tmp/x" && _bin=$(find "$_tmp/x" -type f -name honk-core | head -n1) && [ -n "$_bin" ]; then
-          [ -x /usr/local/bin/honk-core ] && cp /usr/local/bin/honk-core /usr/local/bin/honk-core.bak
-          install -m 755 "$_bin" /usr/local/bin/honk-core.new && mv /usr/local/bin/honk-core.new /usr/local/bin/honk-core
+        # 安全解压：只取 honk-core 普通文件，拒绝链接/路径穿越/超大成员（不整包 tar -x）
+        if python3 - "$_tmp/$_asset" "$_tmp/x/honk-core" <<'PYEOF'
+import os, sys, tarfile
+src, dst = sys.argv[1], sys.argv[2]
+with tarfile.open(src, "r:gz") as tf:
+    count = 0
+    for m in tf:
+        count += 1
+        if count > 64:
+            raise SystemExit("成员过多")
+        if m.issym() or m.islnk() or m.name.startswith("/") or ".." in m.name.split("/"):
+            raise SystemExit("含链接/路径穿越成员: " + m.name)
+        if m.isfile() and os.path.basename(m.name) == "honk-core":
+            if m.size > 200 << 20:
+                raise SystemExit("honk-core 异常过大")
+            data = tf.extractfile(m).read(200 << 20)
+            with open(dst, "wb") as f:
+                f.write(data)
+            break
+    else:
+        raise SystemExit("包里没有 honk-core")
+PYEOF
+        then
+          _bin="$_tmp/x/honk-core"
+          if [ -x /usr/local/bin/honk-core ]; then
+            cp /usr/local/bin/honk-core /usr/local/bin/honk-core.bak.new$$ \
+              && mv /usr/local/bin/honk-core.bak.new$$ /usr/local/bin/honk-core.bak
+          fi
+          atomic_install "$_bin" /usr/local/bin/honk-core 755
           echo ">> honk-core 已安装到 /usr/local/bin/honk-core"
         else
           echo "!! 解压 honk-core 失败（包里没找到 honk-core？），honk-core 未安装"; HONK_FAILED=1
@@ -272,17 +326,53 @@ for r in rels if isinstance(rels, list) else []:
     fi
     rm -rf "$_tmp"
   fi
+  # GEO 校验下载：.sha256sum 只直连 GitHub 取（防镜像自循环），dat 可走镜像但必须校验；
+  # 已有文件先校验、坏了重下；两个都下好校验再一起换，不留新旧配对混版
+  _geo_base="https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download"
+  _geo_ok=1; _geo_staged=""
   for f in geosite.dat geoip.dat; do
-    if [ -s /etc/honk/geo/$f ] && [ -z "$UPDATE_CORE" ]; then continue; fi
-    echo ">> 下载 honk geo 数据 $f（Loyalsoldier/v2ray-rules-dat）"
-    if gh_dl "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/$f" /etc/honk/geo/$f.tmp 300 \
-        && [ -s /etc/honk/geo/$f.tmp ]; then
-      mv -f /etc/honk/geo/$f.tmp /etc/honk/geo/$f
+    _want=""
+    _sums_tmp=$(mktemp)
+    if gh_dl_direct "$_geo_base/$f.sha256sum" "$_sums_tmp" 60; then
+      _want=$(awk -v f="$f" '{p=$2; sub(/^\*/, "", p); n=split(p,a,"/")} a[n]==f{print $1}' "$_sums_tmp")
+    fi
+    rm -f "$_sums_tmp"
+    if [ -s /etc/honk/geo/$f ] && [ -z "$UPDATE_CORE" ]; then
+      if [ -n "$_want" ] && [ "$(sha256sum /etc/honk/geo/$f | cut -d' ' -f1)" = "$_want" ]; then
+        echo ">> geo 数据 $f 已存在且校验通过，跳过"
+        continue
+      elif [ -z "$_want" ]; then
+        echo "!! 取不到 $f 的校验值（直连 GitHub 失败）：保留现有文件未校验，网络恢复后重跑 --update-core 复核"
+        continue
+      else
+        echo "!! 现有 geo 数据 $f 校验不一致，重新下载"
+      fi
+    fi
+    if [ -z "$_want" ]; then
+      echo "!! 取不到 $f 的校验值（直连 GitHub 失败），不安装未校验的 geo 数据"; HONK_FAILED=1; _geo_ok=""
+      continue
+    fi
+    echo ">> 下载 honk geo 数据 $f（Loyalsoldier/v2ray-rules-dat，SHA256 校验）"
+    _staged=/etc/honk/geo/$f.tmp$$
+    if gh_dl "$_geo_base/$f" "$_staged" 300 && [ -s "$_staged" ] \
+        && [ "$(sha256sum "$_staged" | cut -d' ' -f1)" = "$_want" ]; then
+      _geo_staged="$_geo_staged $f"
     else
-      rm -f /etc/honk/geo/$f.tmp
-      echo "!! 下载 $f 失败（加速镜像与直连都试过，可设置 GH_PROXY=加速前缀）：honk 缺 geo 数据起不来，补齐网络后重跑安装"; HONK_FAILED=1
+      rm -f "$_staged"
+      echo "!! 下载 $f 失败或校验不一致（加速镜像与直连都试过）：honk 缺 geo 数据起不来，补齐网络后重跑安装"; HONK_FAILED=1; _geo_ok=""
     fi
   done
+  if [ -n "$_geo_ok" ]; then
+    for f in $_geo_staged; do mv -f /etc/honk/geo/$f.tmp$$ /etc/honk/geo/$f; done
+  else
+    # 一对里只成一个且现有配对齐全时不换，保留旧配对；缺文件时先装下好的
+    if [ -s /etc/honk/geo/geosite.dat ] && [ -s /etc/honk/geo/geoip.dat ]; then
+      for f in $_geo_staged; do rm -f /etc/honk/geo/$f.tmp$$; done
+      [ -n "$_geo_staged" ] && echo "!! geo 只下好一部分，已保留现有配对不混版"
+    else
+      for f in $_geo_staged; do mv -f /etc/honk/geo/$f.tmp$$ /etc/honk/geo/$f; done
+    fi
+  fi
   return 0
 }
 if [ -n "$HONK_CHECK" ]; then
@@ -345,7 +435,15 @@ for c in curl python3 nft ip tar sha256sum; do command -v $c >/dev/null || { ech
 update-ca-certificates >/dev/null 2>&1 || true
 
 # 通过 wget | sh 运行时本地没有项目文件：从 GitHub 拉取（文件清单见仓库的 update-files.txt）
-if [ ! -f "$SRC/server.py" ]; then
+# 本地源必须完整（server/index/selftest/init/systemd 齐全）才认：当前目录里 stray 的
+# 一个 server.py 不能冒充源码包。SHUNT_FORCE_DOWNLOAD=1 强制走下载
+_src_complete=""
+if [ -z "${SHUNT_FORCE_DOWNLOAD:-}" ] && [ -f "$SRC/server.py" ] && [ -f "$SRC/index.html" ] \
+    && [ -f "$SRC/selftest.sh" ] && [ -f "$SRC/init.d/shunt" ] && [ -f "$SRC/init.d/shunt-core" ] \
+    && [ -f "$SRC/systemd/shunt-core.sh" ] && [ -f "$SRC/systemd/shunt.service" ]; then
+  _src_complete=1
+fi
+if [ -z "$_src_complete" ]; then
   SRC=$(mktemp -d)
   # 能连上 GitHub API 时锁定到具体提交，并按 Git blob SHA1 校验每个文件；连不上时只能不校验
   MAN="$SRC/.manifest"
@@ -401,21 +499,26 @@ mkdir -p /etc/mihomo-panel /opt/mihomo-panel /etc/honk/geo
 honk_install
 
 echo ">> 安装面板"
-cp "$SRC/server.py" "$SRC/index.html" "$SRC/selftest.sh" /opt/mihomo-panel/
-for f in icon.svg icon-180.png icon-512.png; do [ -f "$SRC/$f" ] && cp "$SRC/$f" /opt/mihomo-panel/; done
-chmod +x /opt/mihomo-panel/selftest.sh
+atomic_install "$SRC/server.py" /opt/mihomo-panel/server.py 644 || FAIL=1
+atomic_install "$SRC/index.html" /opt/mihomo-panel/index.html 644 || FAIL=1
+atomic_install "$SRC/selftest.sh" /opt/mihomo-panel/selftest.sh 755 || FAIL=1
+for f in icon.svg icon-180.png icon-512.png; do
+  [ -f "$SRC/$f" ] && { atomic_install "$SRC/$f" /opt/mihomo-panel/$f 644 || FAIL=1; }
+done
 if [ "$OS" = debian ]; then
   # systemd：服务单元 + 核心辅助脚本；rc-service / rc-update 兼容层（面板和文档里的命令照常可用，系统已有 OpenRC 时不装）
   mkdir -p /opt/mihomo-panel/systemd
-  cp "$SRC/systemd/shunt-core.sh" "$SRC/systemd/rc-service" "$SRC/systemd/rc-update" /opt/mihomo-panel/systemd/
-  chmod 755 /opt/mihomo-panel/systemd/shunt-core.sh /opt/mihomo-panel/systemd/rc-service /opt/mihomo-panel/systemd/rc-update
-  cp "$SRC/systemd/shunt.service" "$SRC/systemd/shunt-core.service" /etc/systemd/system/
+  for f in shunt-core.sh rc-service rc-update; do
+    atomic_install "$SRC/systemd/$f" /opt/mihomo-panel/systemd/$f 755 || FAIL=1
+  done
+  atomic_install "$SRC/systemd/shunt.service" /etc/systemd/system/shunt.service 644 || FAIL=1
+  atomic_install "$SRC/systemd/shunt-core.service" /etc/systemd/system/shunt-core.service 644 || FAIL=1
   for c in rc-service rc-update; do
     if ! command -v $c >/dev/null 2>&1 || [ "$(command -v $c)" = "/usr/local/sbin/$c" ]; then
-      install -m 755 "$SRC/systemd/$c" /usr/local/sbin/$c
+      atomic_install "$SRC/systemd/$c" /usr/local/sbin/$c 755 || FAIL=1
     fi
   done
-  systemctl daemon-reload
+  systemctl daemon-reload || FAIL=1
 else
 # v7.7.6 起服务名为 shunt（面板）/ shunt-core（核心）：覆盖安装旧版时先停掉并删除旧服务
 for s in mihomo-panel mihomo; do
@@ -423,34 +526,34 @@ for s in mihomo-panel mihomo; do
     rc-service $s stop >/dev/null 2>&1; rc-update del $s default >/dev/null 2>&1; rc-service $s zap >/dev/null 2>&1; rm -f /etc/init.d/$s
   fi
 done
-cp "$SRC/init.d/shunt" "$SRC/init.d/shunt-core" /etc/init.d/
-chmod +x /etc/init.d/shunt /etc/init.d/shunt-core
+atomic_install "$SRC/init.d/shunt" /etc/init.d/shunt 755 || FAIL=1
+atomic_install "$SRC/init.d/shunt-core" /etc/init.d/shunt-core 755 || FAIL=1
 fi
 
 if [ ! -f /etc/mihomo-panel/data.json ]; then
-  printf '{"secret":"","mode":"rule","subs":[],"rules":[],"update_channel":"honk"}\n' > /etc/mihomo-panel/data.json
+  printf '{"secret":"","mode":"rule","subs":[],"rules":[],"update_channel":"honk"}\n' > /etc/mihomo-panel/data.json.new$$
+  chmod 600 /etc/mihomo-panel/data.json.new$$
+  mv /etc/mihomo-panel/data.json.new$$ /etc/mihomo-panel/data.json
   NEWPW=1
 fi
 chmod 600 /etc/mihomo-panel/data.json
 # 面板在线更新通道固定 honk（honk 专用版只跟 shunt-honk 分支，不切回多核心正式版）
-UPD_CH=honk python3 - <<'EOF' && echo ">> 面板更新通道：honk" || echo "!! 没能把更新通道设为 honk，可在面板「设置 → 备份与更新」里切换"
-import json, os
-p = "/etc/mihomo-panel/data.json"
-d = json.load(open(p))
-if d.get("update_channel") != os.environ["UPD_CH"]:
-    d["update_channel"] = os.environ["UPD_CH"]
-    json.dump(d, open(p, "w"), ensure_ascii=False, indent=2)
+if data_rewrite <<'EOF'
+d["update_channel"] = "honk"
 EOF
+then echo ">> 面板更新通道：honk"
+else echo "!! 没能把更新通道设为 honk，可在面板「设置 → 备份与更新」里切换"; FAIL=1; fi
 
 if [ -n "$HTTPS" ]; then
   echo ">> 生成自签名证书"
-  python3 /opt/mihomo-panel/server.py --gen-cert >/dev/null
-  python3 - <<'EOF'
-import json
-p = "/etc/mihomo-panel/data.json"
-d = json.load(open(p)); d["https"] = True
-json.dump(d, open(p, "w"), ensure_ascii=False, indent=2)
+  if python3 /opt/mihomo-panel/server.py --gen-cert >/dev/null; then
+    data_rewrite <<'EOF' || FAIL=1
+d["https"] = True
 EOF
+  else
+    echo "!! 生成自签名证书失败：未开启 HTTPS，面板仍以 HTTP 运行（装 openssl 后可在设置里开启）"
+    FAIL=1
+  fi
 fi
 
 # 开启 IP 转发并持久化（honk eBPF 透明代理需要）。非特权容器里这些都会失败：
@@ -486,21 +589,21 @@ fi
 
 # 升级安装：先记下各策略组当前选择（v6 地区组改名，如「🇺🇸 美国」→「🇺🇸 美国自动优选」），面板启动后按新名称恢复
 [ -z "$NEWPW" ] && python3 /opt/mihomo-panel/server.py --snapshot >/dev/null 2>&1 || true
-python3 /opt/mihomo-panel/server.py --gen >/dev/null || echo "!! 生成 honk 配置失败（面板启动后会再生成；核心起不来时看结尾检测报告）"
+python3 /opt/mihomo-panel/server.py --gen >/dev/null || { echo "!! 生成 honk 配置失败（面板启动后会再生成；核心起不来时看结尾检测报告）"; FAIL=1; }
 if [ -n "$SELFTEST" ]; then
   echo ">> 校验配置"
-  sh /opt/mihomo-panel/selftest.sh || echo "!! 自检未全部通过，请把输出反馈给作者"
+  sh /opt/mihomo-panel/selftest.sh || { echo "!! 自检未全部通过，请把输出反馈给作者"; FAIL=1; }
 fi
 # 服务启停失败只警告不中止：结尾 honk_check 的特权 / 环境提示必须能打出来
 if [ "$OS" = debian ]; then
-  systemctl enable shunt-core.service shunt.service >/dev/null 2>&1 || true
-  systemctl restart shunt-core.service || echo "!! shunt-core 服务启动失败（见结尾检测报告）"
-  systemctl restart shunt.service || echo "!! shunt 面板服务启动失败"
+  systemctl enable shunt-core.service shunt.service >/dev/null 2>&1 || { echo "!! 服务开机自启设置失败"; FAIL=1; }
+  systemctl restart shunt-core.service || { echo "!! shunt-core 服务启动失败（见结尾检测报告）"; FAIL=1; }
+  systemctl restart shunt.service || { echo "!! shunt 面板服务启动失败"; FAIL=1; }
 else
-rc-update add shunt-core default >/dev/null 2>&1 || true
-rc-update add shunt default >/dev/null 2>&1 || true
-rc-service shunt-core restart || echo "!! shunt-core 服务启动失败（非特权容器？见结尾检测报告）"
-rc-service shunt restart || echo "!! shunt 面板服务启动失败"
+rc-update add shunt-core default >/dev/null 2>&1 || { echo "!! shunt-core 开机自启设置失败"; FAIL=1; }
+rc-update add shunt default >/dev/null 2>&1 || { echo "!! shunt 开机自启设置失败"; FAIL=1; }
+rc-service shunt-core restart || { echo "!! shunt-core 服务启动失败（非特权容器？见结尾检测报告）"; FAIL=1; }
+rc-service shunt restart || { echo "!! shunt 面板服务启动失败"; FAIL=1; }
 fi
 
 # honk 环境检测放最后：IP 转发等已由上面的流程设置好，报告的是最终状态；缺什么当场报清并给宿主机命令
@@ -525,3 +628,9 @@ else echo " honk 环境就绪，核心已启动：添加订阅后即可分流（
 [ "$OS" = debian ] && echo " 服务: systemctl restart shunt-core / shunt（rc-service 命令同样可用）；日志: /var/log/mihomo.log、journalctl -u shunt-core" \
   && echo " 系统防火墙（ufw / firewalld）需要自己放行面板端口和局域网转发"
 echo "==========================================="
+# 关键步骤失败时 exit 非 0（以前装一半失败也 exit 0，自动化/用户都以为装好了）
+if [ -n "$FAIL" ] || [ -n "$HONK_FAILED" ] || [ -n "$HONK_MISSING" ]; then
+  echo "!! 安装未完全成功（见上方 !! 提示），修复后重跑安装命令"
+  exit 1
+fi
+exit 0
