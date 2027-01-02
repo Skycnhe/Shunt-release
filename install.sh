@@ -102,12 +102,16 @@ atomic_install() {  # $1=src $2=dst $3=mode
   mv -f "$_t" "$2"
 }
 # data.json 原子改写（python 读改写经临时文件+fsync+replace，保留 600）
-data_rewrite() {  # stdin 为 python 代码，变量 d 为 dict，改完自动落盘
-  python3 - <<'PYEOF'
+# 代码必须经参数传：以前用 stdin heredoc 传代码、函数内 python3 - <<'PYEOF' 又占了 stdin，
+# exec(sys.stdin.read()) 恒读到空串——--https 标志/更新通道都没写上却报成功（假成功）
+data_rewrite() {  # $1 为 python 代码，变量 d 为 dict，改完自动落盘；空代码算失败不假报
+  [ -n "$1" ] || return 1
+  python3 - "$1" <<'PYEOF'
 import json, os, sys
-p = "/etc/mihomo-panel/data.json"
-d = json.load(open(p))
-exec(sys.stdin.read())
+p = os.environ.get("PANEL_DATA_JSON", "/etc/mihomo-panel/data.json")
+with open(p) as f:
+    d = json.load(f)
+exec(sys.argv[1])
 tmp = "%s.new%d" % (p, os.getpid())
 fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 with os.fdopen(fd, "w") as f:
@@ -538,18 +542,14 @@ if [ ! -f /etc/mihomo-panel/data.json ]; then
 fi
 chmod 600 /etc/mihomo-panel/data.json
 # 面板在线更新通道固定 honk（honk 专用版只跟 shunt-honk 分支，不切回多核心正式版）
-if data_rewrite <<'EOF'
-d["update_channel"] = "honk"
-EOF
-then echo ">> 面板更新通道：honk"
+if data_rewrite 'd["update_channel"] = "honk"'; then echo ">> 面板更新通道：honk"
 else echo "!! 没能把更新通道设为 honk，可在面板「设置 → 备份与更新」里切换"; FAIL=1; fi
 
 if [ -n "$HTTPS" ]; then
   echo ">> 生成自签名证书"
   if python3 /opt/mihomo-panel/server.py --gen-cert >/dev/null; then
-    data_rewrite <<'EOF' || FAIL=1
-d["https"] = True
-EOF
+    if data_rewrite 'd["https"] = True'; then echo ">> HTTPS 已开启（证书已生成、https 标志已写入）"
+    else echo "!! 证书已生成但 https 标志没能写入 data.json：面板仍以 HTTP 运行，可在设置里开启 HTTPS"; FAIL=1; fi
   else
     echo "!! 生成自签名证书失败：未开启 HTTPS，面板仍以 HTTP 运行（装 openssl 后可在设置里开启）"
     FAIL=1
